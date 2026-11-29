@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.1.2 - 2026-11-29
+
+### Added
+
+- Watch workspace SQL and QMD files and reload external edits automatically while preserving unsaved editor content through explicit conflict prompts.
+
+### Changed
+
+- Prompt before switching SQL files, QMD files, or workspaces when the active editor contains unsaved changes.
+
 ## v2.1.1 - 2026-11-28
 
 ### Changed
