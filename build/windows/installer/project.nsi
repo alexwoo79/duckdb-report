@@ -1,5 +1,8 @@
 Unicode true
 
+SetCompressor /SOLID lzma
+SetCompressorDictSize 32
+
 ####
 ## Please note: Template replacements don't work in this file. They are provided with default defines like
 ## mentioned underneath.
@@ -30,6 +33,16 @@ Unicode true
 ####
 ## !define REQUEST_EXECUTION_LEVEL "admin"            # Default "admin"  see also https://nsis.sourceforge.io/Docs/Chapter4.html
 ####
+## Default to a per-user install. This avoids a UAC prompt and keeps upgrades
+## confined to the current Windows account. The Wails CLI may override both
+## values when `-installscope machine` is requested explicitly.
+!ifndef WAILS_INSTALL_SCOPE
+    !define WAILS_INSTALL_SCOPE "user"
+!endif
+!ifndef REQUEST_EXECUTION_LEVEL
+    !define REQUEST_EXECUTION_LEVEL "user"
+!endif
+
 ## Include the wails tools
 ####
 !include "wails_tools.nsh"
@@ -54,6 +67,8 @@ ManifestDPIAware true
 !define MUI_UNICON "..\icon.ico"
 # !define MUI_WELCOMEFINISHPAGE_BITMAP "resources\leftimage.bmp" #Include this to add a bitmap on the left side of the Welcome Page. Must be a size of 164x314
 !define MUI_FINISHPAGE_NOAUTOCLOSE # Wait on the INSTFILES page so the user can take a look into the details of the installation steps
+!define MUI_FINISHPAGE_RUN "$INSTDIR\${PRODUCT_EXECUTABLE}"
+!define MUI_FINISHPAGE_RUN_TEXT "Launch ${INFO_PRODUCTNAME}"
 !define MUI_ABORTWARNING # This will warn the user if they exit from the installer.
 
 !insertmacro MUI_PAGE_WELCOME # Welcome to the installer page.
@@ -85,6 +100,26 @@ ShowInstDetails show # This will always show the installation details.
 
 Function .onInit
    !insertmacro wails.checkArchitecture
+
+   # The application must exit before an in-place upgrade replaces its executable.
+   nsExec::ExecToStack 'cmd /C tasklist /FI "IMAGENAME eq ${PRODUCT_EXECUTABLE}" /NH | find /I "${PRODUCT_EXECUTABLE}" >NUL'
+   Pop $0
+   Pop $1
+   ${If} $0 == "0"
+      IfSilent runningSilent runningVisible
+runningVisible:
+      MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "${INFO_PRODUCTNAME} is running. Close it and continue? Unsaved edits may be lost." IDOK closeRunning
+      Abort
+closeRunning:
+      nsExec::Exec 'taskkill /IM "${PRODUCT_EXECUTABLE}" /T /F'
+      Pop $0
+      Sleep 800
+      Goto runningDone
+runningSilent:
+      SetErrorLevel 66
+      Abort
+   ${EndIf}
+runningDone:
 FunctionEnd
 
 Section
@@ -95,9 +130,11 @@ Section
     SetOutPath $INSTDIR
 
     !insertmacro wails.files
+    File "/oname=duckdb-report-cli.exe" "..\..\bin\duckdb-report-cli.exe"
 
     CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
     CreateShortCut "$DESKTOP\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
+    CreateShortCut "$SMPROGRAMS\Uninstall ${INFO_PRODUCTNAME}.lnk" "$INSTDIR\uninstall.exe"
 
     !insertmacro wails.associateFiles
     !insertmacro wails.associateCustomProtocols
@@ -113,6 +150,7 @@ Section "uninstall"
     RMDir /r $INSTDIR
 
     Delete "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk"
+    Delete "$SMPROGRAMS\Uninstall ${INFO_PRODUCTNAME}.lnk"
     Delete "$DESKTOP\${INFO_PRODUCTNAME}.lnk"
 
     !insertmacro wails.unassociateFiles

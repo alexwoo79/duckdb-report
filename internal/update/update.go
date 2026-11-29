@@ -459,6 +459,9 @@ func selectTargetAsset(assets []githubAsset, goos, goarch string) *githubAsset {
 		suffix = "-macos-universal.zip"
 	case "windows":
 		if goarch == "amd64" {
+			if installer := selectAssetBySuffix(assets, "-windows-amd64-setup.exe"); installer != nil {
+				return installer
+			}
 			suffix = "-windows-amd64.zip"
 		}
 	case "linux":
@@ -469,6 +472,10 @@ func selectTargetAsset(assets []githubAsset, goos, goarch string) *githubAsset {
 	if suffix == "" {
 		return nil
 	}
+	return selectAssetBySuffix(assets, suffix)
+}
+
+func selectAssetBySuffix(assets []githubAsset, suffix string) *githubAsset {
 	for index := range assets {
 		if strings.HasSuffix(strings.ToLower(assets[index].Name), suffix) {
 			return &assets[index]

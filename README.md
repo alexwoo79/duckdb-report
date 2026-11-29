@@ -53,8 +53,12 @@ example             四表 Join → 汇总 → 透视 → Python/R 报告完整�
 普通用户请从 [GitHub Releases](https://github.com/alexwoo79/duckdb-report/releases) 下载：
 
 - `duckdb-report-v*-macos-universal.zip`
+- `duckdb-report-v*-windows-amd64-setup.exe`（推荐）
 - `duckdb-report-v*-windows-amd64.zip`
 - `duckdb-report-v*-linux-amd64.zip`
+
+Windows setup 使用 NSIS 按当前用户安装，不需要管理员权限，会创建桌面与开始菜单
+快捷方式、注册卸载入口，并在首次安装时按需补齐 WebView2 Runtime。ZIP 仍作为免安装版本保留。
 
 详细环境、Quarto、R、Python、PDF 中文字体及资源目录说明见 [安装文档](docs/INSTALL.md)。
 
@@ -122,7 +126,7 @@ make test     # Go 测试 + Vue TypeScript 构建
 make run      # 构建后打开应用
 make build-cli # 构建独立 CLI
 make build-linux  # 在 Linux 原生环境构建 x64 程序
-make build-windows # 在 Windows 原生环境构建 x64 程序
+make build-windows # 构建 Windows x64 程序和 NSIS 安装包
 ```
 
 输出：
@@ -130,6 +134,7 @@ make build-windows # 在 Windows 原生环境构建 x64 程序
 ```text
 build/bin/duckdb_report.app
 build/bin/duckdb_report.exe
+build/bin/duckdb_report-amd64-installer.exe
 build/bin/duckdb_report
 build/bin/duckdb-report-cli
 build/bin/duckdb-report-cli.exe
@@ -140,12 +145,21 @@ build/bin/duckdb-report-cli.exe
 ```bash
 wails build -trimpath -ldflags="-s -w"
 wails build -platform linux/amd64 -tags webkit2_41 -trimpath -ldflags="-s -w"
-wails build -platform windows/amd64 -trimpath -ldflags="-s -w"
+# Windows 原生环境
+wails build -platform windows/amd64 -nsis -installscope user -webview2 download -trimpath -ldflags="-s -w"
+# macOS/Linux 交叉构建
+CGO_ENABLED=1 CC=x86_64-w64-mingw32-gcc CXX=x86_64-w64-mingw32-g++ \
+  wails build -platform windows/amd64 -nsis -installscope user -webview2 download \
+  -trimpath -ldflags="-s -w"
 ```
+
+DuckDB 使用带 CGO 的 Windows 预编译静态库。macOS 交叉构建请先执行
+`brew install mingw-w64 makensis`；Linux 安装对应的 MinGW-w64 交叉编译器和 NSIS。
+`make build-windows` 会自动启用 CGO 并使用 `x86_64-w64-mingw32-gcc/g++`。
 
 Linux 默认使用 `webkit2_41` 构建标签，并通过 `GOTOOLCHAIN=go1.26.0` 固定已验证的 Wails 2.13 工具链。`make dev`、`make build` 和 `make build-linux` 会通过 Go 运行项目固定的 Wails CLI，避免系统中其他版本管理器把 `wails` 绑定到不兼容的 Go 版本。需要兼容仍只提供 WebKitGTK 4.0 的旧发行版时，可使用 `make dev LINUX_WEBKIT_TAGS=webkit2_40` 或 `make build-linux LINUX_WEBKIT_TAGS=webkit2_40`，并在目标发行版上验证对应开发包。
 
-GitHub Actions 的 `v*` 标签发布会分别编译 macOS Universal（Apple Silicon + Intel）、Windows x64 和 Linux x64。也可以手动触发 `Release` 工作流：默认上传三平台 snapshot ZIP，并创建 `snapshot-<short-sha>` 预发布页面；每个包都包含桌面程序、CLI、安装文档和同一提交的 `duckdb-sql-analytics` Skill。
+GitHub Actions 的 `v*` 标签发布会分别编译 macOS Universal（Apple Silicon + Intel）、Windows x64 和 Linux x64。Windows 同时发布 NSIS setup 与便携 ZIP；也可以手动触发 `Release` 工作流：默认上传三平台 snapshot 包，并创建 `snapshot-<short-sha>` 预发布页面。每个包都包含桌面程序、CLI、安装文档和同一提交的 `duckdb-sql-analytics` Skill。
 
 ## CLI 自动化
 

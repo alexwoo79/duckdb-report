@@ -6,10 +6,17 @@ UNAME_S := $(shell uname -s)
 LINUX_WEBKIT_TAGS ?= webkit2_41
 GO_TOOLCHAIN ?= go1.26.0
 BUILD_LDFLAGS ?= -s -w
+WINDOWS_CC ?= x86_64-w64-mingw32-gcc
+WINDOWS_CXX ?= x86_64-w64-mingw32-g++
 export GOTOOLCHAIN := $(GO_TOOLCHAIN)
 CLI_NAME := duckdb-report-cli
 ifeq ($(OS),Windows_NT)
 CLI_NAME := duckdb-report-cli.exe
+endif
+
+WINDOWS_CGO_ENV := CGO_ENABLED=1
+ifneq ($(filter $(UNAME_S),Darwin Linux),)
+WINDOWS_CGO_ENV += CC=$(WINDOWS_CC) CXX=$(WINDOWS_CXX)
 endif
 
 GO_TEST_TAGS :=
@@ -17,7 +24,7 @@ ifeq ($(UNAME_S),Linux)
 GO_TEST_TAGS := $(LINUX_WEBKIT_TAGS)
 endif
 
-.PHONY: all test frontend build build-cli build-linux build-windows dev run
+.PHONY: all test frontend build build-cli build-linux build-windows build-windows-cli dev run
 
 all: test build build-cli
 
@@ -47,8 +54,11 @@ build-cli:
 build-linux:
 	$(WAILS) build -platform linux/amd64 -trimpath -ldflags="$(BUILD_LDFLAGS)" -tags "$(LINUX_WEBKIT_TAGS)"
 
-build-windows:
-	$(WAILS) build -platform windows/amd64 -trimpath -ldflags="$(BUILD_LDFLAGS)"
+build-windows-cli:
+	GOOS=windows GOARCH=amd64 $(WINDOWS_CGO_ENV) go build -trimpath -ldflags="$(BUILD_LDFLAGS)" -o "build/bin/duckdb-report-cli.exe" ./cmd/duckdb-report-cli
+
+build-windows: build-windows-cli
+	$(WINDOWS_CGO_ENV) $(WAILS) build -platform windows/amd64 -nsis -installscope user -webview2 download -trimpath -ldflags="$(BUILD_LDFLAGS)"
 
 dev:
 ifeq ($(UNAME_S),Linux)

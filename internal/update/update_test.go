@@ -141,7 +141,7 @@ func TestCheckerCheck(t *testing.T) {
 			goarch:     "amd64",
 			current:    "2.0.7",
 			tag:        "v2.0.8",
-			wantAsset:  "duckdb-report-v2.0.8-windows-amd64.zip",
+			wantAsset:  "duckdb-report-v2.0.8-windows-amd64-setup.exe",
 			wantUpdate: true,
 		},
 		{
@@ -184,6 +184,7 @@ func TestCheckerCheck(t *testing.T) {
 					"assets": [
 						{"name": "duckdb-report-v2.0.8-macos-universal.zip", "browser_download_url": %q, "size": 1024},
 						{"name": "duckdb-report-v2.0.8-windows-amd64.zip", "browser_download_url": %q, "size": 2048},
+						{"name": "duckdb-report-v2.0.8-windows-amd64-setup.exe", "browser_download_url": %q, "size": 3072},
 						{"name": "duckdb-report-v2.0.8-linux-amd64.zip", "browser_download_url": %q, "size": 4096},
 						{"name": "checksums.txt", "browser_download_url": %q, "size": 128}
 					]
@@ -191,6 +192,7 @@ func TestCheckerCheck(t *testing.T) {
 					test.tag,
 					server.URL+"/macos.zip",
 					server.URL+"/windows.zip",
+					server.URL+"/windows-setup.exe",
 					server.URL+"/linux.zip",
 					server.URL+"/checksums.txt",
 				)
@@ -223,6 +225,21 @@ func TestCheckerCheck(t *testing.T) {
 				t.Fatalf("ReleaseNotes = %q", info.ReleaseNotes)
 			}
 		})
+	}
+}
+
+func TestSelectTargetAssetFallsBackToWindowsZip(t *testing.T) {
+	t.Parallel()
+	assets := []githubAsset{
+		{Name: "duckdb-report-v2.0.8-windows-amd64.zip"},
+	}
+
+	asset := selectTargetAsset(assets, "windows", "amd64")
+	if asset == nil {
+		t.Fatal("selectTargetAsset() = nil")
+	}
+	if asset.Name != "duckdb-report-v2.0.8-windows-amd64.zip" {
+		t.Fatalf("asset.Name = %q", asset.Name)
 	}
 }
 

@@ -13,9 +13,10 @@
 
 从 [Releases](https://github.com/alexwoo79/duckdb-report/releases) 下载对应压缩包：
 
-- `duckdb-report-v2.0.7-macos-universal.zip`
-- `duckdb-report-v2.0.7-windows-amd64.zip`
-- `duckdb-report-v2.0.7-linux-amd64.zip`
+- `duckdb-report-v*-macos-universal.zip`
+- `duckdb-report-v*-windows-amd64-setup.exe`（推荐）
+- `duckdb-report-v*-windows-amd64.zip`
+- `duckdb-report-v*-linux-amd64.zip`
 
 macOS：
 
@@ -24,9 +25,11 @@ macOS：
 
 Windows：
 
-1. 解压 ZIP，运行 `duckdb_report.exe`。
-2. Windows 10/11 通常已包含 WebView2。若启动提示缺少 WebView2，请安装 Microsoft Edge WebView2 Evergreen Runtime。
-3. 当前发布包未做代码签名，SmartScreen 可能要求选择“更多信息”后确认运行。
+1. 推荐运行 `duckdb-report-*-windows-amd64-setup.exe`。安装器按当前用户安装，不需要管理员权限，并提供桌面快捷方式、开始菜单入口和卸载程序。
+2. 安装器会在缺少 WebView2 Runtime 时自动启动 Microsoft 官方引导安装程序。
+3. 安装或升级时若应用仍在运行，安装器会提示先关闭应用再继续，避免覆盖失败。
+4. 如需免安装使用，可解压 `duckdb-report-*-windows-amd64.zip` 后运行 `duckdb_report.exe`。
+5. 当前发布包未做代码签名，SmartScreen 可能要求选择“更多信息”后确认运行。
 
 Linux：
 
@@ -215,7 +218,30 @@ Windows 输出：
 
 ```text
 build\bin\duckdb_report.exe
+build\bin\duckdb-report-cli.exe
+build\bin\duckdb_report-amd64-installer.exe
 ```
+
+`make build-windows` 会先构建 Windows CLI，再调用 Wails 的 NSIS 模块生成按当前用户
+安装的 setup。NSIS 使用 LZMA 固体压缩，安装器内同时包含桌面程序与 CLI。也可以直接运行：
+
+```powershell
+wails build -platform windows/amd64 -nsis -installscope user -webview2 download -trimpath -ldflags="-s -w"
+```
+
+直接调用 Wails 前需要先执行 `make build-windows-cli`，确保 `build\bin\duckdb-report-cli.exe`
+存在；同时需要安装 NSIS 3.x，并提供 `makensis.exe`。
+
+macOS 也支持交叉构建 Windows x64。先安装 MinGW-w64 与 NSIS：
+
+```bash
+brew install mingw-w64 makensis
+make build-windows
+```
+
+Linux 可安装 `gcc-mingw-w64-x86-64` 与 `nsis` 后运行同一命令。DuckDB 的 Windows
+静态库依赖 CGO，`make build-windows` 会显式设置 `CGO_ENABLED=1`，并在 macOS/Linux
+上使用 `x86_64-w64-mingw32-gcc/g++`；可通过 `WINDOWS_CC` 和 `WINDOWS_CXX` 覆盖编译器路径。
 
 Linux 原生构建：
 
@@ -273,9 +299,10 @@ LICENSE
 ```
 
 手动触发 `Release` 工作流时，默认会创建 `snapshot-<short-sha>` 预发布页面并上传三个 ZIP 与
-`checksums.txt`。若只需要 Actions Artifact，可在触发时关闭 `publish_release`。
+Windows setup、`checksums.txt`。若只需要 Actions Artifact，可在触发时关闭 `publish_release`。
 
-从 macOS 交叉编译 Windows 需要 MinGW-w64。仓库的 GitHub Actions Release 流程使用原生 Windows Runner 构建，可避免本地 CGO 交叉编译问题。
+从 macOS 或 Linux 交叉编译 Windows 需要 MinGW-w64 与 NSIS。仓库的 GitHub Actions
+Release 流程仍使用原生 Windows Runner 构建，避免本地工具链差异影响正式发布。
 
 ## 6. 常见问题
 
