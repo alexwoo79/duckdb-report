@@ -24,6 +24,7 @@ import type {
   DataCatalog,
   DataSource,
   DatabaseRef,
+  FileRef,
   Preset,
   PresetType,
   QueryResult,
@@ -38,6 +39,7 @@ import type {
   UpdateProgress,
   ViewName,
   Workflow,
+  WorkspaceFileEvent,
   WorkflowStep,
 } from "./types";
 import appIcon from "./assets/images/app-icon.svg";
@@ -101,10 +103,14 @@ const runtimeParams = computed(() => workflow.value?.runtime ?? {});
 
 const selectedSQL = ref("");
 const sqlContent = ref("");
+const loadedSQLContent = ref("");
+const sqlExternalChanged = ref(false);
 const sqlResult = ref<QueryResult | null>(null);
 const sqlFilter = ref("");
 const selectedTemplate = ref("");
 const reportContent = ref("");
+const loadedTemplateContent = ref("");
+const templateExternalChanged = ref(false);
 const reportFormat = ref<"html" | "pdf">("html");
 const reportBusyLabel = ref("正在渲染报告…");
 const previewUrl = ref("");
@@ -127,6 +133,7 @@ const sqlCompletionTables = ref<SQLCompletionTable[]>([]);
 let stopSplitResize: (() => void) | undefined;
 let stopSidebarResize: (() => void) | undefined;
 let stopUpdateProgressEvents: (() => void) | undefined;
+let stopWorkspaceFileEvents: (() => void) | undefined;
 const sqlDisplayName = computed(
   () => selectedSQL.value || "临时查询（未保存）",
 );
@@ -981,6 +988,7 @@ async function loadInitial(): Promise<boolean> {
     } else {
       selectedSQL.value = "";
       sqlContent.value = "";
+      loadedSQLContent.value = "";
     }
     await loadSQLCompletions();
     const availableTemplates = result.templates ?? [];
@@ -993,6 +1001,7 @@ async function loadInitial(): Promise<boolean> {
     } else {
       selectedTemplate.value = "";
       reportContent.value = "";
+      loadedTemplateContent.value = "";
     }
     if (result.runs[0]?.htmlPath) {
       previewUrl.value = `/preview/${result.runs[0].id}/report.html`;
@@ -1319,6 +1328,139 @@ async function handleTableEditorSchemaChanged(result: TableStructureResult) {
   }
 }
 
+function upsertFileRef(files: FileRef[], path: string) {
+  if (files.some((file) => file.path === path)) return;
+  files.push({ name: baseName(path), path });
+  files.sort((left, right) => left.path.localeCompare(right.path, "zh-CN"));
+}
+
+function removeFileRef(files: FileRef[], path: string) {
+  const index = files.findIndex((file) => file.path === path);
+  if (index >= 0) files.splice(index, 1);
+}
+
+function sqlHasUnsavedChanges(): boolean {
+  return !!selectedSQL.value && currentSQLContent() !== loadedSQLContent.value;
+}
+
+function templateHasUnsavedChanges(): boolean {
+  return (
+    !!selectedTemplate.value &&
+    currentReportContent() !== loadedTemplateContent.value
+  );
+}
+
+async function selectSQLFile(event: Event) {
+  const select = event.target as HTMLSelectElement;
+  const path = select.value;
+  if (path === selectedSQL.value) return;
+  if (
+    sqlHasUnsavedChanges() &&
+    !window.confirm("当前 SQL 有未保存修改，切换文件将丢失这些修改。是否继续？")
+  ) {
+    select.value = selectedSQL.value;
+    return;
+  }
+  selectedSQL.value = path;
+  await loadSQL(path);
+}
+
+async function selectTemplateFile(event: Event) {
+  const select = event.target as HTMLSelectElement;
+  const path = select.value;
+  if (path === selectedTemplate.value) return;
+  if (
+    templateHasUnsavedChanges() &&
+    !window.confirm("当前 QMD 有未保存修改，切换文件将丢失这些修改。是否继续？")
+  ) {
+    select.value = selectedTemplate.value;
+    return;
+  }
+  selectedTemplate.value = path;
+  await loadTemplate(path);
+}
+
+async function handleWorkspaceFileEvent(event: WorkspaceFileEvent) {
+  if (!state.value || !event.path || !event.kind) return;
+  const files =
+    event.kind === "sql" ? state.value.sqlFiles : state.value.templates;
+  if (event.operation === "remove") {
+    removeFileRef(files, event.path);
+  } else {
+    upsertFileRef(files, event.path);
+  }
+
+  const isCurrentSQL =
+    event.kind === "sql" && event.path === selectedSQL.value;
+  const isCurrentTemplate =
+    event.kind === "template" && event.path === selectedTemplate.value;
+  if (!isCurrentSQL && !isCurrentTemplate) return;
+
+  if (event.operation === "remove") {
+    if (isCurrentSQL) {
+      selectedSQL.value = "";
+      loadedSQLContent.value = "";
+      sqlExternalChanged.value = false;
+      notify("当前 SQL 已被外部删除，编辑内容已保留为临时查询。", "error");
+    } else {
+      selectedTemplate.value = "";
+      loadedTemplateContent.value = "";
+      templateExternalChanged.value = false;
+      notify("当前 QMD 已被外部删除，编辑内容已保留为临时报告。", "error");
+    }
+    return;
+  }
+
+  try {
+    const file = await backend().ReadText(event.path);
+    if (isCurrentSQL) {
+      if (file.content === sqlContent.value) {
+        loadedSQLContent.value = file.content;
+        sqlExternalChanged.value = false;
+        return;
+      }
+      if (
+        sqlHasUnsavedChanges() &&
+        !window.confirm(
+          "当前 SQL 已在外部修改。重新加载会覆盖编辑器中的未保存内容，是否继续？",
+        )
+      ) {
+        sqlExternalChanged.value = true;
+        notify("检测到外部 SQL 修改；当前未保存内容已保留。", "error");
+        return;
+      }
+      sqlContent.value = file.content;
+      loadedSQLContent.value = file.content;
+      sqlExternalChanged.value = false;
+      notify("检测到外部 SQL 修改，已重新加载。", "success");
+      pushLog("success", `已重新加载外部 SQL：${event.path}`);
+    } else {
+      if (file.content === reportContent.value) {
+        loadedTemplateContent.value = file.content;
+        templateExternalChanged.value = false;
+        return;
+      }
+      if (
+        templateHasUnsavedChanges() &&
+        !window.confirm(
+          "当前 QMD 已在外部修改。重新加载会覆盖编辑器中的未保存内容，是否继续？",
+        )
+      ) {
+        templateExternalChanged.value = true;
+        notify("检测到外部 QMD 修改；当前未保存内容已保留。", "error");
+        return;
+      }
+      reportContent.value = file.content;
+      loadedTemplateContent.value = file.content;
+      templateExternalChanged.value = false;
+      notify("检测到外部 QMD 修改，已重新加载。", "success");
+      pushLog("success", `已重新加载外部 QMD：${event.path}`);
+    }
+  } catch (error) {
+    notify(errorMessage(error), "error");
+  }
+}
+
 async function loadSQL(path: string) {
   if (!path) {
     startNewSQL();
@@ -1328,6 +1470,8 @@ async function loadSQL(path: string) {
     const file = await backend().ReadText(path);
     selectedSQL.value = file.path;
     sqlContent.value = file.content;
+    loadedSQLContent.value = file.content;
+    sqlExternalChanged.value = false;
   } catch (error) {
     notify(errorMessage(error), "error");
   }
@@ -1335,6 +1479,14 @@ async function loadSQL(path: string) {
 
 async function saveSQL(contentOverride?: string) {
   const content = contentOverride ?? currentSQLContent();
+  if (
+    sqlExternalChanged.value &&
+    !window.confirm(
+      "该 SQL 已在外部修改。现在保存会覆盖外部版本，是否继续？",
+    )
+  ) {
+    return;
+  }
   if (!selectedSQL.value) {
     await saveSQLAs(content);
     return;
@@ -1343,6 +1495,8 @@ async function saveSQL(contentOverride?: string) {
     const saved = await backend().SaveText(selectedSQL.value, content);
     selectedSQL.value = saved.path;
     sqlContent.value = saved.content;
+    loadedSQLContent.value = saved.content;
+    sqlExternalChanged.value = false;
     notify("SQL 已保存", "success");
   } catch (error) {
     notify(errorMessage(error), "error");
@@ -1353,6 +1507,8 @@ function startNewSQL() {
   selectedSQL.value = "";
   sqlResult.value = null;
   sqlContent.value = "-- 新建 SQL\nSELECT *\nFROM sales\nLIMIT 200;\n";
+  loadedSQLContent.value = "";
+  sqlExternalChanged.value = false;
 }
 
 async function newSQLFile() {
@@ -1367,6 +1523,8 @@ async function saveSQLAs(contentOverride?: string) {
     if (!saved.path) return;
     selectedSQL.value = saved.path;
     sqlContent.value = saved.content;
+    loadedSQLContent.value = saved.content;
+    sqlExternalChanged.value = false;
     if (
       state.value &&
       !state.value.sqlFiles.some((file) => file.path === saved.path)
@@ -1436,6 +1594,8 @@ async function loadTemplate(path: string) {
     const file = await backend().ReadText(path);
     selectedTemplate.value = file.path;
     reportContent.value = file.content;
+    loadedTemplateContent.value = file.content;
+    templateExternalChanged.value = false;
     previewUrl.value = "";
     previewError.value = "";
     renderResult.value = null;
@@ -1450,6 +1610,8 @@ async function loadTemplate(path: string) {
 function startNewQMD() {
   selectedTemplate.value = "";
   reportContent.value = newQMDContent;
+  loadedTemplateContent.value = "";
+  templateExternalChanged.value = false;
   previewUrl.value = "";
   previewError.value = "";
   renderResult.value = null;
@@ -1567,6 +1729,14 @@ function outputFormatsContainPDF(value: string): boolean {
 
 async function saveTemplate(contentOverride?: string) {
   const content = contentOverride ?? currentReportContent();
+  if (
+    templateExternalChanged.value &&
+    !window.confirm(
+      "该 QMD 已在外部修改。现在保存会覆盖外部版本，是否继续？",
+    )
+  ) {
+    return;
+  }
   if (!selectedTemplate.value) {
     await saveQMDAs(content);
     return;
@@ -1575,6 +1745,8 @@ async function saveTemplate(contentOverride?: string) {
     const saved = await backend().SaveText(selectedTemplate.value, content);
     selectedTemplate.value = saved.path;
     reportContent.value = saved.content;
+    loadedTemplateContent.value = saved.content;
+    templateExternalChanged.value = false;
     notify("QMD 已保存", "success");
   } catch (error) {
     notify(errorMessage(error), "error");
@@ -1588,6 +1760,8 @@ async function saveQMDAs(contentOverride?: string) {
     if (!saved.path) return;
     selectedTemplate.value = saved.path;
     reportContent.value = saved.content;
+    loadedTemplateContent.value = saved.content;
+    templateExternalChanged.value = false;
     if (
       state.value &&
       !state.value.templates.some((file) => file.path === saved.path)
@@ -1622,6 +1796,19 @@ async function chooseWorkspaceDirectory() {
 
 async function saveSettings() {
   if (settingsBusy.value) return;
+  const switchingWorkspace =
+    !!state.value &&
+    settingsDraft.value.workspace.trim() !== state.value.settings.currentWorkspace;
+  if (
+    switchingWorkspace &&
+    (sqlHasUnsavedChanges() || templateHasUnsavedChanges()) &&
+    !window.confirm(
+      "切换工作区会关闭当前 SQL/QMD 并丢失未保存修改。是否继续？",
+    )
+  ) {
+    settingsDraft.value.workspace = state.value?.settings.currentWorkspace ?? "";
+    return;
+  }
   settingsBusy.value = true;
   try {
     const previousWorkspace = state.value?.settings.currentWorkspace ?? "";
@@ -1872,6 +2059,12 @@ onMounted(async () => {
       if (progress && progress.phase) updateProgress.value = progress;
     },
   );
+  stopWorkspaceFileEvents = window.runtime?.EventsOn<WorkspaceFileEvent>(
+    "workspace:fileChanged",
+    (event) => {
+      void handleWorkspaceFileEvent(event);
+    },
+  );
   const loaded = await loadInitial();
   if (loaded) {
     void checkForUpdates(false);
@@ -1886,6 +2079,7 @@ onBeforeUnmount(() => {
   stopSplitResize?.();
   stopSidebarResize?.();
   stopUpdateProgressEvents?.();
+  stopWorkspaceFileEvents?.();
   if (updatePollTimer) window.clearInterval(updatePollTimer);
   if (toastTimer) window.clearTimeout(toastTimer);
   window.removeEventListener("resize", handleWindowResize);
@@ -2425,7 +2619,7 @@ onBeforeUnmount(() => {
               <h1>SQL 分析</h1>
             </div>
             <div class="page-actions">
-              <select v-model="selectedSQL" class="select-control" @change="loadSQL(selectedSQL)">
+              <select :value="selectedSQL" class="select-control" @change="selectSQLFile">
                 <option value="">临时查询（未保存）</option>
                 <option v-for="file in sqlFiles" :key="file.path" :value="file.path">{{ file.name }}</option>
               </select>
@@ -2532,7 +2726,7 @@ onBeforeUnmount(() => {
               <h1>报告生成</h1>
             </div>
             <div class="page-actions">
-              <select v-model="selectedTemplate" class="select-control wide" @change="loadTemplate(selectedTemplate)">
+              <select :value="selectedTemplate" class="select-control wide" @change="selectTemplateFile">
                 <option value="">临时报告（未保存）</option>
                 <option v-for="file in templates" :key="file.path" :value="file.path">{{ file.path }}</option>
               </select>

@@ -43,6 +43,12 @@ type FileRef struct {
 	Path string `json:"path"`
 }
 
+type WorkspaceFileEvent struct {
+	Path      string `json:"path"`
+	Kind      string `json:"kind"`
+	Operation string `json:"operation"`
+}
+
 type Source struct {
 	Kind  string `json:"kind"`
 	Path  string `json:"path"`

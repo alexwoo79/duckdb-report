@@ -33,6 +33,12 @@ export interface FileRef {
   path: string;
 }
 
+export interface WorkspaceFileEvent {
+  path: string;
+  kind: "sql" | "template";
+  operation: "change" | "remove";
+}
+
 export interface TableRef {
   catalog: string;
   schema: string;

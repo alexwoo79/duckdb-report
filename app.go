@@ -49,6 +49,8 @@ type App struct {
 	updater           *update.Checker
 	updates           updateState
 	mu                sync.Mutex
+	watchMu           sync.Mutex
+	fileWatcher       *workspace.FileWatcher
 }
 
 func NewApp(exampleFS fs.FS) *App {
@@ -131,11 +133,46 @@ func (a *App) startup(ctx context.Context) {
 			a.initErr = err
 		}
 	}
+	a.startWorkspaceFileWatcher()
 }
 
 func (a *App) shutdown(context.Context) {
+	a.stopWorkspaceFileWatcher()
 	if a.database != nil {
 		_ = a.database.Close()
+	}
+}
+
+func (a *App) startWorkspaceFileWatcher() {
+	if a.ctx == nil || a.store == nil {
+		return
+	}
+	a.stopWorkspaceFileWatcher()
+	watcher, err := workspace.NewFileWatcher(a.store.Root, a.store.SQL, a.store.Templates)
+	if err != nil {
+		slog.Warn("start workspace file watcher", "error", err)
+		return
+	}
+	a.watchMu.Lock()
+	a.fileWatcher = watcher
+	a.watchMu.Unlock()
+	ctx := a.ctx
+	go func() {
+		for event := range watcher.Events() {
+			runtime.EventsEmit(ctx, "workspace:fileChanged", event)
+		}
+	}()
+}
+
+func (a *App) stopWorkspaceFileWatcher() {
+	a.watchMu.Lock()
+	watcher := a.fileWatcher
+	a.fileWatcher = nil
+	a.watchMu.Unlock()
+	if watcher != nil {
+		if err := watcher.Close(); err != nil {
+			slog.Warn("stop workspace file watcher", "error", err)
+		}
 	}
 }
 
@@ -422,6 +459,8 @@ func (a *App) SaveSettings(value model.AppSettings) (model.SettingsInfo, error) 
 		a.renderer = candidate.renderer
 		a.runner = candidate.runner
 		a.seedData = nextSeedData
+		a.stopWorkspaceFileWatcher()
+		a.startWorkspaceFileWatcher()
 	}
 	a.config = normalized
 	if a.ctx != nil {
