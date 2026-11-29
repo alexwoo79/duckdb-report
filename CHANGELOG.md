@@ -1,5 +1,19 @@
 # Changelog
 
+## v2.1.3 - 2026-11-29
+
+### Added
+
+- Publish a per-user Windows NSIS installer alongside the portable ZIP, with compressed application and CLI payloads, WebView2 bootstrap support, desktop and Start Menu shortcuts, and an uninstall entry.
+
+### Changed
+
+- Prefer the Windows setup installer for in-app updates, while falling back to the portable ZIP when an older release does not provide a setup package.
+
+### Fixed
+
+- Enable CGO and use the MinGW-w64 compiler for macOS and Linux Windows cross-builds so DuckDB's prebuilt Windows bindings compile correctly.
+
 ## v2.1.2 - 2026-11-29
 
 ### Added
