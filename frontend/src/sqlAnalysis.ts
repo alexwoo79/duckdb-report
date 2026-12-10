@@ -4,6 +4,9 @@
 
 import type { ColumnRef, SQLCompletionTable } from "./types";
 
+export type AnalysisColumn = Pick<ColumnRef, "name" | "type"> &
+  Partial<Pick<ColumnRef, "nullable" | "defaultValue">>;
+
 export type TokenKind = "word" | "quoted" | "string" | "number" | "comment" | "punct";
 
 export interface Token {
@@ -33,14 +36,14 @@ export interface Source {
   parts: string[];
   alias: string | null;
   label: string;
-  columns: ColumnRef[] | null;
+  columns: AnalysisColumn[] | null;
   table: SQLCompletionTable | null;
   resolved: boolean;
 }
 
 export interface Cte {
   name: string;
-  columns: ColumnRef[];
+  columns: AnalysisColumn[];
 }
 
 export interface Mark {
@@ -527,7 +530,7 @@ function tablePath(table: SQLCompletionTable): string {
   return [table.catalog, table.schema, table.name].filter(Boolean).join(".");
 }
 
-function findColumn(columns: ColumnRef[] | null, name: string): ColumnRef | undefined {
+function findColumn(columns: AnalysisColumn[] | null, name: string): AnalysisColumn | undefined {
   if (!columns) return undefined;
   const lower = name.toLowerCase();
   return columns.find((column) => column.name.toLowerCase() === lower);
@@ -664,7 +667,7 @@ function addSourceMarksAndIssues(raw: RawSource, source: Source, context: Contex
   }
 }
 
-function selectColumns(tokens: Token[], body: BodyInfo): ColumnRef[] {
+function selectColumns(tokens: Token[], body: BodyInfo): AnalysisColumn[] {
   let i = 0;
   let depth = 0;
   while (i < tokens.length && !(depth === 0 && lw(tokens[i]) === "select")) {
@@ -694,7 +697,7 @@ function selectColumns(tokens: Token[], body: BodyInfo): ColumnRef[] {
     else items[items.length - 1].push(token);
   }
 
-  const columns: ColumnRef[] = [];
+  const columns: AnalysisColumn[] = [];
   for (const item of items) {
     if (item.length === 0) continue;
     const star = item.findIndex((token) => isPunct(token, "*"));

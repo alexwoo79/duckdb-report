@@ -18,6 +18,7 @@ import {
   findSources,
   resolveTable,
   tableTypeLabel,
+  type AnalysisColumn,
   type AnalysisOptions,
   type CatalogIndex,
   type Issue,
@@ -36,7 +37,7 @@ import {
   isSQLKeyword,
   isSQLType,
 } from "./sqlCatalog";
-import type { ColumnRef, SQLCompletionTable } from "./types";
+import type { SQLCompletionTable } from "./types";
 
 const MAX_ANALYZED_CHARS = 100_000;
 
@@ -206,7 +207,7 @@ const sections = {
   snippet: { name: "代码片段", rank: 6 },
 };
 
-function columnList(columns: ColumnRef[], limit = 12): string {
+function columnList(columns: AnalysisColumn[], limit = 12): string {
   const shown = columns.slice(0, limit).map((column) => `${column.name}  ${column.type}`);
   if (columns.length > limit) shown.push(`… 共 ${columns.length} 个字段`);
   return shown.join("\n");
@@ -216,7 +217,7 @@ function tableInfo(table: SQLCompletionTable): string {
   return `${table.catalog}.${table.schema}.${table.name}\n${columnList(table.columns)}`;
 }
 
-function columnCompletion(column: ColumnRef, origin: string, label = column.name, boost = 10): Completion {
+function columnCompletion(column: AnalysisColumn, origin: string, label = column.name, boost = 10): Completion {
   return {
     label,
     apply: quoteIdentifier(column.name),

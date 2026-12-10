@@ -485,6 +485,24 @@ export namespace model {
 	    }
 	}
 
+	export class SQLCompletionFunction {
+	    name: string;
+	    kind: string;
+	    signature: string;
+	    description: string;
+
+	    static createFrom(source: any = {}) {
+	        return new SQLCompletionFunction(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.kind = source["kind"];
+	        this.signature = source["signature"];
+	        this.description = source["description"];
+	    }
+	}
 	export class SQLCompletionTable {
 	    catalog: string;
 	    schema: string;
@@ -522,24 +540,6 @@ export namespace model {
 		    }
 		    return a;
 		}
-	}
-	export class SQLCompletionFunction {
-	    name: string;
-	    kind: string;
-	    signature: string;
-	    description: string;
-
-	    static createFrom(source: any = {}) {
-	        return new SQLCompletionFunction(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.name = source["name"];
-	        this.kind = source["kind"];
-	        this.signature = source["signature"];
-	        this.description = source["description"];
-	    }
 	}
 	export class SQLCompletionCatalog {
 	    tables: SQLCompletionTable[];
