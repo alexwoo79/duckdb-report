@@ -65,8 +65,17 @@ export interface SQLCompletionTable extends TableRef {
   columns: ColumnRef[];
 }
 
+export interface SQLCompletionFunction {
+  name: string;
+  kind: string;
+  signature: string;
+  description: string;
+}
+
 export interface SQLCompletionCatalog {
   tables: SQLCompletionTable[];
+  functions?: SQLCompletionFunction[];
+  keywords?: string[];
 }
 
 export interface DataSource {

@@ -86,8 +86,17 @@ type SQLCompletionTable struct {
 	Columns []ColumnRef `json:"columns"`
 }
 
+type SQLCompletionFunction struct {
+	Name        string `json:"name"`
+	Kind        string `json:"kind"`
+	Signature   string `json:"signature"`
+	Description string `json:"description"`
+}
+
 type SQLCompletionCatalog struct {
-	Tables []SQLCompletionTable `json:"tables"`
+	Tables    []SQLCompletionTable    `json:"tables"`
+	Functions []SQLCompletionFunction `json:"functions"`
+	Keywords  []string                `json:"keywords"`
 }
 
 type Environment struct {

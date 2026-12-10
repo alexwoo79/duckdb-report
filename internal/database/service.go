@@ -1510,7 +1510,68 @@ func (s *Service) SQLCompletions(ctx context.Context) (model.SQLCompletionCatalo
 	if err := rows.Err(); err != nil {
 		return model.SQLCompletionCatalog{}, fmt.Errorf("iterate sql completion columns: %w", err)
 	}
+	if err := rows.Close(); err != nil {
+		return model.SQLCompletionCatalog{}, fmt.Errorf("close sql completion columns: %w", err)
+	}
+
+	// Functions and keywords improve completion but must not break table completion.
+	catalog.Functions = s.completionFunctionsLocked(ctx)
+	catalog.Keywords = s.completionKeywordsLocked(ctx)
 	return catalog, nil
+}
+
+func (s *Service) completionFunctionsLocked(ctx context.Context) []model.SQLCompletionFunction {
+	functions := []model.SQLCompletionFunction{}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT
+			function_name,
+			any_value(function_type),
+			COALESCE(max(description), ''),
+			COALESCE(any_value(array_to_string(parameters, ', ')), ''),
+			COALESCE(any_value(return_type), '')
+		FROM duckdb_functions()
+		WHERE regexp_matches(function_name, '^[a-z_][a-z0-9_]*$')
+		GROUP BY function_name
+		ORDER BY function_name
+	`)
+	if err != nil {
+		return functions
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name, kind, description, parameters, returnType string
+		if err := rows.Scan(&name, &kind, &description, &parameters, &returnType); err != nil {
+			return functions
+		}
+		signature := name + "(" + parameters + ")"
+		if returnType != "" {
+			signature += " → " + returnType
+		}
+		functions = append(functions, model.SQLCompletionFunction{
+			Name:        name,
+			Kind:        kind,
+			Signature:   signature,
+			Description: description,
+		})
+	}
+	return functions
+}
+
+func (s *Service) completionKeywordsLocked(ctx context.Context) []string {
+	keywords := []string{}
+	rows, err := s.db.QueryContext(ctx, `SELECT keyword_name FROM duckdb_keywords() ORDER BY keyword_name`)
+	if err != nil {
+		return keywords
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var keyword string
+		if err := rows.Scan(&keyword); err != nil {
+			return keywords
+		}
+		keywords = append(keywords, keyword)
+	}
+	return keywords
 }
 
 func (s *Service) importExcelLocked(ctx context.Context, path, table, sheet string) error {

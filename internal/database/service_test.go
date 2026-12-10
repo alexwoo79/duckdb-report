@@ -997,6 +997,16 @@ func TestServiceSQLCompletions(t *testing.T) {
 	if len(found.Columns) != 5 {
 		t.Fatalf("columns = %#v", found.Columns)
 	}
+	hasFunction := false
+	for _, function := range catalog.Functions {
+		if function.Name == "date_trunc" && function.Signature != "" {
+			hasFunction = true
+			break
+		}
+	}
+	if !hasFunction || len(catalog.Keywords) == 0 {
+		t.Fatalf("functions = %d, keywords = %d", len(catalog.Functions), len(catalog.Keywords))
+	}
 	if found.Columns[0].Name != "order_id" || found.Columns[0].Type != "BIGINT" {
 		t.Fatalf("first column = %#v", found.Columns[0])
 	}

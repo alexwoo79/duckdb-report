@@ -523,8 +523,28 @@ export namespace model {
 		    return a;
 		}
 	}
+	export class SQLCompletionFunction {
+	    name: string;
+	    kind: string;
+	    signature: string;
+	    description: string;
+
+	    static createFrom(source: any = {}) {
+	        return new SQLCompletionFunction(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.kind = source["kind"];
+	        this.signature = source["signature"];
+	        this.description = source["description"];
+	    }
+	}
 	export class SQLCompletionCatalog {
 	    tables: SQLCompletionTable[];
+	    functions: SQLCompletionFunction[];
+	    keywords: string[];
 
 	    static createFrom(source: any = {}) {
 	        return new SQLCompletionCatalog(source);
@@ -533,6 +553,8 @@ export namespace model {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.tables = this.convertValues(source["tables"], SQLCompletionTable);
+	        this.functions = this.convertValues(source["functions"], SQLCompletionFunction);
+	        this.keywords = source["keywords"];
 	    }
 
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
