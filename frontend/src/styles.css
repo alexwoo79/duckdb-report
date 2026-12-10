@@ -1790,11 +1790,121 @@ p {
   color: var(--orange);
 }
 
+.sql-code-mirror .cm-completionIcon-function::after,
+.sql-code-mirror .cm-completionIcon-type::after {
+  color: var(--blue);
+}
+
+.sql-code-mirror .cm-completionIcon-namespace::after,
+.sql-code-mirror .cm-completionIcon-interface::after {
+  color: var(--orange);
+}
+
+.sql-code-mirror .cm-completionIcon-text::after {
+  color: var(--muted);
+}
+
+.sql-code-mirror .cm-completionSection {
+  padding: 3px 8px 1px;
+  color: var(--subtle);
+  font-family: system-ui, sans-serif;
+  font-size: calc(9px * var(--ui-font-scale));
+}
+
 .sql-code-mirror .cm-completionInfo {
   max-width: 360px;
   padding: 10px 12px;
+  font-family: var(--mono);
   font-size: calc(10px * var(--ui-font-scale));
   line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.sql-code-mirror .cm-sql-error {
+  text-decoration: underline wavy var(--red);
+  text-decoration-skip-ink: none;
+  text-underline-offset: 3px;
+}
+
+.sql-code-mirror .cm-sql-warning {
+  text-decoration: underline wavy var(--orange);
+  text-decoration-skip-ink: none;
+  text-underline-offset: 3px;
+}
+
+.sql-code-mirror .cm-sql-table,
+.sql-code-mirror .cm-sql-cte {
+  color: var(--teal);
+  font-weight: 600;
+}
+
+.sql-code-mirror .cm-sql-alias {
+  color: var(--orange);
+}
+
+.sql-code-mirror .cm-sql-column {
+  color: var(--text);
+}
+
+.cm-sql-tip {
+  max-width: 420px;
+  padding: 8px 11px;
+  font-size: calc(10px * var(--ui-font-scale));
+  line-height: 1.55;
+}
+
+.cm-sql-tip-title {
+  font-family: var(--mono);
+  font-weight: 700;
+}
+
+.cm-sql-tip-detail,
+.cm-sql-tip-fixes {
+  color: var(--muted);
+}
+
+.cm-sql-tip-lines {
+  margin-top: 4px;
+  color: var(--muted);
+  font-family: var(--mono);
+  white-space: pre-wrap;
+}
+
+.cm-sql-tip-issue {
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+
+.cm-sql-tip-issue.error {
+  color: var(--red);
+}
+
+.cm-sql-tip-issue.warning {
+  color: var(--orange);
+}
+
+.cm-sql-tip-fixes button {
+  margin-left: 6px;
+  padding: 1px 7px;
+  color: var(--blue);
+  background: var(--blue-soft);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  font-family: var(--mono);
+  cursor: pointer;
+}
+
+.sql-editor-issues {
+  display: inline-flex;
+  gap: 8px;
+}
+
+.sql-editor-issues .issue-error {
+  color: var(--red);
+}
+
+.sql-editor-issues .issue-warning {
+  color: var(--orange);
 }
 
 .sql-code-mirror .cm-search {

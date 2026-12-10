@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Rebuild SQL editor intelligence: context-aware completion (tables, views, CTEs, aliases, schema/catalog members, `INSERT` column lists, ~250 built-in functions with signatures, complete DuckDB keyword/clause/type vocabulary, snippets), identifier quoting for non-ASCII and reserved names, and hover details for tables, columns and functions.
+- Underline unknown tables and columns with "did you mean" quick fixes and show an issue count in the status bar.
+- Fix dialect word lists so DuckDB-specific keywords and built-in functions are actually highlighted; give quoted identifiers and built-in functions distinct colours.
+
 ## v2.1.3 - 2026-11-29
 
 ### Added

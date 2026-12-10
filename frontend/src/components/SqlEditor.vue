@@ -5,12 +5,8 @@ import {
   autocompletion,
   closeBrackets,
   closeBracketsKeymap,
-  completeFromList,
   completionKeymap,
-  snippetCompletion,
   startCompletion,
-  type Completion,
-  type CompletionSource,
 } from "@codemirror/autocomplete";
 import {
   defaultKeymap,
@@ -24,14 +20,9 @@ import {
   indentOnInput,
   syntaxHighlighting,
 } from "@codemirror/language";
-import {
-  keywordCompletionSource,
-  schemaCompletionSource,
-  sql,
-  type SQLNamespace,
-} from "@codemirror/lang-sql";
+import { sql } from "@codemirror/lang-sql";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
-import { Compartment, EditorState } from "@codemirror/state";
+import { EditorState } from "@codemirror/state";
 import {
   crosshairCursor,
   drawSelection,
@@ -47,6 +38,12 @@ import {
 import { useEditorFontSize } from "../editorPreferences";
 import { formatDuckDBSQL } from "../sqlFormatter";
 import { duckDBDialect, sqlHighlightStyle } from "../sqlLanguage";
+import {
+  setSqlCatalog,
+  sqlCompletionSource,
+  sqlIntelligence,
+  sqlIssueCount,
+} from "../sqlIntelligence";
 import type { SQLCompletionTable } from "../types";
 import AppIcon from "./AppIcon.vue";
 
@@ -63,8 +60,6 @@ const emit = defineEmits<{
   "save-as": [value: string];
 }>();
 
-type SQLNamespaceMap = Record<string, SQLNamespace>;
-
 const host = ref<HTMLDivElement | null>(null);
 const line = ref(1);
 const column = ref(1);
@@ -78,6 +73,8 @@ const modifierLabel = isMac ? "⌘" : "Ctrl";
 const formatShortcutLabel = isMac
   ? `${modifierLabel}+Shift+F / ${modifierLabel}+Alt+L`
   : `${modifierLabel}+Shift+F`;
+const issueErrors = ref(0);
+const issueWarnings = ref(0);
 const {
   editorFontSize,
   increaseEditorFontSize,
@@ -85,7 +82,6 @@ const {
   resetEditorFontSize,
 } = useEditorFontSize(host);
 
-const completionCompartment = new Compartment();
 let editor: EditorView | null = null;
 let syncingFromProps = false;
 let modelSyncTimer: number | undefined;
@@ -93,131 +89,16 @@ let formatFeedbackTimer: number | undefined;
 
 const MODEL_SYNC_DELAY_MS = 160;
 
-const tableSection = { name: "表与视图", rank: 1 };
-const columnSection = { name: "字段", rank: 2 };
-
-const snippets: Completion[] = [
-  snippetCompletion("SELECT ${1:*}\nFROM ${2:table}\nLIMIT ${3:100};", {
-    label: "SELECT",
-    detail: "查询模板",
-    type: "keyword",
-    section: "常用片段",
-    boost: 20,
-  }),
-  snippetCompletion(
-    "WITH ${1:summary} AS (\n  SELECT ${2:*}\n  FROM ${3:table}\n)\nSELECT *\nFROM ${1:summary};",
-    {
-      label: "WITH",
-      detail: "CTE 模板",
-      type: "keyword",
-      section: "常用片段",
-      boost: 18,
-    },
-  ),
-  snippetCompletion(
-    "SELECT ${1:a.*}\nFROM ${2:left_table} AS a\nJOIN ${3:right_table} AS b\n  ON ${4:a.id = b.id};",
-    {
-      label: "JOIN",
-      detail: "连接模板",
-      type: "keyword",
-      section: "常用片段",
-      boost: 16,
-    },
-  ),
-  snippetCompletion(
-    "CASE\n  WHEN ${1:condition} THEN ${2:value}\n  ELSE ${3:value}\nEND",
-    {
-      label: "CASE",
-      detail: "条件表达式",
-      type: "keyword",
-      section: "常用片段",
-      boost: 14,
-    },
-  ),
-];
-
-function namespaceMap(value: SQLNamespace | undefined): SQLNamespaceMap | null {
-  if (!value || Array.isArray(value)) return null;
-  if ("self" in value && "children" in value) return null;
-  return value as SQLNamespaceMap;
-}
-
-function childNamespace(parent: SQLNamespaceMap, key: string): SQLNamespaceMap {
-  const existing = namespaceMap(parent[key]);
-  if (existing) return existing;
-  const child: SQLNamespaceMap = {};
-  parent[key] = child;
-  return child;
-}
-
-function addTableNamespace(
-  root: SQLNamespaceMap,
-  path: string[],
-  tableNamespace: SQLNamespace,
-) {
-  let current = root;
-  for (const part of path.slice(0, -1)) {
-    current = childNamespace(current, part);
-  }
-  current[path[path.length - 1]] = tableNamespace;
-}
-
-function buildSQLNamespace(tables: SQLCompletionTable[]): SQLNamespace {
-  const root: SQLNamespaceMap = {};
-  for (const table of tables) {
-    const columns: Completion[] = table.columns.map((column) => ({
-      label: column.name,
-      type: "property",
-      detail: column.type,
-      info: `${table.catalog}.${table.schema}.${table.name}.${column.name} · ${column.type}`,
-      section: columnSection,
-    }));
-    const tableNamespace: SQLNamespace = {
-      self: {
-        label: table.name,
-        type: "class",
-        detail: table.type,
-        info: `${table.catalog}.${table.schema}.${table.name}`,
-        section: tableSection,
-      },
-      children: columns,
-    };
-
-    addTableNamespace(root, [table.name], tableNamespace);
-    addTableNamespace(root, [table.schema, table.name], tableNamespace);
-    addTableNamespace(root, [table.catalog, table.schema, table.name], tableNamespace);
-  }
-  return root;
-}
-
-function completionSources(tables: SQLCompletionTable[]): CompletionSource[] {
-  return [
-    schemaCompletionSource({
-      dialect: duckDBDialect,
-      schema: buildSQLNamespace(tables),
-      upperCaseKeywords: true,
-    }),
-    completeFromList(snippets),
-    keywordCompletionSource(duckDBDialect, true, (label, type) => ({
-      label,
-      type,
-      section: "SQL 关键字",
-    })),
-  ];
-}
-
-function completionExtension(tables: SQLCompletionTable[]) {
-  return autocompletion({
-    override: completionSources(tables),
-    activateOnTyping: true,
-    activateOnTypingDelay: 80,
-    closeOnBlur: true,
-    defaultKeymap: false,
-    icons: true,
-    maxRenderedOptions: 24,
-    selectOnOpen: true,
-  });
-}
+const completionExtension = autocompletion({
+  override: [sqlCompletionSource],
+  activateOnTyping: true,
+  activateOnTypingDelay: 80,
+  closeOnBlur: true,
+  defaultKeymap: false,
+  icons: true,
+  maxRenderedOptions: 40,
+  selectOnOpen: true,
+});
 
 function selectedSQL(view: EditorView): string {
   const document = view.state.doc.toString();
@@ -448,7 +329,8 @@ onMounted(() => {
           return false;
         },
       }),
-      completionCompartment.of(completionExtension(props.tables)),
+      sqlIntelligence(),
+      completionExtension,
       keymap.of([
         ...customKeymap,
         ...completionKeymap,
@@ -465,11 +347,17 @@ onMounted(() => {
         if (update.docChanged || update.selectionSet) {
           updateCursorState(update.state);
         }
+        if (update.docChanged || update.transactions.some((tr) => tr.effects.length > 0)) {
+          const count = sqlIssueCount(update.state);
+          issueErrors.value = count.errors;
+          issueWarnings.value = count.warnings;
+        }
       }),
     ],
   });
   editor = new EditorView({ state, parent: host.value });
   updateCursorState(state);
+  editor.dispatch({ effects: setSqlCatalog(props.tables) });
 });
 
 onBeforeUnmount(() => {
@@ -489,9 +377,7 @@ watch(
 watch(
   () => props.tables,
   (tables) => {
-    editor?.dispatch({
-      effects: completionCompartment.reconfigure(completionExtension(tables)),
-    });
+    editor?.dispatch({ effects: setSqlCatalog(tables) });
   },
 );
 
@@ -507,6 +393,10 @@ defineExpose({
     <div class="sql-editor-status" aria-live="polite">
       <span>Ln {{ line }}, Col {{ column }}</span>
       <span v-if="selectedCharacters > 0">已选 {{ selectedCharacters }} 字符</span>
+      <span v-if="issueErrors + issueWarnings > 0" class="sql-editor-issues">
+        <span v-if="issueErrors > 0" class="issue-error">✕ {{ issueErrors }}</span>
+        <span v-if="issueWarnings > 0" class="issue-warning">⚠ {{ issueWarnings }}</span>
+      </span>
       <span>{{ busy ? "查询执行中…" : "Enter 换行" }}</span>
       <span
         v-if="formatFeedback"
