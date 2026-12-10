@@ -1,14 +1,14 @@
 export namespace model {
-
+	
 	export class AppSettings {
 	    displayName: string;
 	    workspace: string;
 	    uiFontSize: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new AppSettings(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.displayName = source["displayName"];
@@ -25,11 +25,11 @@ export namespace model {
 	    settingsPath: string;
 	    workspaceOverride: boolean;
 	    uiFontSize: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new SettingsInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.displayName = source["displayName"];
@@ -52,11 +52,11 @@ export namespace model {
 	    pythonVersion: string;
 	    jupyterAvailable: boolean;
 	    pdfAvailable: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Environment(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.duckdbVersion = source["duckdbVersion"];
@@ -76,11 +76,11 @@ export namespace model {
 	    htmlPath: string;
 	    pdfPath: string;
 	    modifiedAt: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new RunInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -95,11 +95,11 @@ export namespace model {
 	    path: string;
 	    table: string;
 	    sheet?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Source(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.kind = source["kind"];
@@ -113,11 +113,11 @@ export namespace model {
 	    schema: string;
 	    name: string;
 	    type: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new TableRef(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.catalog = source["catalog"];
@@ -132,11 +132,11 @@ export namespace model {
 	    type: string;
 	    readOnly: boolean;
 	    isCurrent: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new DatabaseRef(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -149,11 +149,11 @@ export namespace model {
 	export class FileRef {
 	    name: string;
 	    path: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new FileRef(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -166,11 +166,11 @@ export namespace model {
 	    name: string;
 	    description: string;
 	    params: Record<string, string>;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Preset(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -187,11 +187,11 @@ export namespace model {
 	    presetId: string;
 	    overrides?: Record<string, string>;
 	    enabled: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Step(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -209,11 +209,11 @@ export namespace model {
 	    runtime: Record<string, string>;
 	    steps: Step[];
 	    presets: Preset[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Workflow(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -223,7 +223,7 @@ export namespace model {
 	        this.steps = this.convertValues(source["steps"], Step);
 	        this.presets = this.convertValues(source["presets"], Preset);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -255,11 +255,11 @@ export namespace model {
 	    runs: RunInfo[];
 	    environment: Environment;
 	    settings: SettingsInfo;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new Bootstrap(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.workspace = source["workspace"];
@@ -275,7 +275,7 @@ export namespace model {
 	        this.environment = this.convertValues(source["environment"], Environment);
 	        this.settings = this.convertValues(source["settings"], SettingsInfo);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -299,11 +299,11 @@ export namespace model {
 	    type: string;
 	    nullable: boolean;
 	    defaultValue: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ColumnRef(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -316,18 +316,18 @@ export namespace model {
 	    databases: DatabaseRef[];
 	    tables: TableRef[];
 	    sources: Source[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new DataCatalog(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.databases = this.convertValues(source["databases"], DatabaseRef);
 	        this.tables = this.convertValues(source["tables"], TableRef);
 	        this.sources = this.convertValues(source["sources"], Source);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -346,33 +346,33 @@ export namespace model {
 		    return a;
 		}
 	}
-
-
+	
+	
 	export class FileContent {
 	    path: string;
 	    content: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new FileContent(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.path = source["path"];
 	        this.content = source["content"];
 	    }
 	}
-
+	
 	export class ImportRequest {
 	    path: string;
 	    kind: string;
 	    table: string;
 	    sheet: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ImportRequest(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.path = source["path"];
@@ -385,18 +385,18 @@ export namespace model {
 	    source: Source;
 	    tables: TableRef[];
 	    log: string[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new ImportResult(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.source = this.convertValues(source["source"], Source);
 	        this.tables = this.convertValues(source["tables"], TableRef);
 	        this.log = source["log"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -415,7 +415,7 @@ export namespace model {
 		    return a;
 		}
 	}
-
+	
 	export class QueryResult {
 	    columns: string[];
 	    rows: any[][];
@@ -424,11 +424,11 @@ export namespace model {
 	    elapsedMs: number;
 	    executedSql: string;
 	    rowsAffected: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new QueryResult(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.columns = source["columns"];
@@ -447,11 +447,11 @@ export namespace model {
 	    params: Record<string, string>;
 	    saveAs: string;
 	    templatePath: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new RenderRequest(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.content = source["content"];
@@ -469,11 +469,11 @@ export namespace model {
 	    outputPath: string;
 	    format: string;
 	    log: string[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new RenderResult(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.runId = source["runId"];
@@ -484,6 +484,7 @@ export namespace model {
 	        this.log = source["log"];
 	    }
 	}
+<<<<<<< Updated upstream
 
 	export class SQLCompletionFunction {
 	    name: string;
@@ -503,17 +504,20 @@ export namespace model {
 	        this.description = source["description"];
 	    }
 	}
+=======
+	
+>>>>>>> Stashed changes
 	export class SQLCompletionTable {
 	    catalog: string;
 	    schema: string;
 	    name: string;
 	    type: string;
 	    columns: ColumnRef[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new SQLCompletionTable(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.catalog = source["catalog"];
@@ -522,7 +526,7 @@ export namespace model {
 	        this.type = source["type"];
 	        this.columns = this.convertValues(source["columns"], ColumnRef);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -543,20 +547,24 @@ export namespace model {
 	}
 	export class SQLCompletionCatalog {
 	    tables: SQLCompletionTable[];
+<<<<<<< Updated upstream
 	    functions: SQLCompletionFunction[];
 	    keywords: string[];
 
+=======
+	
+>>>>>>> Stashed changes
 	    static createFrom(source: any = {}) {
 	        return new SQLCompletionCatalog(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.tables = this.convertValues(source["tables"], SQLCompletionTable);
 	        this.functions = this.convertValues(source["functions"], SQLCompletionFunction);
 	        this.keywords = source["keywords"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -575,10 +583,10 @@ export namespace model {
 		    return a;
 		}
 	}
-
-
-
-
+	
+	
+	
+	
 	export class TableRelation {
 	    name: string;
 	    direction: string;
@@ -586,11 +594,11 @@ export namespace model {
 	    sourceColumns: string[];
 	    target: TableRef;
 	    targetColumns: string[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new TableRelation(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -600,7 +608,7 @@ export namespace model {
 	        this.target = this.convertValues(source["target"], TableRef);
 	        this.targetColumns = source["targetColumns"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -623,11 +631,11 @@ export namespace model {
 	    name: string;
 	    type: string;
 	    columns: string[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new TableKey(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -648,11 +656,11 @@ export namespace model {
 	    comment: string;
 	    sql: string;
 	    relations: TableRelation[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new TableEditorInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.table = this.convertValues(source["table"], TableRef);
@@ -668,7 +676,7 @@ export namespace model {
 	        this.sql = source["sql"];
 	        this.relations = this.convertValues(source["relations"], TableRelation);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -691,11 +699,11 @@ export namespace model {
 	    column: string;
 	    operator: string;
 	    value: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new TableFilter(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.column = source["column"];
@@ -703,18 +711,18 @@ export namespace model {
 	        this.value = source["value"];
 	    }
 	}
-
-
-
+	
+	
+	
 	export class TableStructurePreview {
 	    operation: string;
 	    sql: string;
 	    warnings: string[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new TableStructurePreview(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.operation = source["operation"];
@@ -729,11 +737,11 @@ export namespace model {
 	    columns: string[];
 	    newName: string;
 	    columnType: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new TableStructureRequest(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.operation = source["operation"];
@@ -743,7 +751,7 @@ export namespace model {
 	        this.newName = source["newName"];
 	        this.columnType = source["columnType"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -766,18 +774,18 @@ export namespace model {
 	    table: TableRef;
 	    operation: string;
 	    sql: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new TableStructureResult(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.table = this.convertValues(source["table"], TableRef);
 	        this.operation = source["operation"];
 	        this.sql = source["sql"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -800,11 +808,11 @@ export namespace model {
 	    column: string;
 	    value: string;
 	    null: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new TableValue(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.column = source["column"];
@@ -817,11 +825,11 @@ export namespace model {
 	    table: TableRef;
 	    values: TableValue[];
 	    filters: TableFilter[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new TableWriteRequest(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.operation = source["operation"];
@@ -829,7 +837,7 @@ export namespace model {
 	        this.values = this.convertValues(source["values"], TableValue);
 	        this.filters = this.convertValues(source["filters"], TableFilter);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -853,11 +861,11 @@ export namespace model {
 	    operation: string;
 	    rowsAffected: number;
 	    sql: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new TableWriteResult(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.table = this.convertValues(source["table"], TableRef);
@@ -865,7 +873,7 @@ export namespace model {
 	        this.rowsAffected = source["rowsAffected"];
 	        this.sql = source["sql"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -888,11 +896,11 @@ export namespace model {
 	    name: string;
 	    path: string;
 	    size: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new UpdateDownload(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -910,11 +918,11 @@ export namespace model {
 	    releaseNotes: string;
 	    assetName: string;
 	    assetSize: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new UpdateInfo(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.currentVersion = source["currentVersion"];
@@ -928,21 +936,21 @@ export namespace model {
 	        this.assetSize = source["assetSize"];
 	    }
 	}
-
+	
 	export class WorkflowRequest {
 	    workflow: Workflow;
 	    params: Record<string, string>;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new WorkflowRequest(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.workflow = this.convertValues(source["workflow"], Workflow);
 	        this.params = source["params"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -970,11 +978,11 @@ export namespace model {
 	    log: string[];
 	    startedAt: string;
 	    finishedAt: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new WorkflowResult(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.runId = source["runId"];
@@ -986,7 +994,7 @@ export namespace model {
 	        this.startedAt = source["startedAt"];
 	        this.finishedAt = source["finishedAt"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
