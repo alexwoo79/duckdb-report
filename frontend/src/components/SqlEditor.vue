@@ -7,6 +7,8 @@ import {
   closeBracketsKeymap,
   completionKeymap,
   startCompletion,
+  type Completion,
+  type CompletionSource,
 } from "@codemirror/autocomplete";
 import {
   defaultKeymap,
@@ -40,17 +42,20 @@ import { formatDuckDBSQL } from "../sqlFormatter";
 import { duckDBDialect, sqlHighlightStyle } from "../sqlLanguage";
 import {
   setSqlCatalog,
+  sqlFileCompletionContext,
   sqlCompletionSource,
   sqlIntelligence,
   sqlIssueCount,
 } from "../sqlIntelligence";
-import type { SQLCompletionTable } from "../types";
+import type { SQLCompletionTable, SQLParserSuggestion } from "../types";
 import AppIcon from "./AppIcon.vue";
 
 const props = defineProps<{
   modelValue: string;
   tables: SQLCompletionTable[];
   busy?: boolean;
+  completeParser?: (query: string) => Promise<SQLParserSuggestion[]>;
+  completeFiles?: () => Promise<string[]>;
 }>();
 
 const emit = defineEmits<{
@@ -88,9 +93,112 @@ let modelSyncTimer: number | undefined;
 let formatFeedbackTimer: number | undefined;
 
 const MODEL_SYNC_DELAY_MS = 160;
+const FILE_CACHE_LIFETIME_MS = 15_000;
+const MAX_FILE_OPTIONS = 80;
+
+const fileSection = { name: "工作区文件", rank: -1 };
+const parserSection = { name: "DuckDB 语法", rank: 7 };
+
+let fileCandidates: string[] | null = null;
+let fileCandidatesLoadedAt = 0;
+
+function mergeCompletionOptions(
+  local: Awaited<ReturnType<typeof sqlCompletionSource>>,
+  parserSuggestions: SQLParserSuggestion[],
+  cursor: number,
+): Awaited<ReturnType<typeof sqlCompletionSource>> {
+  if (parserSuggestions.length === 0) return local;
+  const options: Completion[] = [...(local?.options ?? [])];
+  const seen = new Set(options.map((option) => option.label.toLowerCase()));
+  for (const suggestion of parserSuggestions) {
+    const label = suggestion.suggestion.trim();
+    if (!label || seen.has(label.toLowerCase())) continue;
+    seen.add(label.toLowerCase());
+    const type =
+      suggestion.kind === "column"
+        ? "property"
+        : suggestion.kind === "table" || suggestion.kind === "table_function"
+          ? "class"
+          : suggestion.kind === "scalar_function"
+            ? "function"
+            : suggestion.kind === "type"
+              ? "type"
+              : suggestion.kind === "keyword"
+                ? "keyword"
+                : "text";
+    options.push({
+      label,
+      apply: suggestion.suggestion,
+      type,
+      detail: suggestion.kind.replaceAll("_", " "),
+      section: parserSection,
+      boost: suggestion.score > 0 ? -suggestion.score : 0,
+    });
+  }
+  if (options.length === 0) return null;
+  return {
+    from: local?.from ?? Math.max(0, Math.min(cursor, parserSuggestions[0].start)),
+    to: local?.to,
+    options,
+    filter: true,
+  };
+}
+
+async function workspaceFileOptions(context: {
+  from: number;
+  prefix: string;
+}): Promise<Awaited<ReturnType<typeof sqlCompletionSource>> | null> {
+  if (!props.completeFiles) return null;
+  const now = Date.now();
+  if (fileCandidates === null || now - fileCandidatesLoadedAt > FILE_CACHE_LIFETIME_MS) {
+    try {
+      fileCandidates = await props.completeFiles();
+      fileCandidatesLoadedAt = now;
+    } catch {
+      fileCandidates = [];
+      fileCandidatesLoadedAt = now;
+    }
+  }
+  const prefix = context.prefix.replaceAll("\\", "/").toLowerCase();
+  const options = fileCandidates
+    .filter((path) => path.toLowerCase().startsWith(prefix))
+    .slice(0, MAX_FILE_OPTIONS)
+    .map((path): Completion => {
+      const directory = path.endsWith("/");
+      return {
+        label: path,
+        apply: path,
+        type: directory ? "namespace" : "text",
+        detail: directory ? "工作区目录" : "工作区文件",
+        section: fileSection,
+        boost: directory ? 5 : 0,
+      };
+    });
+  return options.length > 0 ? { from: context.from, options, filter: true } : null;
+}
+
+const hybridCompletionSource: CompletionSource = async (context) => {
+  const text = context.state.doc.toString();
+  const fileContext = sqlFileCompletionContext(text, context.pos);
+  if (fileContext) {
+    return workspaceFileOptions(fileContext);
+  }
+
+  const local = await sqlCompletionSource(context);
+  const useParser =
+    context.explicit || !local || local.options.length <= 2;
+  if (!useParser || !props.completeParser) return local;
+
+  try {
+    const parserSuggestions = await props.completeParser(text.slice(0, context.pos));
+    return mergeCompletionOptions(local, parserSuggestions, context.pos);
+  } catch {
+    return local;
+  }
+};
 
 const completionExtension = autocompletion({
-  override: [sqlCompletionSource],
+  override: [hybridCompletionSource],
   activateOnTyping: true,
   activateOnTypingDelay: 80,
   closeOnBlur: true,

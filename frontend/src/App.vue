@@ -1047,6 +1047,14 @@ async function loadSQLCompletions() {
   }
 }
 
+function SQLParserCompletions(query: string) {
+  return backend().SQLParserCompletions(query);
+}
+
+function ListSQLCompletionFiles() {
+  return backend().ListSQLCompletionFiles();
+}
+
 function currentSQLContent() {
   return sqlEditorRef.value?.getValue() ?? sqlContent.value;
 }
@@ -2663,6 +2671,8 @@ onBeforeUnmount(() => {
                 v-model="sqlContent"
                 :tables="sqlCompletionTables"
                 :busy="sqlBusy"
+                :complete-parser="SQLParserCompletions"
+                :complete-files="ListSQLCompletionFiles"
                 @run="runSQLFromEditor"
                 @save="saveSQL"
                 @save-as="saveSQLAs"

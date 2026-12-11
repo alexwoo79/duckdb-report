@@ -577,6 +577,27 @@ export namespace model {
 	}
 
 
+	export class SQLParserSuggestion {
+	    suggestion: string;
+	    start: number;
+	    kind: string;
+	    score: number;
+	    extraChar: string;
+
+	    static createFrom(source: any = {}) {
+	        return new SQLParserSuggestion(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.suggestion = source["suggestion"];
+	        this.start = source["start"];
+	        this.kind = source["kind"];
+	        this.score = source["score"];
+	        this.extraChar = source["extraChar"];
+	    }
+	}
+
 
 
 	export class TableRelation {

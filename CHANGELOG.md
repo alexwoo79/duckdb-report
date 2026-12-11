@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Add workspace-relative file and directory completion inside quoted paths used by `FROM`, `JOIN`, `read_*`, `scan_*`, `ATTACH`, and `COPY`.
+
+### Changed
+
+- Keep semantic SQL completion as the primary source while merging asynchronous DuckDB PEG Parser suggestions when semantic candidates are sparse or completion is manually requested.
+
 ## v2.2.0 - 2026-12-11
 
 ### Changed

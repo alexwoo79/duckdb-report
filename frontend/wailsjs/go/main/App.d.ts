@@ -24,6 +24,8 @@ export function ImportData(arg1:model.ImportRequest):Promise<model.ImportResult>
 
 export function ImportWorkflowPackage():Promise<model.Workflow>;
 
+export function ListSQLCompletionFiles():Promise<Array<string>>;
+
 export function ListSheets(arg1:string):Promise<Array<string>>;
 
 export function LoadDataCatalog():Promise<model.DataCatalog>;
@@ -57,6 +59,8 @@ export function ResetUserData():Promise<model.DataCatalog>;
 export function RunSQL(arg1:string,arg2:number,arg3:string):Promise<model.QueryResult>;
 
 export function RunWorkflow(arg1:model.WorkflowRequest):Promise<model.WorkflowResult>;
+
+export function SQLParserCompletions(arg1:string):Promise<Array<model.SQLParserSuggestion>>;
 
 export function SaveOutput(arg1:string,arg2:string):Promise<string>;
 

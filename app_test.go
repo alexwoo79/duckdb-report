@@ -91,6 +91,43 @@ func TestSameFilePath(t *testing.T) {
 	}
 }
 
+func TestListSQLCompletionFiles(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	files := []string{
+		"data/sales.csv",
+		"data/nested/report.parquet",
+		"sql/query.sql",
+		".hidden/secret.csv",
+		"node_modules/ignored.csv",
+	}
+	for _, relative := range files {
+		path := filepath.Join(root, filepath.FromSlash(relative))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("test"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	candidates, err := listSQLCompletionFiles(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"data/",
+		"data/nested/",
+		"data/nested/report.parquet",
+		"data/sales.csv",
+		"sql/",
+		"sql/query.sql",
+	}
+	if fmt.Sprint(candidates) != fmt.Sprint(want) {
+		t.Fatalf("listSQLCompletionFiles() = %#v, want %#v", candidates, want)
+	}
+}
+
 func newWorkspaceSwitchTestApp(t *testing.T, root string) *App {
 	t.Helper()
 	configRoot := t.TempDir()

@@ -99,6 +99,14 @@ type SQLCompletionCatalog struct {
 	Keywords  []string                `json:"keywords"`
 }
 
+type SQLParserSuggestion struct {
+	Suggestion string `json:"suggestion"`
+	Start      int    `json:"start"`
+	Kind       string `json:"kind"`
+	Score      int    `json:"score"`
+	ExtraChar  string `json:"extraChar"`
+}
+
 type Environment struct {
 	DuckDBVersion    string `json:"duckdbVersion"`
 	QuartoPath       string `json:"quartoPath"`

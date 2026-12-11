@@ -78,6 +78,14 @@ export interface SQLCompletionCatalog {
   keywords?: string[];
 }
 
+export interface SQLParserSuggestion {
+  suggestion: string;
+  start: number;
+  kind: string;
+  score: number;
+  extraChar: string;
+}
+
 export interface DataSource {
   kind: string;
   path: string;
@@ -334,6 +342,8 @@ export interface Backend {
   OpenWorkspace(): Promise<void>;
   ExportWorkspaceDuckDB(): Promise<string>;
   LoadSQLCompletions(): Promise<SQLCompletionCatalog>;
+  SQLParserCompletions(query: string): Promise<SQLParserSuggestion[]>;
+  ListSQLCompletionFiles(): Promise<string[]>;
   ListSheets(path: string): Promise<string[]>;
   ImportData(request: {
     path: string;

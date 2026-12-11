@@ -229,6 +229,63 @@ function columnCompletion(column: AnalysisColumn, origin: string, label = column
   };
 }
 
+const FILE_COMPLETION_TRIGGERS = new Set([
+  "attach",
+  "copy",
+  "from",
+  "join",
+  "read_csv",
+  "read_csv_auto",
+  "read_json",
+  "read_json_auto",
+  "read_ndjson",
+  "read_ndjson_auto",
+  "read_parquet",
+  "scan_csv",
+  "scan_json",
+  "scan_parquet",
+  "to",
+]);
+
+export interface SQLFileCompletionContext {
+  from: number;
+  prefix: string;
+}
+
+export function sqlFileCompletionContext(
+  text: string,
+  pos: number,
+): SQLFileCompletionContext | null {
+  if (pos < 0 || pos > text.length) return null;
+  let inString = false;
+  let stringStart = -1;
+  for (let index = 0; index < pos; index++) {
+    if (text[index] !== "'") continue;
+    if (inString && text[index + 1] === "'" && index + 1 < pos) {
+      index++;
+      continue;
+    }
+    if (inString) {
+      inString = false;
+      stringStart = -1;
+    } else {
+      inString = true;
+      stringStart = index;
+    }
+  }
+  if (!inString || stringStart < 0) return null;
+
+  const prefix = text.slice(stringStart + 1, pos);
+  if (prefix.includes("\n") || prefix.includes("\r")) return null;
+  const before = text.slice(Math.max(0, stringStart - 80), stringStart).trimEnd();
+  const trigger = before.match(/([A-Za-z_][A-Za-z0-9_]*)\s*\(?\s*$/)?.[1]?.toLowerCase();
+  const pathLike = prefix.includes("/") || prefix.startsWith(".");
+  if ((!trigger || !FILE_COMPLETION_TRIGGERS.has(trigger)) && !pathLike) {
+    return null;
+  }
+  return { from: stringStart + 1, prefix };
+}
+
 function tableCompletion(table: SQLCompletionTable, defaultCatalog: string, forceQuote: boolean): Completion {
   const parts =
     table.catalog !== defaultCatalog

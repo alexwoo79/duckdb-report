@@ -46,6 +46,10 @@ export function ImportWorkflowPackage() {
   return window['go']['main']['App']['ImportWorkflowPackage']();
 }
 
+export function ListSQLCompletionFiles() {
+  return window['go']['main']['App']['ListSQLCompletionFiles']();
+}
+
 export function ListSheets(arg1) {
   return window['go']['main']['App']['ListSheets'](arg1);
 }
@@ -112,6 +116,10 @@ export function RunSQL(arg1, arg2, arg3) {
 
 export function RunWorkflow(arg1) {
   return window['go']['main']['App']['RunWorkflow'](arg1);
+}
+
+export function SQLParserCompletions(arg1) {
+  return window['go']['main']['App']['SQLParserCompletions'](arg1);
 }
 
 export function SaveOutput(arg1, arg2) {
