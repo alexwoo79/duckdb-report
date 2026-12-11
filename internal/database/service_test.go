@@ -976,6 +976,7 @@ func TestServiceSQLCompletions(t *testing.T) {
 			status VARCHAR DEFAULT 'new',
 			optional_note VARCHAR
 		);
+		CREATE MACRO completion_probe(value) AS value * 2;
 	`, 10); err != nil {
 		t.Fatal(err)
 	}
@@ -997,14 +998,17 @@ func TestServiceSQLCompletions(t *testing.T) {
 	if len(found.Columns) != 5 {
 		t.Fatalf("columns = %#v", found.Columns)
 	}
-	hasFunction := false
+	hasBuiltinFunction := false
+	hasSessionFunction := false
 	for _, function := range catalog.Functions {
 		if function.Name == "date_trunc" && function.Signature != "" {
-			hasFunction = true
-			break
+			hasBuiltinFunction = true
+		}
+		if function.Name == "completion_probe" && function.Signature != "" {
+			hasSessionFunction = true
 		}
 	}
-	if !hasFunction || len(catalog.Keywords) == 0 {
+	if !hasBuiltinFunction || !hasSessionFunction || len(catalog.Keywords) == 0 {
 		t.Fatalf("functions = %d, keywords = %d", len(catalog.Functions), len(catalog.Keywords))
 	}
 	if found.Columns[0].Name != "order_id" || found.Columns[0].Type != "BIGINT" {

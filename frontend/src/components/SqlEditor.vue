@@ -47,12 +47,18 @@ import {
   sqlIntelligence,
   sqlIssueCount,
 } from "../sqlIntelligence";
-import type { SQLCompletionTable, SQLParserSuggestion } from "../types";
+import type {
+  SQLCompletionFunction,
+  SQLCompletionTable,
+  SQLParserSuggestion,
+} from "../types";
 import AppIcon from "./AppIcon.vue";
 
 const props = defineProps<{
   modelValue: string;
   tables: SQLCompletionTable[];
+  functions: SQLCompletionFunction[];
+  keywords: string[];
   busy?: boolean;
   completeParser?: (query: string) => Promise<SQLParserSuggestion[]>;
   completeFiles?: () => Promise<string[]>;
@@ -404,6 +410,14 @@ function replaceDocument(value: string) {
   syncingFromProps = false;
 }
 
+function currentCompletionCatalog() {
+  return {
+    tables: props.tables,
+    functions: props.functions,
+    keywords: props.keywords,
+  };
+}
+
 onMounted(() => {
   if (!host.value) return;
   const state = EditorState.create({
@@ -465,7 +479,7 @@ onMounted(() => {
   });
   editor = new EditorView({ state, parent: host.value });
   updateCursorState(state);
-  editor.dispatch({ effects: setSqlCatalog(props.tables) });
+  editor.dispatch({ effects: setSqlCatalog(currentCompletionCatalog()) });
 });
 
 onBeforeUnmount(() => {
@@ -483,9 +497,9 @@ watch(
 );
 
 watch(
-  () => props.tables,
-  (tables) => {
-    editor?.dispatch({ effects: setSqlCatalog(tables) });
+  [() => props.tables, () => props.functions, () => props.keywords],
+  () => {
+    editor?.dispatch({ effects: setSqlCatalog(currentCompletionCatalog()) });
   },
 );
 

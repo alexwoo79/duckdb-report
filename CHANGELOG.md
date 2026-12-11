@@ -5,10 +5,15 @@
 ### Added
 
 - Add workspace-relative file and directory completion inside quoted paths used by `FROM`, `JOIN`, `read_*`, `scan_*`, `ATTACH`, and `COPY`.
+- Merge functions and keywords from the active DuckDB session into SQL completion, so installed extensions become discoverable after they are loaded.
 
 ### Changed
 
 - Keep semantic SQL completion as the primary source while merging asynchronous DuckDB PEG Parser suggestions when semantic candidates are sparse or completion is manually requested.
+
+### Fixed
+
+- Resolve relative spreadsheet paths passed to the `rusty_sheet` extension's `read_sheet()`, `read_sheets()`, `analyze_sheet()`, and `analyze_sheets()` functions against the active workspace.
 
 ## v2.2.0 - 2026-12-11
 

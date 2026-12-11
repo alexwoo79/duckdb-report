@@ -36,30 +36,102 @@ import {
   findSQLFunction,
   isSQLKeyword,
   isSQLType,
+  type SQLFunctionKind,
 } from "./sqlCatalog";
-import type { SQLCompletionTable } from "./types";
+import type {
+  SQLCompletionCatalog,
+  SQLCompletionFunction,
+  SQLCompletionTable,
+} from "./types";
 
 const MAX_ANALYZED_CHARS = 100_000;
 
-const analysisOptions: AnalysisOptions = {
+const baseAnalysisOptions: AnalysisOptions = {
   isKeyword: isSQLKeyword,
   isType: isSQLType,
   functionInfo: findSQLFunction,
 };
 
-const setCatalogEffect = StateEffect.define<SQLCompletionTable[]>();
+const setCatalogEffect = StateEffect.define<SQLCompletionCatalog>();
 
 interface CatalogState {
   tables: SQLCompletionTable[];
+  functions: SQLCompletionFunction[];
+  extensionKeywords: string[];
   index: CatalogIndex;
+  functionInfo: Map<string, SQLCompletionFunction>;
+}
+
+function normalizedFunctionKind(kind: string): string {
+  return kind.trim().toLowerCase().replaceAll("-", "_");
+}
+
+function isTableFunction(item: SQLCompletionFunction): boolean {
+  const kind = normalizedFunctionKind(item.kind);
+  return kind === "table" || kind === "table_function" || kind === "table_macro";
+}
+
+function mergeCompletionFunctions(
+  dynamicFunctions: SQLCompletionFunction[],
+): SQLCompletionFunction[] {
+  const merged: SQLCompletionFunction[] = [];
+  const seen = new Set<string>();
+  for (const item of dynamicFunctions) {
+    const name = item.name?.trim();
+    if (!name || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    merged.push({ ...item, name });
+  }
+  for (const item of DUCKDB_FUNCTIONS) {
+    if (seen.has(item.name.toLowerCase())) continue;
+    seen.add(item.name.toLowerCase());
+    merged.push(item);
+  }
+  return merged;
+}
+
+function extensionKeywords(keywords: string[]): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const value of keywords) {
+    const keyword = value.trim();
+    const lower = keyword.toLowerCase();
+    if (!keyword || seen.has(lower) || isSQLKeyword(keyword) || isSQLType(keyword)) {
+      continue;
+    }
+    seen.add(lower);
+    result.push(keyword);
+  }
+  return result;
+}
+
+function createCatalogState(catalog: SQLCompletionCatalog): CatalogState {
+  const tables = catalog.tables ?? [];
+  const functions = mergeCompletionFunctions(catalog.functions ?? []);
+  return {
+    tables,
+    functions,
+    extensionKeywords: extensionKeywords(catalog.keywords ?? []),
+    index: buildCatalogIndex(tables),
+    functionInfo: new Map(
+      functions.map((item) => [item.name.toLowerCase(), item]),
+    ),
+  };
+}
+
+function analysisOptionsFor(state: CatalogState): AnalysisOptions {
+  return {
+    ...baseAnalysisOptions,
+    functionInfo: (name) => state.functionInfo.get(name.toLowerCase()),
+  };
 }
 
 const catalogField = StateField.define<CatalogState>({
-  create: () => ({ tables: [], index: buildCatalogIndex([]) }),
+  create: () => createCatalogState({ tables: [], functions: [], keywords: [] }),
   update(value, transaction) {
     for (const effect of transaction.effects) {
       if (effect.is(setCatalogEffect)) {
-        return { tables: effect.value, index: buildCatalogIndex(effect.value) };
+        return createCatalogState(effect.value);
       }
     }
     return value;
@@ -84,7 +156,12 @@ const markClass: Record<Mark["kind"], string> = {
 
 function computeAnalysis(state: EditorState): AnalysisState {
   if (state.doc.length > MAX_ANALYZED_CHARS) return EMPTY_ANALYSIS;
-  const { issues, marks } = analyzeText(state.doc.toString(), state.field(catalogField).index, analysisOptions);
+  const catalog = state.field(catalogField);
+  const { issues, marks } = analyzeText(
+    state.doc.toString(),
+    catalog.index,
+    analysisOptionsFor(catalog),
+  );
   const ranges = [
     ...marks.map((mark) => Decoration.mark({ class: markClass[mark.kind] }).range(mark.from, mark.to)),
     ...issues.map((issue) =>
@@ -107,8 +184,8 @@ const analysisField = StateField.define<AnalysisState>({
   provide: (field) => EditorView.decorations.from(field, (value) => value.decorations),
 });
 
-export function setSqlCatalog(tables: SQLCompletionTable[]) {
-  return setCatalogEffect.of(tables);
+export function setSqlCatalog(catalog: SQLCompletionCatalog) {
+  return setCatalogEffect.of(catalog);
 }
 
 export function sqlIssueCount(state: EditorState): { errors: number; warnings: number } {
@@ -230,6 +307,8 @@ function columnCompletion(column: AnalysisColumn, origin: string, label = column
 }
 
 const FILE_COMPLETION_TRIGGERS = new Set([
+  "analyze_sheet",
+  "analyze_sheets",
   "attach",
   "copy",
   "from",
@@ -241,6 +320,8 @@ const FILE_COMPLETION_TRIGGERS = new Set([
   "read_ndjson",
   "read_ndjson_auto",
   "read_parquet",
+  "read_sheet",
+  "read_sheets",
   "scan_csv",
   "scan_json",
   "scan_parquet",
@@ -305,18 +386,46 @@ function tableCompletion(table: SQLCompletionTable, defaultCatalog: string, forc
   };
 }
 
-function functionCompletion(item: (typeof DUCKDB_FUNCTIONS)[number]): Completion {
+const DYNAMIC_FUNCTION_KIND_LABEL: Record<string, string> = {
+  scalar: "标量函数",
+  scalar_function: "标量函数",
+  scalar_macro: "标量宏",
+  table_macro: "表宏",
+  macro: "宏",
+  aggregate: "聚合",
+  table: "表函数",
+  table_function: "表函数",
+};
+
+function functionKindLabel(kind: string): string {
+  const normalized = normalizedFunctionKind(kind);
+  if (normalized in FUNCTION_KIND_LABEL) {
+    return FUNCTION_KIND_LABEL[normalized as SQLFunctionKind];
+  }
+  return DYNAMIC_FUNCTION_KIND_LABEL[normalized] ?? kind ?? "函数";
+}
+
+function functionCompletion(item: SQLCompletionFunction): Completion {
   return snippetCompletion(`${item.name}(\${})`, {
     label: item.name,
     type: "function",
-    detail: FUNCTION_KIND_LABEL[item.kind],
+    detail: functionKindLabel(item.kind),
     info: `${item.signature}\n${item.description}`,
-    section: item.kind === "table" ? sections.tableFunction : sections.fn,
+    section: isTableFunction(item) ? sections.tableFunction : sections.fn,
   });
 }
 
 function keywordCompletions(list: string[], boost = 0): Completion[] {
   return list.map((label) => ({ label, type: "keyword", section: sections.keyword, boost }));
+}
+
+function extensionKeywordCompletions(keywords: string[], boost = -10): Completion[] {
+  return keywords.map((label) => ({
+    label,
+    type: "keyword",
+    section: sections.keyword,
+    boost,
+  }));
 }
 
 const snippet = (label: string, template: string, detail: string, boost = 0) =>
@@ -458,7 +567,7 @@ function tableOptions(ctx: ReturnType<typeof cursorContext>, state: CatalogState
     options.push({ label: schema, apply: `${quoteIdentifier(schema, forceQuote)}.`, type: "namespace", detail: "架构", section: sections.schema });
   }
   if (ctx.prevWord !== "into" && ctx.prevWord !== "update") {
-    options.push(...DUCKDB_FUNCTIONS.filter((item) => item.kind === "table").map(functionCompletion));
+    options.push(...state.functions.filter(isTableFunction).map(functionCompletion));
   }
   return options;
 }
@@ -479,7 +588,10 @@ function aliasCompletion(name: string, source: Source): Completion {
   };
 }
 
-function expressionOptions(ctx: ReturnType<typeof cursorContext>): Completion[] {
+function expressionOptions(
+  ctx: ReturnType<typeof cursorContext>,
+  state: CatalogState,
+): Completion[] {
   const options: Completion[] = [];
   const owners = new Map<string, number>();
   for (const source of ctx.sources) {
@@ -509,9 +621,10 @@ function expressionOptions(ctx: ReturnType<typeof cursorContext>): Completion[] 
       options.push(aliasCompletion(qualifier, source));
     }
   }
-  options.push(...DUCKDB_FUNCTIONS.filter((item) => item.kind !== "table").map(functionCompletion));
+  options.push(...state.functions.filter((item) => !isTableFunction(item)).map(functionCompletion));
   options.push(...expressionSnippets);
   options.push(...keywordCompletions(EXPRESSION_KEYWORDS, -5));
+  options.push(...extensionKeywordCompletions(state.extensionKeywords, -10));
   options.push(
     ...DUCKDB_TYPES.map((name) => ({ label: name.toUpperCase(), type: "type", section: sections.type, boost: -8 })),
   );
@@ -531,11 +644,18 @@ function buildOptions(ctx: ReturnType<typeof cursorContext>, state: CatalogState
     case "insertColumns":
       return (ctx.insertTarget?.columns ?? []).map((column) => columnCompletion(column, ctx.insertTarget!.name));
     case "clause":
-      return keywordCompletions(CLAUSE_KEYWORDS, 5);
+      return [
+        ...keywordCompletions(CLAUSE_KEYWORDS, 5),
+        ...extensionKeywordCompletions(state.extensionKeywords, -5),
+      ];
     case "statement":
-      return [...keywordCompletions(STATEMENT_STARTERS, 5), ...statementSnippets];
+      return [
+        ...keywordCompletions(STATEMENT_STARTERS, 5),
+        ...extensionKeywordCompletions(state.extensionKeywords, -5),
+        ...statementSnippets,
+      ];
     case "expression":
-      return expressionOptions(ctx);
+      return expressionOptions(ctx, state);
     default:
       return [];
   }
@@ -545,7 +665,12 @@ const sqlCompletionSource: CompletionSource = (context: CompletionContext): Comp
   const state = context.state.field(catalogField);
   const text = context.state.doc.toString();
   if (text.length > MAX_ANALYZED_CHARS) return null;
-  const ctx = cursorContext(text, context.pos, state.index, analysisOptions);
+  const ctx = cursorContext(
+    text,
+    context.pos,
+    state.index,
+    analysisOptionsFor(state),
+  );
   if (ctx.kind === "none") return null;
   const implicitOk = ctx.kind === "member" || ctx.kind === "table" || ctx.kind === "insertColumns" || ctx.kind === "clause" || ctx.prevWord in nextWordHints;
   if (!context.explicit && ctx.partial === "" && !implicitOk) return null;

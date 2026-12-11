@@ -30,6 +30,8 @@ type sqlPathEdit struct {
 }
 
 var sqlReaderFunctions = map[string]struct{}{
+	"analyze_sheet":         {},
+	"analyze_sheets":        {},
 	"csv_scan":              {},
 	"delta_scan":            {},
 	"glob":                  {},
@@ -48,6 +50,8 @@ var sqlReaderFunctions = map[string]struct{}{
 	"read_ndjson_auto":      {},
 	"read_ndjson_objects":   {},
 	"read_parquet":          {},
+	"read_sheet":            {},
+	"read_sheets":           {},
 	"read_text":             {},
 	"read_xls":              {},
 	"read_xlsx":             {},

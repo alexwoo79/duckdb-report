@@ -29,6 +29,7 @@ import type {
   PresetType,
   QueryResult,
   RenderResult,
+  SQLCompletionFunction,
   SQLCompletionTable,
   StepEvent,
   TableRef,
@@ -130,6 +131,8 @@ const reportSplitRef = ref<HTMLElement | null>(null);
 const sqlEditorRef = ref<{ getValue(): string } | null>(null);
 const qmdEditorRef = ref<{ getValue(): string } | null>(null);
 const sqlCompletionTables = ref<SQLCompletionTable[]>([]);
+const sqlCompletionFunctions = ref<SQLCompletionFunction[]>([]);
+const sqlCompletionKeywords = ref<string[]>([]);
 let stopSplitResize: (() => void) | undefined;
 let stopSidebarResize: (() => void) | undefined;
 let stopUpdateProgressEvents: (() => void) | undefined;
@@ -1042,6 +1045,8 @@ async function loadSQLCompletions() {
   try {
     const catalog = await backend().LoadSQLCompletions();
     sqlCompletionTables.value = catalog.tables ?? [];
+    sqlCompletionFunctions.value = catalog.functions ?? [];
+    sqlCompletionKeywords.value = catalog.keywords ?? [];
   } catch (error) {
     pushLog("error", `SQL 补全目录加载失败：${errorMessage(error)}`);
   }
@@ -2670,6 +2675,8 @@ onBeforeUnmount(() => {
                 ref="sqlEditorRef"
                 v-model="sqlContent"
                 :tables="sqlCompletionTables"
+                :functions="sqlCompletionFunctions"
+                :keywords="sqlCompletionKeywords"
                 :busy="sqlBusy"
                 :complete-parser="SQLParserCompletions"
                 :complete-files="ListSQLCompletionFiles"

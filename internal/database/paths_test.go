@@ -56,6 +56,38 @@ func TestResolveSQLPathsUsesBaseDirectory(t *testing.T) {
 				`]);`,
 		},
 		{
+			name:  "rusty sheet reader",
+			query: `SELECT * FROM read_sheet('data/收票明细台账.xlsx');`,
+			want: `SELECT * FROM read_sheet(` +
+				quoteSQLString(filepath.Join(baseDir, "data", "收票明细台账.xlsx")) +
+				`);`,
+		},
+		{
+			name:  "rusty sheet reader list",
+			query: `SELECT * FROM read_sheets(['data/a.xlsx', 'data/b.xlsx']);`,
+			want: `SELECT * FROM read_sheets([` +
+				quoteSQLString(filepath.Join(baseDir, "data", "a.xlsx")) +
+				", " +
+				quoteSQLString(filepath.Join(baseDir, "data", "b.xlsx")) +
+				`]);`,
+		},
+		{
+			name:  "rusty sheet analyzer",
+			query: `SELECT * FROM analyze_sheet('data/收票明细台账.xlsx', analyze_rows=20);`,
+			want: `SELECT * FROM analyze_sheet(` +
+				quoteSQLString(filepath.Join(baseDir, "data", "收票明细台账.xlsx")) +
+				`, analyze_rows=20);`,
+		},
+		{
+			name:  "rusty sheet analyzer list",
+			query: `SELECT * FROM analyze_sheets(['data/a.xlsx', 'data/b.xlsx']);`,
+			want: `SELECT * FROM analyze_sheets([` +
+				quoteSQLString(filepath.Join(baseDir, "data", "a.xlsx")) +
+				", " +
+				quoteSQLString(filepath.Join(baseDir, "data", "b.xlsx")) +
+				`]);`,
+		},
+		{
 			name:  "attach",
 			query: `ATTACH IF NOT EXISTS 'data/report.duckdb' AS report;`,
 			want: `ATTACH IF NOT EXISTS ` +
