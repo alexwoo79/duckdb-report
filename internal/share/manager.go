@@ -45,42 +45,44 @@ func safeIDPattern(value string) bool {
 }
 
 type Manager struct {
-	mu            sync.Mutex
-	dataMu        sync.RWMutex
-	store         *workspace.Store
-	database      *database.Service
-	shareRoot     string
-	statePath     string
-	dataRoot      string
-	settings      serviceSettings
-	shares        map[string]*persistedShare
-	initErr       error
-	running       bool
-	bindIP        string
-	port          int
-	startedAt     string
-	lastError     string
-	secret        []byte
-	tokenKey      []byte
-	server        *http.Server
-	listener      net.Listener
-	serveDone     chan struct{}
-	stopCh        chan struct{}
-	querySlots    chan struct{}
-	limiter       *rateLimiter
-	interfacesFn  func() []model.ShareInterface
-	stateListener func(model.ShareState)
+	mu              sync.Mutex
+	dataMu          sync.RWMutex
+	store           *workspace.Store
+	database        *database.Service
+	shareRoot       string
+	statePath       string
+	dataRoot        string
+	settings        serviceSettings
+	shares          map[string]*persistedShare
+	initErr         error
+	running         bool
+	bindIP          string
+	port            int
+	startedAt       string
+	lastError       string
+	secret          []byte
+	tokenKey        []byte
+	server          *http.Server
+	listener        net.Listener
+	serveDone       chan struct{}
+	stopCh          chan struct{}
+	querySlots      chan struct{}
+	limiter         *rateLimiter
+	passwordLimiter *rateLimiter
+	interfacesFn    func() []model.ShareInterface
+	stateListener   func(model.ShareState)
 }
 
 func New(store *workspace.Store, database *database.Service) *Manager {
 	manager := &Manager{
-		store:        store,
-		database:     database,
-		shares:       make(map[string]*persistedShare),
-		settings:     serviceSettings{Port: defaultPort},
-		querySlots:   make(chan struct{}, maxConcurrentSQL),
-		limiter:      newRateLimiter(),
-		interfacesFn: discoverLANInterfaces,
+		store:           store,
+		database:        database,
+		shares:          make(map[string]*persistedShare),
+		settings:        serviceSettings{Port: defaultPort},
+		querySlots:      make(chan struct{}, maxConcurrentSQL),
+		limiter:         newRateLimiter(),
+		passwordLimiter: newRateLimiterWithLimit(passwordRateLimit),
+		interfacesFn:    discoverLANInterfaces,
 	}
 	if store == nil {
 		manager.initErr = errors.New("工作区尚未就绪")
@@ -363,6 +365,8 @@ func (m *Manager) SaveShare(ctx context.Context, request model.SaveShareRequest)
 		return model.Share{}, errors.New("请选择报告或至少一个数据表")
 	}
 	id := strings.TrimSpace(request.ID)
+	creating := id == ""
+	existingPasswordHash := ""
 	if id == "" {
 		var err error
 		id, err = newIdentifier("shr_")
@@ -370,13 +374,33 @@ func (m *Manager) SaveShare(ctx context.Context, request model.SaveShareRequest)
 			m.mu.Unlock()
 			return model.Share{}, err
 		}
-	} else if _, ok := m.shares[id]; !ok {
-		m.mu.Unlock()
-		return model.Share{}, errors.New("分享不存在")
+	} else {
+		existing, ok := m.shares[id]
+		if !ok {
+			m.mu.Unlock()
+			return model.Share{}, errors.New("分享不存在")
+		}
+		existingPasswordHash = existing.PasswordHash
 	}
 	store := m.store
 	database := m.database
 	m.mu.Unlock()
+
+	passwordHash, passwordChanged, err := resolveSharePassword(
+		request.PasswordEnabled,
+		request.Password,
+		existingPasswordHash,
+	)
+	if err != nil {
+		return model.Share{}, err
+	}
+	nextPasswordRevision := ""
+	if creating || passwordChanged {
+		nextPasswordRevision, err = newIdentifier("pwr_")
+		if err != nil {
+			return model.Share{}, err
+		}
+	}
 
 	var reportFile string
 	var snapshot string
@@ -429,6 +453,10 @@ func (m *Manager) SaveShare(ctx context.Context, request model.SaveShareRequest)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	m.mu.Lock()
 	record, exists := m.shares[id]
+	if !creating && !exists {
+		m.mu.Unlock()
+		return model.Share{}, errors.New("分享不存在")
+	}
 	var previous persistedShare
 	if exists {
 		previous = *record
@@ -437,14 +465,18 @@ func (m *Manager) SaveShare(ctx context.Context, request model.SaveShareRequest)
 	}
 	if !exists {
 		record = &persistedShare{
-			ID:        id,
-			CreatedAt: now,
-			Grants:    []persistedGrant{},
+			ID:               id,
+			PasswordRevision: nextPasswordRevision,
+			CreatedAt:        now,
+			Grants:           []persistedGrant{},
 		}
+	} else if passwordChanged {
+		record.PasswordRevision = nextPasswordRevision
 	}
 	record.Name = name
 	record.RunID = runID
 	record.ReportFile = reportFile
+	record.PasswordHash = passwordHash
 	record.Datasets = datasets
 	record.UpdatedAt = now
 	record.DataUpdatedAt = now

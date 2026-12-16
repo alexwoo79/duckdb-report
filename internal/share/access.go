@@ -24,12 +24,14 @@ const (
 	sessionLifetime   = 8 * time.Hour
 	rateWindow        = time.Minute
 	rateLimit         = 30
+	passwordRateLimit = 5
 )
 
 type sessionPayload struct {
-	ShareID string `json:"s"`
-	GrantID string `json:"g"`
-	Expires int64  `json:"e"`
+	ShareID          string `json:"s"`
+	GrantID          string `json:"g"`
+	PasswordRevision string `json:"p,omitempty"`
+	Expires          int64  `json:"e"`
 }
 
 type attemptWindow struct {
@@ -39,12 +41,21 @@ type attemptWindow struct {
 
 type rateLimiter struct {
 	attempts map[string]attemptWindow
+	limit    int
 	now      func() time.Time
 }
 
 func newRateLimiter() *rateLimiter {
+	return newRateLimiterWithLimit(rateLimit)
+}
+
+func newRateLimiterWithLimit(limit int) *rateLimiter {
+	if limit <= 0 {
+		limit = rateLimit
+	}
 	return &rateLimiter{
 		attempts: make(map[string]attemptWindow),
+		limit:    limit,
 		now:      time.Now,
 	}
 }
@@ -63,7 +74,7 @@ func (l *rateLimiter) allow(key string) bool {
 		l.attempts[key] = attemptWindow{start: now, count: 1}
 		return true
 	}
-	if window.count >= rateLimit {
+	if window.count >= l.limit {
 		return false
 	}
 	window.count++

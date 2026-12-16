@@ -84,6 +84,116 @@ button:disabled {
   line-height: 1.6;
 }
 
+.share-password-gate {
+  background:
+    radial-gradient(circle at 50% 28%, rgba(8, 127, 117, 0.12), transparent 36%),
+    var(--bg);
+}
+
+.password-gate-card {
+  width: min(420px, 100%);
+  padding: 30px;
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  background: var(--panel);
+  box-shadow: 0 24px 64px rgba(24, 46, 58, 0.14);
+  text-align: left;
+}
+
+.password-gate-mark {
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  color: white;
+  background: var(--accent);
+  font-size: 12px;
+  font-weight: 850;
+  letter-spacing: 0.03em;
+}
+
+.password-gate-kicker {
+  display: block;
+  margin-top: 20px;
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+}
+
+.password-gate-card h1 {
+  margin: 6px 0 0;
+  font-size: 24px;
+  letter-spacing: -0.03em;
+}
+
+.password-gate-card > p {
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.password-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 20px;
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.password-field input {
+  width: 100%;
+  height: 42px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  outline: none;
+  color: var(--text);
+  background: var(--panel-soft);
+  font-size: 13px;
+}
+
+.password-field input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(8, 127, 117, 0.12);
+}
+
+.password-gate-card .password-error {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid rgba(180, 35, 24, 0.24);
+  border-radius: 8px;
+  color: var(--danger);
+  background: var(--danger-soft);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.password-submit {
+  width: 100%;
+  height: 40px;
+  margin-top: 14px;
+  border: 0;
+  border-radius: 9px;
+  color: white;
+  background: var(--accent);
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.password-submit:not(:disabled):hover {
+  filter: brightness(0.94);
+}
+
+.password-gate-card > small {
+  display: block;
+  margin-top: 14px;
+  font-size: 10px;
+  line-height: 1.55;
+}
+
 .boot-mark {
   width: 52px;
   height: 52px;
@@ -650,9 +760,7 @@ th {
   position: sticky;
   z-index: 4;
   top: 0;
-  width: 150px;
-  min-width: 150px;
-  max-width: 150px;
+  min-width: 0;
   padding: 0;
   border-bottom: 1px solid var(--border-strong);
   background: #f3f6f8;
@@ -675,7 +783,7 @@ td.frozen-edge {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 9px 10px;
+  padding: 9px 16px 9px 10px;
   border: 0;
   color: var(--text);
   background: transparent;
@@ -696,11 +804,52 @@ td.frozen-edge {
   font-size: 12px;
 }
 
+.column-resizer {
+  position: absolute;
+  z-index: 8;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 10px;
+  cursor: col-resize;
+  outline: none;
+  touch-action: none;
+}
+
+.column-resizer::after {
+  position: absolute;
+  top: 7px;
+  right: 0;
+  bottom: 7px;
+  width: 2px;
+  border-radius: 2px 0 0 2px;
+  background: rgba(8, 127, 117, 0.34);
+  content: "";
+  transition:
+    background-color 120ms ease,
+    width 120ms ease;
+}
+
+.column-resizer:hover::after,
+.column-resizer.active::after {
+  width: 3px;
+  background: var(--accent);
+}
+
+.column-resizer:focus-visible {
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 2px rgba(8, 127, 117, 0.45);
+}
+
+body.share-column-resizing,
+body.share-column-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
 td {
   position: relative;
-  width: 150px;
-  min-width: 150px;
-  max-width: 150px;
+  min-width: 0;
   padding: 8px 10px;
   overflow: hidden;
   border-bottom: 1px solid #edf1f3;
@@ -832,6 +981,21 @@ tfoot td.frozen {
   font-size: 11px;
 }
 
+.table-range {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.column-resize-hint {
+  overflow: hidden;
+  color: var(--subtle);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .pagination {
   display: flex;
   align-items: center;
@@ -907,5 +1071,9 @@ tfoot td.frozen {
 
   .filter-row input {
     grid-column: 1 / -1;
+  }
+
+  .column-resize-hint {
+    display: none;
   }
 }

@@ -30,8 +30,14 @@ type accessIdentity struct {
 }
 
 type sessionRequest struct {
-	Token string `json:"token"`
+	Token    string `json:"token"`
+	Password string `json:"password"`
 }
+
+const (
+	sessionCodePasswordRequired = "password_required"
+	sessionCodeInvalidPassword  = "invalid_password"
+)
 
 type shareMeta struct {
 	Name          string               `json:"name"`
@@ -103,6 +109,7 @@ func (m *Manager) handleShareUIAsset(c *gin.Context) {
 }
 
 func (m *Manager) handleCreateSession(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	remote := remoteIP(c.Request)
 	if !m.limiter.allow(remote) {
 		c.JSON(http.StatusTooManyRequests, gin.H{"error": "会话请求过于频繁，请稍后再试"})
@@ -130,11 +137,73 @@ func (m *Manager) handleCreateSession(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "分享链接无效或已停止"})
 		return
 	}
-	var matched *persistedGrant
+	grantID := ""
+	recipientName := ""
+	maxAge := 0
 	for index := range record.Grants {
 		grant := &record.Grants[index]
 		if subtle.ConstantTimeCompare([]byte(grant.TokenHash), []byte(hash)) == 1 {
-			matched = grant
+			if !grantActive(*grant, time.Now()) || !addressAllowed(remote, grant.AllowedCIDRs) {
+				break
+			}
+			grantID = grant.ID
+			recipientName = grant.Name
+			maxAge = m.sessionCookieMaxAge(*grant)
+			break
+		}
+	}
+	if grantID == "" {
+		m.mu.Unlock()
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "分享链接无效或已停止"})
+		return
+	}
+	if maxAge <= 0 {
+		m.mu.Unlock()
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "分享链接已过期"})
+		return
+	}
+	passwordHash := record.PasswordHash
+	passwordRevision := record.PasswordRevision
+	m.mu.Unlock()
+
+	if passwordHash != "" {
+		if request.Password == "" {
+			c.JSON(http.StatusUnauthorized, gin.H{
+				"error": "该分享已启用访问密码，请输入密码后继续",
+				"code":  sessionCodePasswordRequired,
+			})
+			return
+		}
+		limitKey := remote + "\x00" + shareID + "\x00" + grantID
+		if !m.passwordLimiter.allow(limitKey) {
+			c.JSON(http.StatusTooManyRequests, gin.H{"error": "访问密码尝试次数过多，请稍后再试"})
+			return
+		}
+		if !verifySharePassword(passwordHash, request.Password) {
+			c.JSON(http.StatusUnauthorized, gin.H{
+				"error": "访问密码不正确，请重新输入",
+				"code":  sessionCodeInvalidPassword,
+			})
+			return
+		}
+	}
+
+	m.mu.Lock()
+	if !m.running {
+		m.mu.Unlock()
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "分享链接无效或已停止"})
+		return
+	}
+	record, ok = m.shares[shareID]
+	if !ok || record.Disabled {
+		m.mu.Unlock()
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "分享链接无效或已停止"})
+		return
+	}
+	var matched *persistedGrant
+	for index := range record.Grants {
+		if record.Grants[index].ID == grantID {
+			matched = &record.Grants[index]
 			break
 		}
 	}
@@ -143,7 +212,15 @@ func (m *Manager) handleCreateSession(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "分享链接无效或已停止"})
 		return
 	}
-	maxAge := m.sessionCookieMaxAge(*matched)
+	if record.PasswordHash != passwordHash || record.PasswordRevision != passwordRevision {
+		m.mu.Unlock()
+		c.JSON(http.StatusConflict, gin.H{
+			"error": "分享密码设置已更新，请重新验证",
+			"code":  sessionCodePasswordRequired,
+		})
+		return
+	}
+	maxAge = m.sessionCookieMaxAge(*matched)
 	if maxAge <= 0 {
 		m.mu.Unlock()
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "分享链接已过期"})
@@ -151,11 +228,11 @@ func (m *Manager) handleCreateSession(c *gin.Context) {
 	}
 	expires := time.Now().Add(time.Duration(maxAge) * time.Second).Unix()
 	value, err := m.signSession(sessionPayload{
-		ShareID: shareID,
-		GrantID: matched.ID,
-		Expires: expires,
+		ShareID:          shareID,
+		GrantID:          matched.ID,
+		PasswordRevision: record.PasswordRevision,
+		Expires:          expires,
 	})
-	recipientName := matched.Name
 	m.mu.Unlock()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "创建分享会话失败"})
@@ -169,7 +246,6 @@ func (m *Manager) handleCreateSession(c *gin.Context) {
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
 	})
-	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{
 		"shareId":   shareID,
 		"recipient": recipientName,
@@ -226,6 +302,9 @@ func (m *Manager) authenticateRequest(request *http.Request, requestedShareID st
 			if !grantActive(grant, time.Now()) || !addressAllowed(remote, grant.AllowedCIDRs) {
 				return accessIdentity{}, false
 			}
+			if strings.TrimSpace(record.PasswordHash) != "" {
+				return accessIdentity{}, false
+			}
 			return accessIdentity{ShareID: shareID, GrantID: grant.ID}, true
 		}
 		return accessIdentity{}, false
@@ -237,6 +316,9 @@ func (m *Manager) authenticateRequest(request *http.Request, requestedShareID st
 	}
 	payload, valid := m.verifySession(cookie.Value)
 	if !valid || payload.ShareID != shareID {
+		return accessIdentity{}, false
+	}
+	if payload.PasswordRevision != record.PasswordRevision {
 		return accessIdentity{}, false
 	}
 	for _, grant := range record.Grants {

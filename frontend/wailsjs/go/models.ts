@@ -647,6 +647,8 @@ export namespace model {
 	    id: string;
 	    name: string;
 	    runId: string;
+	    passwordEnabled: boolean;
+	    password?: string;
 	    datasets: ShareDatasetSelection[];
 	
 	    static createFrom(source: any = {}) {
@@ -658,6 +660,8 @@ export namespace model {
 	        this.id = source["id"];
 	        this.name = source["name"];
 	        this.runId = source["runId"];
+	        this.passwordEnabled = source["passwordEnabled"];
+	        this.password = source["password"];
 	        this.datasets = this.convertValues(source["datasets"], ShareDatasetSelection);
 	    }
 	
@@ -766,6 +770,7 @@ export namespace model {
 	    runId: string;
 	    reportFile: string;
 	    disabled: boolean;
+	    passwordProtected: boolean;
 	    datasets: ShareDataset[];
 	    recipients: ShareRecipient[];
 	    createdAt: string;
@@ -783,6 +788,7 @@ export namespace model {
 	        this.runId = source["runId"];
 	        this.reportFile = source["reportFile"];
 	        this.disabled = source["disabled"];
+	        this.passwordProtected = source["passwordProtected"];
 	        this.datasets = this.convertValues(source["datasets"], ShareDataset);
 	        this.recipients = this.convertValues(source["recipients"], ShareRecipient);
 	        this.createdAt = source["createdAt"];

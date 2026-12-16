@@ -44,16 +44,17 @@ type ShareRecipient struct {
 }
 
 type Share struct {
-	ID            string           `json:"id"`
-	Name          string           `json:"name"`
-	RunID         string           `json:"runId"`
-	ReportFile    string           `json:"reportFile"`
-	Disabled      bool             `json:"disabled"`
-	Datasets      []ShareDataset   `json:"datasets"`
-	Recipients    []ShareRecipient `json:"recipients"`
-	CreatedAt     string           `json:"createdAt"`
-	UpdatedAt     string           `json:"updatedAt"`
-	DataUpdatedAt string           `json:"dataUpdatedAt"`
+	ID                string           `json:"id"`
+	Name              string           `json:"name"`
+	RunID             string           `json:"runId"`
+	ReportFile        string           `json:"reportFile"`
+	Disabled          bool             `json:"disabled"`
+	PasswordProtected bool             `json:"passwordProtected"`
+	Datasets          []ShareDataset   `json:"datasets"`
+	Recipients        []ShareRecipient `json:"recipients"`
+	CreatedAt         string           `json:"createdAt"`
+	UpdatedAt         string           `json:"updatedAt"`
+	DataUpdatedAt     string           `json:"dataUpdatedAt"`
 }
 
 type ShareInterface struct {
@@ -81,10 +82,12 @@ type ShareServiceStartRequest struct {
 }
 
 type SaveShareRequest struct {
-	ID       string                  `json:"id"`
-	Name     string                  `json:"name"`
-	RunID    string                  `json:"runId"`
-	Datasets []ShareDatasetSelection `json:"datasets"`
+	ID              string                  `json:"id"`
+	Name            string                  `json:"name"`
+	RunID           string                  `json:"runId"`
+	PasswordEnabled bool                    `json:"passwordEnabled"`
+	Password        string                  `json:"password,omitempty"`
+	Datasets        []ShareDatasetSelection `json:"datasets"`
 }
 
 type AddShareRecipientRequest struct {

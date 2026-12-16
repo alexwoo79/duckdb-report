@@ -37,6 +37,8 @@ const port = ref(41735);
 const editingId = ref("");
 const shareName = ref("");
 const runId = ref("");
+const passwordEnabled = ref(false);
+const password = ref("");
 const candidates = ref<ShareDatasetCandidate[]>([]);
 const selectedKeys = ref<string[]>([]);
 const inspectedRunId = ref("");
@@ -61,6 +63,15 @@ const htmlRuns = computed(() =>
 const currentShare = computed<Share | null>(() => {
   if (!editingId.value) return null;
   return state.value?.shares.find((share) => share.id === editingId.value) ?? null;
+});
+const passwordValidationMessage = computed(() => {
+  if (!passwordEnabled.value) return "";
+  if (!password.value && currentShare.value?.passwordProtected) return "";
+  if (!password.value.trim()) return "请输入访问密码。";
+  const length = Array.from(password.value).length;
+  if (length < 6) return "访问密码至少需要 6 个字符。";
+  if (length > 128) return "访问密码不能超过 128 个字符。";
+  return "";
 });
 const inactiveRecipientCount = computed(
   () =>
@@ -113,9 +124,15 @@ function resetRecipientForm() {
   recipientAllowlist.value = "";
 }
 
+function onPasswordEnabledChange() {
+  if (!passwordEnabled.value) password.value = "";
+}
+
 async function newShare() {
   editingId.value = "";
   shareName.value = "数据分享";
+  passwordEnabled.value = false;
+  password.value = "";
   const preferred =
     htmlRuns.value.find((run) => run.id === props.activeRunId)?.id ??
     htmlRuns.value[0]?.id ??
@@ -139,6 +156,8 @@ async function editShare(share: Share) {
   editingId.value = share.id;
   shareName.value = share.name;
   runId.value = share.runId;
+  passwordEnabled.value = share.passwordProtected;
+  password.value = "";
   candidates.value = [];
   lastLink.value = null;
   recipientNotice.value = null;
@@ -242,6 +261,9 @@ async function saveShare() {
   error.value = "";
   feedback.value = "";
   try {
+    if (passwordValidationMessage.value) {
+      throw new Error(passwordValidationMessage.value);
+    }
     const datasets = candidates.value
       .filter((dataset) => selectedKeys.value.includes(datasetKey(dataset)))
       .map((dataset) => ({ schema: dataset.schema, name: dataset.name }));
@@ -252,12 +274,18 @@ async function saveShare() {
       id: editingId.value,
       name: shareName.value.trim(),
       runId: runId.value,
+      passwordEnabled: passwordEnabled.value,
+      password: passwordEnabled.value ? password.value : "",
       datasets,
     });
     editingId.value = saved.id;
     shareName.value = saved.name;
+    passwordEnabled.value = saved.passwordProtected;
+    password.value = "";
     await loadState();
-    feedback.value = `“${saved.name}”已保存，包含 ${saved.datasets.length} 个数据表。`;
+    feedback.value = `“${saved.name}”已保存，包含 ${saved.datasets.length} 个数据表${
+      saved.passwordProtected ? "，已启用访问密码" : ""
+    }。`;
   } catch (caught) {
     error.value = errorMessage(caught);
   } finally {
@@ -786,6 +814,46 @@ onBeforeUnmount(() => {
                 {{ serviceBusy ? "正在停止…" : "停止分享服务" }}
               </button>
             </div>
+            <div class="share-password-panel" :class="{ enabled: passwordEnabled }">
+              <label class="share-password-toggle">
+                <input
+                  v-model="passwordEnabled"
+                  type="checkbox"
+                  @change="onPasswordEnabledChange"
+                />
+                <span>
+                  <strong>访问密码</strong>
+                  <small>开启后，打开此分享的 HTML 页面时需先输入密码；报告与数据表同时受保护。</small>
+                </span>
+              </label>
+              <label v-if="passwordEnabled" class="share-field share-password-input">
+                <span>
+                  {{
+                    currentShare?.passwordProtected
+                      ? "修改密码（留空则保持原密码）"
+                      : "设置访问密码"
+                  }}
+                </span>
+                <input
+                  v-model="password"
+                  type="password"
+                  maxlength="128"
+                  autocomplete="new-password"
+                  :placeholder="
+                    currentShare?.passwordProtected
+                      ? '已设置访问密码，留空保持不变'
+                      : '至少 6 个字符'
+                  "
+                />
+                <small>密码只会保存为加盐哈希；修改后已有访问会话需重新验证。</small>
+              </label>
+              <p v-if="passwordValidationMessage" class="share-inline-warning">
+                {{ passwordValidationMessage }}
+              </p>
+              <p v-else class="share-password-save-note">
+                修改后点击右侧“{{ editingId ? "更新分享设置" : "保存分享" }}”生效。
+              </p>
+            </div>
           </section>
         <section class="share-card share-list-card">
           <div class="share-card-title">
@@ -810,6 +878,7 @@ onBeforeUnmount(() => {
                 <strong>{{ share.name }}</strong>
                 <small>
                   {{ share.datasets.length }} 个数据表 · {{ share.recipients.length }} 位接收人 ·
+                  {{ share.passwordProtected ? "已设密码" : "无密码" }} ·
                   {{ share.disabled ? "已停止" : "运行中" }}
                 </small>
               </span>
@@ -902,12 +971,13 @@ onBeforeUnmount(() => {
                 :disabled="
                   busy === 'save' ||
                   busy === 'inspect' ||
+                  passwordValidationMessage !== '' ||
                   (!runId && selectedKeys.length === 0)
                 "
                 @click="saveShare"
               >
                 <AppIcon name="save" :size="14" />
-                {{ busy === "save" ? "正在准备数据…" : editingId ? "更新分享内容" : "保存分享" }}
+                {{ busy === "save" ? "正在准备数据…" : editingId ? "更新分享设置" : "保存分享" }}
               </button>
               <button
                 v-if="currentShare"
@@ -1374,6 +1444,70 @@ onBeforeUnmount(() => {
 
 .share-field {
   margin-top: 10px;
+}
+
+.share-password-panel {
+  margin-top: 12px;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+.share-password-panel.enabled {
+  border-color: color-mix(in srgb, var(--teal) 34%, var(--border));
+  background: color-mix(in srgb, var(--teal-soft) 32%, var(--panel-2));
+}
+
+.share-password-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  cursor: pointer;
+}
+
+.share-password-toggle input {
+  flex: 0 0 auto;
+  margin: 2px 0 0;
+  accent-color: var(--teal);
+}
+
+.share-password-toggle span {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.share-password-toggle strong {
+  color: var(--text);
+  font-size: calc(10px * var(--ui-font-scale));
+}
+
+.share-password-toggle small,
+.share-password-input small {
+  color: var(--subtle);
+  font-size: calc(8px * var(--ui-font-scale));
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.share-password-input {
+  margin-top: 10px;
+}
+
+.share-password-panel .share-inline-warning {
+  margin-top: 6px;
+}
+
+.share-password-save-note {
+  margin: 8px 0 0;
+  color: var(--subtle);
+  font-size: calc(8px * var(--ui-font-scale));
+  line-height: 1.45;
 }
 
 .share-grid input,

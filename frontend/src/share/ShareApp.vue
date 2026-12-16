@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 
 interface ShareColumn {
   name: string;
@@ -62,8 +62,21 @@ interface FilterRow {
 }
 
 class SessionError extends Error {}
+class PasswordError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+  ) {
+    super(message);
+    this.name = "PasswordError";
+  }
+}
 
-const COLUMN_WIDTH = 150;
+const DEFAULT_COLUMN_WIDTH = 160;
+const MIN_COLUMN_WIDTH = 72;
+const MAX_COLUMN_WIDTH = 1600;
+const AUTO_FIT_MAX_COLUMN_WIDTH = 640;
+const KEYBOARD_COLUMN_WIDTH_STEP = 16;
 const RATE_COLUMN_PATTERN = /(?:率|比例|占比|百分比|rate|ratio|percent)/i;
 const AVERAGE_COLUMN_PATTERN = /(?:平均|均值|avg|average)/i;
 const IDENTIFIER_COLUMN_PATTERN = /(?:^id$|编号|序号|代码|行号|标识)/i;
@@ -79,8 +92,13 @@ const summaryWanFormatter = new Intl.NumberFormat("zh-CN", {
 const shareId = decodeURIComponent(
   window.location.pathname.match(/^\/s\/([^/]+)/)?.[1] ?? "",
 );
-const phase = ref<"loading" | "ready" | "auth-error">("loading");
+const phase = ref<"loading" | "password" | "ready" | "auth-error">("loading");
 const bootError = ref("");
+const password = ref("");
+const passwordError = ref("");
+const passwordBusy = ref(false);
+const passwordInput = ref<HTMLInputElement | null>(null);
+const pendingToken = ref("");
 const meta = ref<ShareMeta | null>(null);
 const activeTab = ref<"report" | "data">("report");
 const activeDatasetIndex = ref(0);
@@ -98,6 +116,9 @@ const exportOpen = ref(false);
 const exportBusy = ref<"" | "csv" | "xlsx">("");
 const visibleColumnNames = ref<Set<string>>(new Set());
 const frozenColumnCount = ref(0);
+const columnWidths = ref<Record<string, number>>({});
+const resizingColumn = ref<string | null>(null);
+const tableElement = ref<HTMLTableElement | null>(null);
 const summaryInWan = ref(false);
 const page = ref(1);
 const pageSize = ref(50);
@@ -105,6 +126,9 @@ const iframeLoading = ref(true);
 let querySequence = 0;
 let searchTimer: number | undefined;
 let nextFilterKey = 1;
+let activeColumnResizeCleanup: (() => void) | null = null;
+let measurementCanvas: HTMLCanvasElement | null = null;
+const datasetColumnWidths = new Map<string, Record<string, number>>();
 
 const activeDataset = computed<ShareDataset | null>(
   () => meta.value?.datasets[activeDatasetIndex.value] ?? null,
@@ -155,7 +179,14 @@ const effectiveFrozenCount = computed(() =>
   Math.min(frozenColumnCount.value, maxFrozenColumns.value),
 );
 const tableWidth = computed(
-  () => `${Math.max(1, visibleColumns.value.length) * COLUMN_WIDTH}px`,
+  () =>
+    `${Math.max(
+      1,
+      visibleColumns.value.reduce(
+        (total, item) => total + columnWidth(item.column.name),
+        0,
+      ),
+    )}px`,
 );
 const summaryByColumn = computed(
   () =>
@@ -229,6 +260,9 @@ function resetTablePresentation(dataset?: ShareDataset | null) {
     (dataset?.columns ?? []).map((column) => column.name),
   );
   frozenColumnCount.value = 0;
+  columnWidths.value = dataset
+    ? { ...(datasetColumnWidths.get(dataset.id) ?? {}) }
+    : {};
   columnsOpen.value = false;
   freezeOpen.value = false;
   exportOpen.value = false;
@@ -313,9 +347,187 @@ function isFrozenEdge(visibleIndex: number): boolean {
   );
 }
 
+function columnWidth(columnName: string): number {
+  return Object.hasOwn(columnWidths.value, columnName)
+    ? (columnWidths.value[columnName] ?? DEFAULT_COLUMN_WIDTH)
+    : DEFAULT_COLUMN_WIDTH;
+}
+
+function persistColumnWidths(next: Record<string, number>) {
+  columnWidths.value = next;
+  if (activeDataset.value) {
+    datasetColumnWidths.set(activeDataset.value.id, { ...next });
+  }
+}
+
+function setColumnWidth(columnName: string, width: number) {
+  const clampedWidth = Math.max(
+    MIN_COLUMN_WIDTH,
+    Math.min(MAX_COLUMN_WIDTH, Math.round(width)),
+  );
+  persistColumnWidths({
+    ...columnWidths.value,
+    [columnName]: clampedWidth,
+  });
+}
+
+function resetColumnWidth(columnName: string) {
+  const next = { ...columnWidths.value };
+  delete next[columnName];
+  persistColumnWidths(next);
+}
+
+function frozenColumnOffset(visibleIndex: number): number {
+  return visibleColumns.value
+    .slice(0, visibleIndex)
+    .reduce((total, item) => total + columnWidth(item.column.name), 0);
+}
+
 function columnCellStyle(visibleIndex: number): Record<string, string> | undefined {
   if (!isFrozenColumn(visibleIndex)) return undefined;
-  return { left: `${visibleIndex * COLUMN_WIDTH}px` };
+  return { left: `${frozenColumnOffset(visibleIndex)}px` };
+}
+
+function measureTextWidth(element: HTMLElement, text: string): number {
+  if (!text) return 0;
+  if (!measurementCanvas) measurementCanvas = document.createElement("canvas");
+  const context = measurementCanvas.getContext("2d");
+  if (!context) return 0;
+  const style = window.getComputedStyle(element);
+  context.font = [
+    style.fontStyle,
+    style.fontWeight,
+    style.fontSize,
+    style.fontFamily,
+  ].join(" ");
+  return context.measureText(text).width;
+}
+
+function normalizedRenderedText(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function autoFitColumn(columnName: string) {
+  const table = tableElement.value;
+  const visibleIndex = visibleColumns.value.findIndex(
+    (item) => item.column.name === columnName,
+  );
+  if (!table || visibleIndex < 0) return;
+
+  let targetWidth = MIN_COLUMN_WIDTH;
+  const header = table.tHead?.rows[0]?.cells[visibleIndex];
+  const sortButton = header?.querySelector<HTMLElement>(".column-sort");
+  const headerLabel = sortButton?.querySelector<HTMLElement>("strong");
+  if (sortButton && headerLabel) {
+    const sortStyle = window.getComputedStyle(sortButton);
+    const horizontalPadding =
+      (Number.parseFloat(sortStyle.paddingLeft) || 0) +
+      (Number.parseFloat(sortStyle.paddingRight) || 0);
+    targetWidth = Math.max(
+      targetWidth,
+      Math.ceil(
+        measureTextWidth(
+          headerLabel,
+          normalizedRenderedText(headerLabel.textContent ?? ""),
+        ) +
+          horizontalPadding +
+          30,
+      ),
+    );
+  }
+
+  const body = table.tBodies[0];
+  if (body) {
+    for (const row of Array.from(body.rows)) {
+      const cell = row.cells[visibleIndex];
+      if (!cell || cell.colSpan > 1) continue;
+      const style = window.getComputedStyle(cell);
+      const horizontalPadding =
+        (Number.parseFloat(style.paddingLeft) || 0) +
+        (Number.parseFloat(style.paddingRight) || 0);
+      targetWidth = Math.max(
+        targetWidth,
+        Math.ceil(
+          measureTextWidth(
+            cell,
+            normalizedRenderedText(cell.textContent ?? ""),
+          ) +
+            horizontalPadding +
+            2,
+        ),
+      );
+    }
+  }
+
+  setColumnWidth(
+    columnName,
+    Math.min(AUTO_FIT_MAX_COLUMN_WIDTH, targetWidth),
+  );
+}
+
+function adjustColumnWidthByKeyboard(
+  event: KeyboardEvent,
+  columnName: string,
+) {
+  if (event.key === "Home") {
+    event.preventDefault();
+    event.stopPropagation();
+    resetColumnWidth(columnName);
+    return;
+  }
+  if (event.key === "End") {
+    event.preventDefault();
+    event.stopPropagation();
+    autoFitColumn(columnName);
+    return;
+  }
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+
+  event.preventDefault();
+  event.stopPropagation();
+  const direction = event.key === "ArrowRight" ? 1 : -1;
+  const multiplier = event.shiftKey ? 4 : 1;
+  setColumnWidth(
+    columnName,
+    columnWidth(columnName) +
+      direction * KEYBOARD_COLUMN_WIDTH_STEP * multiplier,
+  );
+}
+
+function startColumnResize(event: PointerEvent, columnName: string) {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  activeColumnResizeCleanup?.();
+
+  const startX = event.clientX;
+  const startWidth = columnWidth(columnName);
+  resizingColumn.value = columnName;
+  document.body.classList.add("share-column-resizing");
+
+  const move = (moveEvent: PointerEvent) => {
+    const multiplier = moveEvent.shiftKey ? 2 : 1;
+    setColumnWidth(
+      columnName,
+      startWidth + (moveEvent.clientX - startX) * multiplier,
+    );
+  };
+
+  const finish = () => {
+    document.body.classList.remove("share-column-resizing");
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", finish);
+    window.removeEventListener("pointercancel", finish);
+    window.removeEventListener("blur", finish);
+    resizingColumn.value = null;
+    activeColumnResizeCleanup = null;
+  };
+
+  activeColumnResizeCleanup = finish;
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", finish);
+  window.addEventListener("pointercancel", finish);
+  window.addEventListener("blur", finish);
 }
 
 async function requestJSON<T>(url: string, init?: RequestInit): Promise<T> {
@@ -327,14 +539,23 @@ async function requestJSON<T>(url: string, init?: RequestInit): Promise<T> {
       ...(init?.headers ?? {}),
     },
   });
-  if (response.status === 401) {
-    let message = "分享会话已失效，请重新打开完整分享链接。";
+  if (response.status === 401 || response.status === 409) {
+    let message =
+      response.status === 401
+        ? "分享会话已失效，请重新打开完整分享链接。"
+        : "分享设置已更新，请重试。";
+    let code = "";
     try {
-      const body = (await response.json()) as { error?: string };
+      const body = (await response.json()) as { error?: string; code?: string };
       if (body.error) message = body.error;
+      if (body.code) code = body.code;
     } catch {
       // Keep the default message when the response is not JSON.
     }
+    if (code === "password_required" || code === "invalid_password") {
+      throw new PasswordError(message, code);
+    }
+    if (response.status === 409) throw new Error(message);
     throw new SessionError(message);
   }
   if (!response.ok) {
@@ -350,10 +571,10 @@ async function requestJSON<T>(url: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
-async function exchangeToken(token: string) {
+async function exchangeToken(token: string, sharePassword = "") {
   await requestJSON(`/api/v1/shares/${encodeURIComponent(shareId)}/session`, {
     method: "POST",
-    body: JSON.stringify({ token }),
+    body: JSON.stringify({ token, password: sharePassword }),
   });
   const remaining = new URLSearchParams(window.location.hash.replace(/^#/, ""));
   remaining.delete("t");
@@ -388,15 +609,40 @@ async function loadMeta() {
   resetTablePresentation(activeDataset.value);
 }
 
+async function enterShare() {
+  await loadMeta();
+  phase.value = "ready";
+  if (activeTab.value === "data") await runQuery();
+}
+
+async function showPasswordPrompt(message = "") {
+  passwordError.value = message;
+  phase.value = "password";
+  await nextTick();
+  passwordInput.value?.focus();
+  if (password.value) passwordInput.value?.select();
+}
+
 async function boot() {
   try {
     const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
     const token = hash.get("t") ?? hash.get("token") ?? "";
     if (!shareId) throw new SessionError("分享地址不完整。");
-    if (token) await exchangeToken(token);
-    await loadMeta();
-    phase.value = "ready";
-    if (activeTab.value === "data") await runQuery();
+    if (token) {
+      try {
+        await exchangeToken(token);
+      } catch (caught) {
+        if (caught instanceof PasswordError) {
+          pendingToken.value = token;
+          await showPasswordPrompt(
+            caught.code === "invalid_password" ? caught.message : "",
+          );
+          return;
+        }
+        throw caught;
+      }
+    }
+    await enterShare();
   } catch (caught) {
     phase.value = "auth-error";
     bootError.value =
@@ -405,6 +651,33 @@ async function boot() {
         : caught instanceof Error
           ? caught.message
           : "无法打开分享。";
+  }
+}
+
+async function unlockShare() {
+  if (!pendingToken.value || passwordBusy.value) return;
+  passwordBusy.value = true;
+  passwordError.value = "";
+  try {
+    await exchangeToken(pendingToken.value, password.value);
+    pendingToken.value = "";
+    password.value = "";
+    phase.value = "loading";
+    await enterShare();
+  } catch (caught) {
+    if (caught instanceof PasswordError) {
+      await showPasswordPrompt(caught.message);
+    } else if (caught instanceof SessionError) {
+      phase.value = "auth-error";
+      bootError.value = caught.message;
+    } else {
+      passwordError.value =
+        caught instanceof Error ? caught.message : "验证失败，请重试。";
+      await nextTick();
+      passwordInput.value?.focus();
+    }
+  } finally {
+    passwordBusy.value = false;
   }
 }
 
@@ -715,6 +988,10 @@ function cellWarningTitle(columnName: string, value: unknown): string {
   return "";
 }
 
+function cellTitle(columnName: string, value: unknown): string {
+  return cellWarningTitle(columnName, value) || formatCell(value);
+}
+
 function formatCell(value: unknown): string {
   if (value === null || value === undefined) return "NULL";
   if (typeof value === "number") {
@@ -738,6 +1015,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   document.removeEventListener("pointerdown", closeToolbarMenus);
+  activeColumnResizeCleanup?.();
   if (searchTimer) window.clearTimeout(searchTimer);
 });
 </script>
@@ -747,6 +1025,37 @@ onBeforeUnmount(() => {
     <div v-if="phase === 'loading'" class="share-boot">
       <div class="boot-spinner"></div>
       <p>正在验证分享链接…</p>
+    </div>
+
+    <div v-else-if="phase === 'password'" class="share-boot share-password-gate">
+      <form class="password-gate-card" @submit.prevent="unlockShare">
+        <div class="password-gate-mark">DR</div>
+        <span class="password-gate-kicker">PASSWORD REQUIRED</span>
+        <h1>请输入访问密码</h1>
+        <p>该分享已开启密码保护，验证后可查看报告与授权数据表。</p>
+        <label class="password-field">
+          <span>访问密码</span>
+          <input
+            ref="passwordInput"
+            v-model="password"
+            type="password"
+            maxlength="128"
+            autocomplete="current-password"
+            placeholder="由分享创建者提供"
+          />
+        </label>
+        <p v-if="passwordError" class="password-error" role="alert">
+          {{ passwordError }}
+        </p>
+        <button
+          type="submit"
+          class="password-submit"
+          :disabled="passwordBusy || password.length === 0"
+        >
+          {{ passwordBusy ? "正在验证…" : "验证并查看" }}
+        </button>
+        <small>访问密码不会写入分享链接，也不会保存在页面地址中。</small>
+      </form>
     </div>
 
     <div v-else-if="phase === 'auth-error'" class="share-boot">
@@ -1023,12 +1332,16 @@ onBeforeUnmount(() => {
                 <div class="boot-spinner small"></div>
                 正在查询…
               </div>
-              <table v-if="queryResult" :style="{ width: tableWidth }">
+              <table
+                v-if="queryResult"
+                ref="tableElement"
+                :style="{ width: tableWidth }"
+              >
                 <colgroup>
                   <col
                     v-for="item in visibleColumns"
                     :key="`col-${item.column.name}`"
-                    :style="{ width: `${COLUMN_WIDTH}px` }"
+                    :style="{ width: `${columnWidth(item.column.name)}px` }"
                   />
                 </colgroup>
                 <thead>
@@ -1051,6 +1364,30 @@ onBeforeUnmount(() => {
                         <strong>{{ item.column.name }}</strong>
                         <em>{{ sortMark(item.column.name) }}</em>
                       </button>
+                      <span
+                        class="column-resizer"
+                        :class="{
+                          active: resizingColumn === item.column.name,
+                        }"
+                        role="separator"
+                        aria-orientation="vertical"
+                        :aria-label="`调整「${item.column.name}」列宽`"
+                        :aria-valuemin="MIN_COLUMN_WIDTH"
+                        :aria-valuemax="MAX_COLUMN_WIDTH"
+                        :aria-valuenow="columnWidth(item.column.name)"
+                        :title="`拖动调整「${item.column.name}」列宽；双击自动适应内容`"
+                        tabindex="0"
+                        @pointerdown="
+                          startColumnResize($event, item.column.name)
+                        "
+                        @dblclick.prevent.stop="
+                          autoFitColumn(item.column.name)
+                        "
+                        @click.stop
+                        @keydown="
+                          adjustColumnWidthByKeyboard($event, item.column.name)
+                        "
+                      ></span>
                     </th>
                   </tr>
                 </thead>
@@ -1070,10 +1407,7 @@ onBeforeUnmount(() => {
                         },
                       ]"
                       :style="columnCellStyle(visibleIndex)"
-                      :title="
-                        cellWarningTitle(item.column.name, row[item.index]) ||
-                        undefined
-                      "
+                      :title="cellTitle(item.column.name, row[item.index])"
                     >
                       {{ formatCell(row[item.index]) }}
                     </td>
@@ -1115,8 +1449,14 @@ onBeforeUnmount(() => {
             </div>
 
             <footer class="table-footer">
-              <span v-if="queryResult">
-                {{ rangeStart }}–{{ rangeEnd }} / {{ queryResult.total.toLocaleString() }}
+              <span v-if="queryResult" class="table-range">
+                <span>
+                  {{ rangeStart }}–{{ rangeEnd }} /
+                  {{ queryResult.total.toLocaleString() }}
+                </span>
+                <small class="column-resize-hint">
+                  拖动表头右缘调整列宽，双击自动适应
+                </small>
               </span>
               <span v-else></span>
               <div class="pagination">

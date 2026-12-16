@@ -471,6 +471,7 @@ func TestShareHTTPFlowAndRevocation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		_, _ = io.Copy(io.Discard, assetResponse.Body)
 		assetResponse.Body.Close()
 		if assetResponse.StatusCode != http.StatusOK {
 			t.Fatalf("share UI asset status = %d", assetResponse.StatusCode)
@@ -623,6 +624,212 @@ func TestShareHTTPFlowAndRevocation(t *testing.T) {
 	}
 	if _, err := http.Get(base + "/healthz"); err == nil {
 		t.Fatal("server must stop listening after Stop")
+	}
+}
+
+func TestSharePasswordProtection(t *testing.T) {
+	fixture := newShareFixture(t)
+	port := fixture.start(t)
+	datasets := []model.ShareDatasetSelection{{Schema: "main", Name: "orders"}}
+	const initialPassword = "Sales-2026!"
+	saved, err := fixture.manager.SaveShare(context.Background(), model.SaveShareRequest{
+		Name:            "密码分享",
+		RunID:           fixture.runID,
+		Datasets:        datasets,
+		PasswordEnabled: true,
+		Password:        initialPassword,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !saved.PasswordProtected {
+		t.Fatal("saved share must report password protection")
+	}
+	stateFile, err := os.ReadFile(filepath.Join(fixture.store.Root, "shares", "shares.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(stateFile, []byte(initialPassword)) {
+		t.Fatal("share password must not be persisted in plaintext")
+	}
+	if !bytes.Contains(stateFile, []byte(`"passwordHash": "pbkdf2-sha256$`)) {
+		t.Fatal("share password hash was not persisted")
+	}
+
+	link, err := fixture.manager.AddRecipient(model.AddShareRecipientRequest{
+		ShareID: saved.ID,
+		Name:    "Alice",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := url.Parse(link.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Host != "127.0.0.1:"+strconv.Itoa(port) {
+		t.Fatalf("unexpected share host %q", parsed.Host)
+	}
+	token := strings.TrimPrefix(parsed.Fragment, "t=")
+	base := "http://" + parsed.Host
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Jar: jar, Timeout: 10 * time.Second}
+
+	postSession := func(password string) (int, string, bool) {
+		t.Helper()
+		body, err := json.Marshal(map[string]string{
+			"token":    token,
+			"password": password,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := client.Post(
+			base+"/api/v1/shares/"+saved.ID+"/session",
+			"application/json",
+			bytes.NewReader(body),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, readErr := io.ReadAll(response.Body)
+		response.Body.Close()
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		var result struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(payload, &result)
+		return response.StatusCode, result.Code, len(response.Cookies()) > 0
+	}
+
+	metaStatus := func() int {
+		t.Helper()
+		response, err := client.Get(base + "/api/v1/shares/" + saved.ID + "/meta")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, response.Body)
+		response.Body.Close()
+		return response.StatusCode
+	}
+
+	if status := metaStatus(); status != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated meta status = %d, want 401", status)
+	}
+	bearerRequest, err := http.NewRequest(
+		http.MethodGet,
+		base+"/api/v1/shares/"+saved.ID+"/meta",
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bearerRequest.Header.Set("Authorization", "Bearer "+token)
+	bearerResponse, err := http.DefaultClient.Do(bearerRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, bearerResponse.Body)
+	bearerResponse.Body.Close()
+	if bearerResponse.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("password-protected bearer status = %d, want 401", bearerResponse.StatusCode)
+	}
+
+	if status, code, cookie := postSession(""); status != http.StatusUnauthorized ||
+		code != sessionCodePasswordRequired || cookie {
+		t.Fatalf("missing password session = status %d code %q cookie %v", status, code, cookie)
+	}
+	if status, code, cookie := postSession("wrong-password"); status != http.StatusUnauthorized ||
+		code != sessionCodeInvalidPassword || cookie {
+		t.Fatalf("wrong password session = status %d code %q cookie %v", status, code, cookie)
+	}
+	if status, _, cookie := postSession(initialPassword); status != http.StatusOK || !cookie {
+		t.Fatalf("correct password session = status %d cookie %v", status, cookie)
+	}
+	if status := metaStatus(); status != http.StatusOK {
+		t.Fatalf("meta after password session = %d, want 200", status)
+	}
+	reportResponse, err := client.Get(base + "/s/" + saved.ID + "/report/report.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reportHTML, err := io.ReadAll(reportResponse.Body)
+	reportResponse.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reportResponse.StatusCode != http.StatusOK || !bytes.Contains(reportHTML, []byte("Quarterly report")) {
+		t.Fatalf("protected report status=%d body=%q", reportResponse.StatusCode, reportHTML)
+	}
+
+	if _, err := fixture.manager.SaveShare(context.Background(), model.SaveShareRequest{
+		ID:              saved.ID,
+		Name:            saved.Name,
+		RunID:           fixture.runID,
+		Datasets:        datasets,
+		PasswordEnabled: true,
+	}); err != nil {
+		t.Fatalf("preserve password update: %v", err)
+	}
+	if status := metaStatus(); status != http.StatusOK {
+		t.Fatalf("meta after blank password update = %d, want 200", status)
+	}
+
+	const changedPassword = "Sales-2027!"
+	updated, err := fixture.manager.SaveShare(context.Background(), model.SaveShareRequest{
+		ID:              saved.ID,
+		Name:            saved.Name,
+		RunID:           fixture.runID,
+		Datasets:        datasets,
+		PasswordEnabled: true,
+		Password:        changedPassword,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !updated.PasswordProtected {
+		t.Fatal("updated share must remain password protected")
+	}
+	if status := metaStatus(); status != http.StatusUnauthorized {
+		t.Fatalf("old session after password change = %d, want 401", status)
+	}
+	if status, code, cookie := postSession(initialPassword); status != http.StatusUnauthorized ||
+		code != sessionCodeInvalidPassword || cookie {
+		t.Fatalf("old password session = status %d code %q cookie %v", status, code, cookie)
+	}
+	if status, _, cookie := postSession(changedPassword); status != http.StatusOK || !cookie {
+		t.Fatalf("changed password session = status %d cookie %v", status, cookie)
+	}
+	if status := metaStatus(); status != http.StatusOK {
+		t.Fatalf("meta after changed password session = %d, want 200", status)
+	}
+
+	unprotected, err := fixture.manager.SaveShare(context.Background(), model.SaveShareRequest{
+		ID:              saved.ID,
+		Name:            saved.Name,
+		RunID:           fixture.runID,
+		Datasets:        datasets,
+		PasswordEnabled: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unprotected.PasswordProtected {
+		t.Fatal("disabled password must clear protection")
+	}
+	if status := metaStatus(); status != http.StatusUnauthorized {
+		t.Fatalf("old session after disabling password = %d, want 401", status)
+	}
+	if status, _, cookie := postSession(""); status != http.StatusOK || !cookie {
+		t.Fatalf("token-only session after disabling password = status %d cookie %v", status, cookie)
+	}
+	if status := metaStatus(); status != http.StatusOK {
+		t.Fatalf("meta after disabled password session = %d, want 200", status)
 	}
 }
 

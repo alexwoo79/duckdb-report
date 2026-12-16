@@ -383,6 +383,7 @@ export interface Share {
   runId: string;
   reportFile: string;
   disabled: boolean;
+  passwordProtected: boolean;
   datasets: ShareDataset[];
   recipients: ShareRecipient[];
   createdAt: string;
@@ -488,6 +489,8 @@ export interface Backend {
     id: string;
     name: string;
     runId: string;
+    passwordEnabled: boolean;
+    password: string;
     datasets: ShareDatasetSelection[];
   }): Promise<Share>;
   RefreshShareData(shareId: string): Promise<Share>;

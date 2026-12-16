@@ -73,7 +73,7 @@ const workflow = ref<Workflow | null>(null);
 const activeView = ref<ViewName>("sql");
 const activeTable = ref<TableRef | null>(null);
 const inspectorOpen = ref(true);
-const logsOpen = ref(true);
+const logsOpen = ref(false);
 const settingsBusy = ref(false);
 const exportWorkspaceBusy = ref(false);
 const updateBusy = ref(false);
@@ -104,6 +104,9 @@ const sources = computed(() => state.value?.sources ?? []);
 const runs = computed(() => state.value?.runs ?? []);
 const presets = computed(() => workflow.value?.presets ?? []);
 const runtimeParams = computed(() => workflow.value?.runtime ?? {});
+const logsVisible = computed(
+  () => logsOpen.value && activeView.value !== "share",
+);
 
 const selectedSQL = ref("");
 const sqlContent = ref("");
@@ -2167,7 +2170,7 @@ onBeforeUnmount(() => {
       class="app-body"
       :style="{ '--sidebar-width': `${sidebarWidth}px` }"
       :class="{
-        'logs-visible': logsOpen,
+        'logs-visible': logsVisible,
         'settings-mode': activeView === 'settings',
         'share-mode': activeView === 'share',
         'inspector-hidden': !inspectorOpen || activeView === 'settings' || activeView === 'share',
@@ -2191,7 +2194,12 @@ onBeforeUnmount(() => {
           <span>{{ item.label }}</span>
         </button>
         <div class="rail-spacer"></div>
-        <button class="rail-button" title="运行日志" @click="logsOpen = !logsOpen">
+        <button
+          v-if="activeView !== 'share'"
+          class="rail-button"
+          title="运行日志"
+          @click="logsOpen = !logsOpen"
+        >
           <span class="terminal-glyph">&gt;_</span>
           <span>日志</span>
         </button>
@@ -3192,7 +3200,7 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <section v-if="logsOpen" class="log-drawer">
+        <section v-if="logsVisible" class="log-drawer">
           <div class="log-head">
             <div>
               <span class="terminal-glyph">&gt;_</span>

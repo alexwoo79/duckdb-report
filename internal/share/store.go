@@ -29,16 +29,18 @@ type serviceSettings struct {
 }
 
 type persistedShare struct {
-	ID            string               `json:"id"`
-	Name          string               `json:"name"`
-	RunID         string               `json:"runId"`
-	ReportFile    string               `json:"reportFile"`
-	Disabled      bool                 `json:"disabled,omitempty"`
-	Datasets      []model.ShareDataset `json:"datasets"`
-	Grants        []persistedGrant     `json:"grants"`
-	CreatedAt     string               `json:"createdAt"`
-	UpdatedAt     string               `json:"updatedAt"`
-	DataUpdatedAt string               `json:"dataUpdatedAt"`
+	ID               string               `json:"id"`
+	Name             string               `json:"name"`
+	RunID            string               `json:"runId"`
+	ReportFile       string               `json:"reportFile"`
+	Disabled         bool                 `json:"disabled,omitempty"`
+	PasswordHash     string               `json:"passwordHash,omitempty"`
+	PasswordRevision string               `json:"passwordRevision,omitempty"`
+	Datasets         []model.ShareDataset `json:"datasets"`
+	Grants           []persistedGrant     `json:"grants"`
+	CreatedAt        string               `json:"createdAt"`
+	UpdatedAt        string               `json:"updatedAt"`
+	DataUpdatedAt    string               `json:"dataUpdatedAt"`
 }
 
 type persistedGrant struct {
@@ -163,16 +165,17 @@ func (m *Manager) shareViewLocked(record *persistedShare) model.Share {
 		})
 	}
 	return model.Share{
-		ID:            record.ID,
-		Name:          record.Name,
-		RunID:         record.RunID,
-		ReportFile:    record.ReportFile,
-		Disabled:      record.Disabled,
-		Datasets:      datasets,
-		Recipients:    recipients,
-		CreatedAt:     record.CreatedAt,
-		UpdatedAt:     record.UpdatedAt,
-		DataUpdatedAt: record.DataUpdatedAt,
+		ID:                record.ID,
+		Name:              record.Name,
+		RunID:             record.RunID,
+		ReportFile:        record.ReportFile,
+		Disabled:          record.Disabled,
+		PasswordProtected: strings.TrimSpace(record.PasswordHash) != "",
+		Datasets:          datasets,
+		Recipients:        recipients,
+		CreatedAt:         record.CreatedAt,
+		UpdatedAt:         record.UpdatedAt,
+		DataUpdatedAt:     record.DataUpdatedAt,
 	}
 }
 

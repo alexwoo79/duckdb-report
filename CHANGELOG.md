@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Add an optional per-share access password with a standalone password prompt, salted PBKDF2 hashing, attempt throttling, and automatic session invalidation when the password changes or is disabled.
+
+### Fixed
+
+- Let shared web data tables resize columns by dragging the header edge, double-clicking to auto-fit, or using the arrow keys, with frozen-column offsets and full-value tooltips kept in sync.
+- Keep the run-log drawer closed by default and hidden on the full-width LAN share page.
+
 ## v2.5.1 - 2026-12-16
 
 ### Added
