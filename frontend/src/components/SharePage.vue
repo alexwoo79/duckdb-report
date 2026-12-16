@@ -115,7 +115,7 @@ function resetRecipientForm() {
 
 async function newShare() {
   editingId.value = "";
-  shareName.value = "报告分享";
+  shareName.value = "数据分享";
   const preferred =
     htmlRuns.value.find((run) => run.id === props.activeRunId)?.id ??
     htmlRuns.value[0]?.id ??
@@ -132,7 +132,7 @@ async function newShare() {
   error.value = "";
   feedback.value = "";
   resetRecipientForm();
-  if (preferred) await inspectRun([]);
+  await inspectRun([]);
 }
 
 async function editShare(share: Share) {
@@ -166,18 +166,16 @@ async function selectShareById(id: string) {
 async function inspectRun(preselect?: string[]) {
   candidates.value = [];
   inspectedRunId.value = "";
-  if (!runId.value) {
-    selectedKeys.value = [];
-    return;
-  }
   busy.value = "inspect";
   error.value = "";
   try {
     const targetRun = runId.value;
-    const info = await backend().InspectShareSource(targetRun);
+    const info = targetRun
+      ? await backend().InspectShareSource(targetRun)
+      : await backend().InspectWorkspaceShareSource();
     if (runId.value !== targetRun) return;
     candidates.value = info.datasets;
-    inspectedRunId.value = targetRun;
+    inspectedRunId.value = targetRun || "workspace";
     const available = new Set(info.datasets.map(datasetKey));
     if (preselect) {
       selectedKeys.value = preselect.filter((key) => available.has(key));
@@ -185,7 +183,9 @@ async function inspectRun(preselect?: string[]) {
       selectedKeys.value = selectedKeys.value.filter((key) => available.has(key));
     }
     if (info.datasets.length === 0) {
-      error.value = "该报告快照中没有可分享的数据表，仍可只分享 HTML 报告。";
+      error.value = targetRun
+        ? "该报告快照中没有可分享的数据表，仍可只分享 HTML 报告。"
+        : "当前工作库中没有可分享的数据表。";
     }
   } catch (caught) {
     error.value = errorMessage(caught);
@@ -238,10 +238,6 @@ async function stopService() {
 }
 
 async function saveShare() {
-  if (!runId.value) {
-    error.value = "请选择一份已经渲染为 HTML 的报告。";
-    return;
-  }
   busy.value = "save";
   error.value = "";
   feedback.value = "";
@@ -249,6 +245,9 @@ async function saveShare() {
     const datasets = candidates.value
       .filter((dataset) => selectedKeys.value.includes(datasetKey(dataset)))
       .map((dataset) => ({ schema: dataset.schema, name: dataset.name }));
+    if (!runId.value && datasets.length === 0) {
+      throw new Error("请选择报告，或至少勾选一个数据表。");
+    }
     const saved = await backend().SaveShare({
       id: editingId.value,
       name: shareName.value.trim(),
@@ -865,22 +864,22 @@ onBeforeUnmount(() => {
                 <input v-model="shareName" maxlength="80" placeholder="例如：华东区销售月报" />
               </label>
               <label>
-                <span>报告运行记录</span>
+                <span>报告（可选）</span>
                 <select v-model="runId" :disabled="busy === 'inspect'" @change="onRunChange">
-                  <option value="">请选择 HTML 报告</option>
+                  <option value="">不分享报告，仅分享数据表</option>
                   <option v-for="run in htmlRuns" :key="run.id" :value="run.id">
                     {{ run.name || run.id }}
                   </option>
                 </select>
               </label>
             </div>
-            <p v-if="!htmlRuns.length" class="share-inline-warning">
-              还没有可分享的 HTML 报告，请先在报告页点击“渲染 HTML”。
+            <p v-if="!runId" class="share-hint">
+              未选择报告时，将从当前工作库创建独立数据快照，只分享所选数据表，不包含报告 HTML。
             </p>
 
             <div class="share-dataset-head">
               <span>授权数据表</span>
-              <small v-if="busy === 'inspect'">正在读取报告快照…</small>
+              <small v-if="busy === 'inspect'">正在读取可分享数据…</small>
               <small v-else-if="inspectedRunId">{{ selectedKeys.length }} / {{ candidates.length }} 已选择</small>
             </div>
             <div v-if="candidates.length" class="share-dataset-list">
@@ -900,7 +899,11 @@ onBeforeUnmount(() => {
               <button
                 type="button"
                 class="primary-button"
-                :disabled="busy === 'save' || busy === 'inspect' || !runId"
+                :disabled="
+                  busy === 'save' ||
+                  busy === 'inspect' ||
+                  (!runId && selectedKeys.length === 0)
+                "
                 @click="saveShare"
               >
                 <AppIcon name="save" :size="14" />
@@ -948,7 +951,12 @@ onBeforeUnmount(() => {
               </template>
             </div>
             <p v-if="currentShare" class="share-hint">
-              当前 HTML 来自报告运行记录；刷新数据会从工作库生成新快照，仅替换可查询数据，不重新渲染报告。
+              <template v-if="currentShare.runId">
+                当前 HTML 来自报告运行记录；刷新数据会从工作库生成新快照，仅替换可查询数据，不重新渲染报告。
+              </template>
+              <template v-else>
+                当前为纯数据表分享；刷新数据会从工作库重新生成独立快照。
+              </template>
             </p>
           </section>
 

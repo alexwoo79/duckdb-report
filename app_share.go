@@ -58,6 +58,15 @@ func (a *App) InspectShareSource(runID string) (model.ShareSourceInfo, error) {
 	return a.shares.InspectShareSource(ctx, runID)
 }
 
+func (a *App) InspectWorkspaceShareSource() (model.ShareSourceInfo, error) {
+	if a.shares == nil {
+		return model.ShareSourceInfo{}, a.shareInitializationError()
+	}
+	ctx, cancel := a.shareContext(30 * time.Second)
+	defer cancel()
+	return a.shares.InspectWorkspaceShareSource(ctx)
+}
+
 func (a *App) SaveShare(request model.SaveShareRequest) (model.Share, error) {
 	if a.shares == nil {
 		return model.Share{}, a.shareInitializationError()

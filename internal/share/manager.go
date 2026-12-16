@@ -358,9 +358,9 @@ func (m *Manager) SaveShare(ctx context.Context, request model.SaveShareRequest)
 		return model.Share{}, fmt.Errorf("分享名称不能超过 %d 个字符", maxShareNameRunes)
 	}
 	runID := strings.TrimSpace(request.RunID)
-	if runID == "" {
+	if runID == "" && len(request.Datasets) == 0 {
 		m.mu.Unlock()
-		return model.Share{}, errors.New("请选择要分享的报告")
+		return model.Share{}, errors.New("请选择报告或至少一个数据表")
 	}
 	id := strings.TrimSpace(request.ID)
 	if id == "" {
@@ -375,23 +375,53 @@ func (m *Manager) SaveShare(ctx context.Context, request model.SaveShareRequest)
 		return model.Share{}, errors.New("分享不存在")
 	}
 	store := m.store
+	database := m.database
 	m.mu.Unlock()
 
-	runDir, err := store.RunDir(runID)
-	if err != nil {
-		return model.Share{}, err
-	}
-	reportFile, err := reportFileInRun(runDir)
-	if err != nil {
-		return model.Share{}, err
-	}
-	snapshot := filepath.Join(runDir, "analysis.duckdb")
-	if _, err := os.Stat(snapshot); err != nil {
-		return model.Share{}, fmt.Errorf("报告快照不可用，请先重新渲染 HTML 报告：%w", err)
+	var reportFile string
+	var snapshot string
+	if runID != "" {
+		runDir, err := store.RunDir(runID)
+		if err != nil {
+			return model.Share{}, err
+		}
+		reportFile, err = reportFileInRun(runDir)
+		if err != nil {
+			return model.Share{}, err
+		}
+		snapshot = filepath.Join(runDir, "analysis.duckdb")
+		if _, err := os.Stat(snapshot); err != nil {
+			return model.Share{}, fmt.Errorf("报告快照不可用，请先重新渲染 HTML 报告：%w", err)
+		}
+	} else if database == nil {
+		return model.Share{}, errors.New("DuckDB 服务不可用")
 	}
 
 	m.dataMu.Lock()
+	temporarySnapshot := ""
+	if runID == "" {
+		targetDir := m.shareDataDir(id)
+		if err := os.MkdirAll(targetDir, 0o700); err != nil {
+			m.dataMu.Unlock()
+			return model.Share{}, fmt.Errorf("创建分享数据目录: %w", err)
+		}
+		suffix, err := newIdentifier("")
+		if err != nil {
+			m.dataMu.Unlock()
+			return model.Share{}, err
+		}
+		temporarySnapshot = filepath.Join(targetDir, "snapshot-"+suffix+".duckdb")
+		if err := database.Snapshot(ctx, temporarySnapshot); err != nil {
+			_ = os.Remove(temporarySnapshot)
+			m.dataMu.Unlock()
+			return model.Share{}, fmt.Errorf("创建当前工作库快照: %w", err)
+		}
+		snapshot = temporarySnapshot
+	}
 	datasets, _, err := m.materializeLocked(ctx, id, snapshot, request.Datasets)
+	if temporarySnapshot != "" {
+		_ = os.Remove(temporarySnapshot)
+	}
 	m.dataMu.Unlock()
 	if err != nil {
 		return model.Share{}, err

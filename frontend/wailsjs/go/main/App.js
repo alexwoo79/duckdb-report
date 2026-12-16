@@ -74,6 +74,10 @@ export function InspectShareSource(arg1) {
   return window['go']['main']['App']['InspectShareSource'](arg1);
 }
 
+export function InspectWorkspaceShareSource() {
+  return window['go']['main']['App']['InspectWorkspaceShareSource']();
+}
+
 export function ListSQLCompletionFiles() {
   return window['go']['main']['App']['ListSQLCompletionFiles']();
 }

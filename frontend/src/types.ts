@@ -483,6 +483,7 @@ export interface Backend {
   }): Promise<ShareState>;
   StopShareService(): Promise<ShareState>;
   InspectShareSource(runId: string): Promise<ShareSourceInfo>;
+  InspectWorkspaceShareSource(): Promise<ShareSourceInfo>;
   SaveShare(request: {
     id: string;
     name: string;

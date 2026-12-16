@@ -47,6 +47,41 @@ func (m *Manager) InspectShareSource(ctx context.Context, runID string) (model.S
 	}, nil
 }
 
+func (m *Manager) InspectWorkspaceShareSource(ctx context.Context) (model.ShareSourceInfo, error) {
+	m.mu.Lock()
+	if m.initErr != nil {
+		err := m.initErr
+		m.mu.Unlock()
+		return model.ShareSourceInfo{}, err
+	}
+	database := m.database
+	dataRoot := m.dataRoot
+	m.mu.Unlock()
+	if database == nil {
+		return model.ShareSourceInfo{}, errors.New("DuckDB 服务不可用")
+	}
+	if err := os.MkdirAll(dataRoot, 0o700); err != nil {
+		return model.ShareSourceInfo{}, fmt.Errorf("创建分享数据目录: %w", err)
+	}
+	suffix, err := newIdentifier("")
+	if err != nil {
+		return model.ShareSourceInfo{}, err
+	}
+	snapshot := filepath.Join(dataRoot, "inspect-"+suffix+".duckdb")
+	defer os.Remove(snapshot)
+	if err := database.Snapshot(ctx, snapshot); err != nil {
+		_ = os.Remove(snapshot)
+		return model.ShareSourceInfo{}, fmt.Errorf("创建当前工作库快照: %w", err)
+	}
+	datasets, err := inspectSnapshot(ctx, snapshot)
+	if err != nil {
+		return model.ShareSourceInfo{}, err
+	}
+	return model.ShareSourceInfo{
+		Datasets: datasets,
+	}, nil
+}
+
 func reportFileInRun(runDir string) (string, error) {
 	matches, err := filepath.Glob(filepath.Join(runDir, "report*.html"))
 	if err != nil {

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Allow data-only LAN shares to be created from the current workspace without first rendering an HTML report.
+
 ## v2.5.0 - 2026-12-16
 
 ### Added

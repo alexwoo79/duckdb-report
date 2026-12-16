@@ -312,6 +312,73 @@ func TestSaveShareMaterializesOnlySelectedDatasets(t *testing.T) {
 	}
 }
 
+func TestDataOnlyShareWithoutReport(t *testing.T) {
+	fixture := newShareFixture(t)
+	fixture.start(t)
+	source, err := fixture.manager.InspectWorkspaceShareSource(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if source.ReportFile != "" || len(source.Datasets) < 2 {
+		t.Fatalf("workspace source = %#v", source)
+	}
+	if _, err := fixture.manager.SaveShare(context.Background(), model.SaveShareRequest{
+		Name: "空分享",
+	}); err == nil {
+		t.Fatal("share without report or datasets must be rejected")
+	}
+	saved, err := fixture.manager.SaveShare(context.Background(), model.SaveShareRequest{
+		Name: "纯数据表分享",
+		Datasets: []model.ShareDatasetSelection{
+			{Schema: "main", Name: "orders"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.RunID != "" || saved.ReportFile != "" ||
+		len(saved.Datasets) != 1 || saved.Datasets[0].Label != "orders" {
+		t.Fatalf("saved data-only share = %#v", saved)
+	}
+	link, err := fixture.manager.AddRecipient(model.AddShareRecipientRequest{
+		ShareID: saved.ID,
+		Name:    "数据用户",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := url.Parse(link.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := strings.TrimPrefix(parsed.Fragment, "t=")
+	request, err := http.NewRequest(
+		http.MethodGet,
+		"http://"+parsed.Host+"/api/v1/shares/"+saved.ID+"/meta",
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("data-only meta status = %d", response.StatusCode)
+	}
+	var meta shareMeta
+	if err := json.NewDecoder(response.Body).Decode(&meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta.ReportFile != "" || len(meta.Datasets) != 1 ||
+		meta.Datasets[0].Label != "orders" {
+		t.Fatalf("data-only meta = %#v", meta)
+	}
+}
+
 func TestShareHTTPFlowAndRevocation(t *testing.T) {
 	fixture := newShareFixture(t)
 	port := fixture.start(t)

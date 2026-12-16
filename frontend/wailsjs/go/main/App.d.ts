@@ -38,6 +38,8 @@ export function ImportWorkflowPackage():Promise<model.Workflow>;
 
 export function InspectShareSource(arg1:string):Promise<model.ShareSourceInfo>;
 
+export function InspectWorkspaceShareSource():Promise<model.ShareSourceInfo>;
+
 export function ListSQLCompletionFiles():Promise<Array<string>>;
 
 export function ListSheets(arg1:string):Promise<Array<string>>;
