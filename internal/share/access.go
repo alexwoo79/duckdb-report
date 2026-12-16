@@ -1,6 +1,8 @@
 package share
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -81,6 +85,72 @@ func newIdentifier(prefix string) (string, error) {
 		return "", fmt.Errorf("generate share identifier: %w", err)
 	}
 	return prefix + base64.RawURLEncoding.EncodeToString(value), nil
+}
+
+func (m *Manager) loadOrCreateTokenKey() error {
+	if err := os.MkdirAll(m.shareRoot, 0o700); err != nil {
+		return fmt.Errorf("create share settings directory: %w", err)
+	}
+	keyPath := filepath.Join(m.shareRoot, ".share.key")
+	data, err := os.ReadFile(keyPath)
+	if errors.Is(err, os.ErrNotExist) {
+		data = make([]byte, 32)
+		if _, err := rand.Read(data); err != nil {
+			return fmt.Errorf("generate share link key: %w", err)
+		}
+		if err := os.WriteFile(keyPath, data, 0o600); err != nil {
+			return fmt.Errorf("write share link key: %w", err)
+		}
+	} else if err != nil {
+		return fmt.Errorf("read share link key: %w", err)
+	}
+	_ = os.Chmod(keyPath, 0o600)
+	if len(data) != 32 {
+		return errors.New("share link key is invalid")
+	}
+	m.tokenKey = append([]byte{}, data...)
+	return nil
+}
+
+func sealToken(key []byte, token string) (string, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return "", fmt.Errorf("initialize share token cipher: %w", err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", fmt.Errorf("initialize share token encryption: %w", err)
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", fmt.Errorf("generate share token nonce: %w", err)
+	}
+	sealed := gcm.Seal(nonce, nonce, []byte(token), nil)
+	return base64.RawURLEncoding.EncodeToString(sealed), nil
+}
+
+func openToken(key []byte, sealed string) (string, error) {
+	data, err := base64.RawURLEncoding.DecodeString(sealed)
+	if err != nil {
+		return "", errors.New("share token ciphertext is invalid")
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return "", fmt.Errorf("initialize share token cipher: %w", err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", fmt.Errorf("initialize share token encryption: %w", err)
+	}
+	if len(data) < gcm.NonceSize() {
+		return "", errors.New("share token ciphertext is truncated")
+	}
+	nonce, ciphertext := data[:gcm.NonceSize()], data[gcm.NonceSize():]
+	plain, err := gcm.Open(nil, nonce, ciphertext, nil)
+	if err != nil {
+		return "", errors.New("share token cannot be decrypted with the local key")
+	}
+	return string(plain), nil
 }
 
 func (m *Manager) signSession(payload sessionPayload) (string, error) {

@@ -1,6 +1,6 @@
 export type PresetType = "datasource" | "sqlset" | "report" | "output";
 export type StepKind = "import" | "sql" | "render" | "export";
-export type ViewName = "workflow" | "data" | "sql" | "report" | "settings";
+export type ViewName = "workflow" | "data" | "sql" | "report" | "share" | "settings";
 
 export interface Preset {
   id: string;
@@ -374,6 +374,7 @@ export interface ShareRecipient {
   revokedAt?: string;
   allowedCidrs: string[];
   status: "active" | "expired" | "revoked";
+  recoverable: boolean;
 }
 
 export interface Share {
@@ -381,6 +382,7 @@ export interface Share {
   name: string;
   runId: string;
   reportFile: string;
+  disabled: boolean;
   datasets: ShareDataset[];
   recipients: ShareRecipient[];
   createdAt: string;
@@ -495,10 +497,28 @@ export interface Backend {
     expiresAt: string;
     allowedCidrs: string[];
   }): Promise<ShareRecipientLink>;
+  GetShareRecipientLink(
+    shareId: string,
+    recipientId: string,
+  ): Promise<ShareRecipientLink>;
+  RotateShareRecipientToken(
+    shareId: string,
+    recipientId: string,
+  ): Promise<ShareRecipientLink>;
+  DeleteShareRecipient(
+    shareId: string,
+    recipientId: string,
+  ): Promise<void>;
+  DeleteInactiveShareRecipients(shareId: string): Promise<number>;
+  RestoreShareRecipient(
+    shareId: string,
+    recipientId: string,
+  ): Promise<void>;
   RevokeShareRecipient(request: {
     shareId: string;
     recipientId: string;
   }): Promise<void>;
+  SetShareEnabled(shareId: string, enabled: boolean): Promise<void>;
 }
 
 declare global {

@@ -54,6 +54,7 @@ const search = ref("");
 const sortColumn = ref("");
 const sortDirection = ref<"" | "asc" | "desc">("");
 const filters = ref<FilterRow[]>([]);
+const filtersOpen = ref(false);
 const page = ref(1);
 const pageSize = ref(50);
 const iframeLoading = ref(true);
@@ -72,6 +73,26 @@ const reportURL = computed(() => {
   if (!meta.value) return "";
   return `/s/${encodeURIComponent(shareId)}/report/${encodeURIComponent(meta.value.reportFile)}`;
 });
+const rangeStart = computed(() => {
+  const result = queryResult.value;
+  if (!result || result.total === 0) return 0;
+  return (result.page - 1) * result.pageSize + 1;
+});
+const rangeEnd = computed(() => {
+  const result = queryResult.value;
+  if (!result || result.total === 0) return 0;
+  return rangeStart.value + result.rows.length - 1;
+});
+const activeFilterCount = computed(
+  () =>
+    filters.value.filter(
+      (filter) =>
+        filter.column &&
+        (filter.operator === "is_null" ||
+          filter.operator === "not_null" ||
+          filter.value.trim() !== ""),
+    ).length,
+);
 
 async function requestJSON<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, {
@@ -110,17 +131,34 @@ async function exchangeToken(token: string) {
     method: "POST",
     body: JSON.stringify({ token }),
   });
-  window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  const remaining = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+  remaining.delete("t");
+  remaining.delete("token");
+  const hash = remaining.toString();
+  window.history.replaceState(
+    null,
+    "",
+    window.location.pathname + window.location.search + (hash ? `#${hash}` : ""),
+  );
 }
 
 async function loadMeta() {
   meta.value = await requestJSON<ShareMeta>(
     `/api/v1/shares/${encodeURIComponent(shareId)}/meta`,
   );
-  activeDatasetIndex.value = 0;
-  if (meta.value.reportFile) {
+  const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+  const requestedDataset = hash.get("dataset") ?? "";
+  const requestedIndex = meta.value.datasets.findIndex(
+    (dataset) => dataset.id === requestedDataset,
+  );
+  if (requestedIndex >= 0) {
+    activeDatasetIndex.value = requestedIndex;
+    activeTab.value = "data";
+  } else if (meta.value.reportFile) {
+    activeDatasetIndex.value = 0;
     activeTab.value = "report";
   } else if (meta.value.datasets.length) {
+    activeDatasetIndex.value = 0;
     activeTab.value = "data";
   }
 }
@@ -196,24 +234,38 @@ async function runQuery() {
   }
 }
 
-function switchTab(tab: "report" | "data") {
-  activeTab.value = tab;
-  if (tab === "data" && meta.value?.datasets.length && !queryResult.value) {
-    void runQuery();
-  }
+function setViewHash(value: string) {
+  window.history.replaceState(
+    null,
+    "",
+    `${window.location.pathname}${window.location.search}${value ? `#${value}` : ""}`,
+  );
 }
 
-function selectDataset(index: number) {
-  if (index === activeDatasetIndex.value) return;
+function openReport() {
   if (searchTimer) window.clearTimeout(searchTimer);
-  activeDatasetIndex.value = index;
-  search.value = "";
-  sortColumn.value = "";
-  sortDirection.value = "";
-  filters.value = [];
-  page.value = 1;
-  queryResult.value = null;
-  void runQuery();
+  activeTab.value = "report";
+  setViewHash("report");
+}
+
+function openDataset(index: number) {
+  const dataset = meta.value?.datasets[index];
+  if (!dataset) return;
+  const changed = index !== activeDatasetIndex.value;
+  activeTab.value = "data";
+  setViewHash(`dataset=${encodeURIComponent(dataset.id)}`);
+  if (changed) {
+    if (searchTimer) window.clearTimeout(searchTimer);
+    activeDatasetIndex.value = index;
+    search.value = "";
+    sortColumn.value = "";
+    sortDirection.value = "";
+    filters.value = [];
+    filtersOpen.value = false;
+    page.value = 1;
+    queryResult.value = null;
+  }
+  if (!queryResult.value) void runQuery();
 }
 
 function scheduleSearch() {
@@ -248,10 +300,18 @@ function addFilter() {
   });
 }
 
+function toggleFilters() {
+  filtersOpen.value = !filtersOpen.value;
+  if (filtersOpen.value && filters.value.length === 0) addFilter();
+}
+
 function removeFilter(index: number) {
   filters.value.splice(index, 1);
-  page.value = 1;
-  void runQuery();
+  if (filters.value.length === 0) {
+    filtersOpen.value = false;
+    page.value = 1;
+    void runQuery();
+  }
 }
 
 function applyFilters() {
@@ -261,6 +321,7 @@ function applyFilters() {
 
 function clearFilters() {
   filters.value = [];
+  filtersOpen.value = false;
   page.value = 1;
   void runQuery();
 }
@@ -298,19 +359,6 @@ function formatCell(value: unknown): string {
   return String(value);
 }
 
-function formatDate(value: string): string {
-  if (!value) return "—";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat("zh-CN", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
-}
-
 onMounted(() => {
   void boot();
 });
@@ -338,28 +386,25 @@ onBeforeUnmount(() => {
       <header class="share-header">
         <div class="share-brand">
           <div class="brand-mark">DR</div>
-          <div>
-            <span>DUCKDB REPORT · 局域网只读分享</span>
-            <h1>{{ meta.name }}</h1>
-          </div>
+          <h1>{{ meta.name }}</h1>
         </div>
-        <nav class="share-tabs" aria-label="分享内容">
+        <nav class="share-nav" aria-label="分享内容">
           <button
             v-if="meta.reportFile"
             type="button"
             :class="{ active: activeTab === 'report' }"
-            @click="switchTab('report')"
+            @click="openReport"
           >
             报告
           </button>
           <button
-            v-if="meta.datasets.length"
+            v-for="(dataset, index) in meta.datasets"
+            :key="dataset.id"
             type="button"
-            :class="{ active: activeTab === 'data' }"
-            @click="switchTab('data')"
+            :class="{ active: activeTab === 'data' && activeDatasetIndex === index }"
+            @click="openDataset(index)"
           >
-            数据表
-            <span>{{ meta.datasets.length }}</span>
+            {{ dataset.label }}
           </button>
         </nav>
       </header>
@@ -380,32 +425,11 @@ onBeforeUnmount(() => {
         </section>
 
         <section v-show="activeTab === 'data'" class="data-stage">
-          <div class="data-head">
-            <div>
-              <span class="section-label">AUTHORIZED DATASETS</span>
-              <h2>{{ activeDataset?.label ?? "数据表" }}</h2>
-              <p>
-                数据快照更新时间：{{ formatDate(meta.dataUpdatedAt) }} · 仅提供只读结构化查询
-              </p>
-            </div>
-            <div v-if="meta.datasets.length > 1" class="dataset-switcher">
-              <button
-                v-for="(dataset, index) in meta.datasets"
-                :key="dataset.id"
-                type="button"
-                :class="{ active: index === activeDatasetIndex }"
-                @click="selectDataset(index)"
-              >
-                {{ dataset.label }}
-              </button>
-            </div>
-          </div>
-
           <div v-if="meta.datasets.length === 0" class="data-empty">
             该分享未授权任何可查询数据表。
           </div>
           <template v-else>
-            <div class="query-toolbar">
+            <div class="query-bar">
               <label class="search-box">
                 <span>⌕</span>
                 <input
@@ -416,7 +440,15 @@ onBeforeUnmount(() => {
                   @input="scheduleSearch"
                 />
               </label>
-              <button type="button" class="soft-button" @click="addFilter">＋ 添加筛选</button>
+              <button
+                type="button"
+                class="filter-toggle"
+                :class="{ active: filtersOpen || activeFilterCount > 0 }"
+                @click="toggleFilters"
+              >
+                筛选
+                <span v-if="activeFilterCount">{{ activeFilterCount }}</span>
+              </button>
               <label class="page-size-control">
                 每页
                 <select v-model.number="pageSize" @change="changePageSize">
@@ -429,7 +461,7 @@ onBeforeUnmount(() => {
               </label>
             </div>
 
-            <div v-if="filters.length" class="filter-panel">
+            <div v-if="filtersOpen" class="filter-panel">
               <div v-for="(filter, index) in filters" :key="filter.key" class="filter-row">
                 <select v-model="filter.column">
                   <option
@@ -460,8 +492,10 @@ onBeforeUnmount(() => {
                 <button type="button" class="icon-button danger" @click="removeFilter(index)">×</button>
               </div>
               <div class="filter-actions">
-                <button type="button" class="primary-button" @click="applyFilters">应用筛选</button>
-                <button type="button" class="text-button" @click="clearFilters">清空全部</button>
+                <button type="button" class="text-button" @click="addFilter">＋ 添加条件</button>
+                <span class="filter-spacer"></span>
+                <button type="button" class="text-button" @click="clearFilters">清空</button>
+                <button type="button" class="primary-button" @click="applyFilters">应用</button>
               </div>
             </div>
 
@@ -479,11 +513,13 @@ onBeforeUnmount(() => {
                 <thead>
                   <tr>
                     <th v-for="column in queryResult.columns" :key="column.name">
-                      <button type="button" class="column-sort" @click="toggleSort(column.name)">
-                        <span>
-                          <strong>{{ column.name }}</strong>
-                          <small>{{ column.type }}</small>
-                        </span>
+                      <button
+                        type="button"
+                        class="column-sort"
+                        :title="column.type"
+                        @click="toggleSort(column.name)"
+                      >
+                        <strong>{{ column.name }}</strong>
                         <em>{{ sortMark(column.name) }}</em>
                       </button>
                     </th>
@@ -513,16 +549,13 @@ onBeforeUnmount(() => {
             </div>
 
             <footer class="table-footer">
-              <span>
-                共 {{ (queryResult?.total ?? 0).toLocaleString() }} 行 · 本页
-                {{ queryResult?.rows.length ?? 0 }} 行
-                <template v-if="queryResult?.elapsedMs !== undefined">
-                  · {{ queryResult.elapsedMs }} ms
-                </template>
+              <span v-if="queryResult">
+                {{ rangeStart }}–{{ rangeEnd }} / {{ queryResult.total.toLocaleString() }}
               </span>
+              <span v-else></span>
               <div class="pagination">
                 <button type="button" :disabled="page <= 1 || queryBusy" @click="changePage(page - 1)">
-                  ← 上一页
+                  上一页
                 </button>
                 <strong>{{ page }} / {{ totalPages }}</strong>
                 <button
@@ -530,7 +563,7 @@ onBeforeUnmount(() => {
                   :disabled="page >= totalPages || queryBusy"
                   @click="changePage(page + 1)"
                 >
-                  下一页 →
+                  下一页
                 </button>
               </div>
             </footer>

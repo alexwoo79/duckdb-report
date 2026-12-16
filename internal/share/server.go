@@ -124,7 +124,7 @@ func (m *Manager) handleCreateSession(c *gin.Context) {
 		return
 	}
 	record, ok := m.shares[shareID]
-	if !ok {
+	if !ok || record.Disabled {
 		m.mu.Unlock()
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "分享链接无效或已停止"})
 		return
@@ -208,7 +208,7 @@ func (m *Manager) authenticateRequest(request *http.Request, requestedShareID st
 		return accessIdentity{}, false
 	}
 	record, ok := m.shares[shareID]
-	if !ok {
+	if !ok || record.Disabled {
 		return accessIdentity{}, false
 	}
 

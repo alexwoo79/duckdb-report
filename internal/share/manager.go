@@ -61,6 +61,7 @@ type Manager struct {
 	startedAt     string
 	lastError     string
 	secret        []byte
+	tokenKey      []byte
 	server        *http.Server
 	listener      net.Listener
 	serveDone     chan struct{}
@@ -86,7 +87,9 @@ func New(store *workspace.Store, database *database.Service) *Manager {
 		return manager
 	}
 	manager.shareRoot = filepath.Join(store.Root, "shares")
-	if err := manager.loadStateLocked(); err != nil {
+	if err := manager.loadOrCreateTokenKey(); err != nil {
+		manager.initErr = err
+	} else if err := manager.loadStateLocked(); err != nil {
 		manager.initErr = err
 	}
 	return manager
@@ -498,6 +501,10 @@ func (m *Manager) AddRecipient(request model.AddShareRecipientRequest) (model.Sh
 	if err != nil {
 		return model.ShareRecipientLink{}, err
 	}
+	sealedToken, err := sealToken(m.tokenKey, token)
+	if err != nil {
+		return model.ShareRecipientLink{}, err
+	}
 	recipientID, err := newIdentifier("rcp_")
 	if err != nil {
 		return model.ShareRecipientLink{}, err
@@ -517,6 +524,7 @@ func (m *Manager) AddRecipient(request model.AddShareRecipientRequest) (model.Sh
 		ID:           recipientID,
 		Name:         name,
 		TokenHash:    tokenHash(token),
+		TokenSealed:  sealedToken,
 		CreatedAt:    now,
 		ExpiresAt:    expiresAt,
 		AllowedCIDRs: allowed,
@@ -528,6 +536,251 @@ func (m *Manager) AddRecipient(request model.AddShareRecipientRequest) (model.Sh
 	}
 	baseURL := "http://" + net.JoinHostPort(m.bindIP, strconv.Itoa(m.port))
 	return publicRecipientLink(baseURL, record.ID, recipientID, name, token, expiresAt, allowed), nil
+}
+
+func (m *Manager) GetRecipientLink(shareID, recipientID string) (model.ShareRecipientLink, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	record, ok := m.shares[strings.TrimSpace(shareID)]
+	if !ok {
+		return model.ShareRecipientLink{}, errors.New("分享不存在")
+	}
+	for _, grant := range record.Grants {
+		if grant.ID != strings.TrimSpace(recipientID) {
+			continue
+		}
+		switch grantStatus(grant, time.Now()) {
+		case "revoked":
+			return model.ShareRecipientLink{}, errors.New("该接收人链接已停止")
+		case "expired":
+			return model.ShareRecipientLink{}, errors.New("该接收人链接已过期")
+		}
+		if strings.TrimSpace(grant.TokenSealed) == "" {
+			return model.ShareRecipientLink{}, errors.New("该链接由旧版本生成，无法恢复；请停止后重新生成")
+		}
+		token, err := openToken(m.tokenKey, grant.TokenSealed)
+		if err != nil {
+			return model.ShareRecipientLink{}, errors.New("本机保存的分享链接密钥不匹配，请重新生成链接")
+		}
+		address := m.bindIP
+		port := m.port
+		if !m.running {
+			address = m.settings.InterfaceAddress
+			port = m.settings.Port
+		}
+		if address == "" || port == 0 {
+			return model.ShareRecipientLink{}, errors.New("尚未配置局域网地址，请先启动一次分享服务")
+		}
+		baseURL := "http://" + net.JoinHostPort(address, strconv.Itoa(port))
+		return publicRecipientLink(
+			baseURL,
+			record.ID,
+			grant.ID,
+			grant.Name,
+			token,
+			grant.ExpiresAt,
+			grant.AllowedCIDRs,
+		), nil
+	}
+	return model.ShareRecipientLink{}, errors.New("接收人链接不存在")
+}
+
+func (m *Manager) RotateRecipientToken(shareID, recipientID string) (model.ShareRecipientLink, error) {
+	token, err := newToken()
+	if err != nil {
+		return model.ShareRecipientLink{}, err
+	}
+	sealedToken, err := sealToken(m.tokenKey, token)
+	if err != nil {
+		return model.ShareRecipientLink{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	record, ok := m.shares[strings.TrimSpace(shareID)]
+	if !ok {
+		return model.ShareRecipientLink{}, errors.New("分享不存在")
+	}
+	for index := range record.Grants {
+		grant := &record.Grants[index]
+		if grant.ID != strings.TrimSpace(recipientID) {
+			continue
+		}
+		switch grantStatus(*grant, time.Now()) {
+		case "revoked":
+			return model.ShareRecipientLink{}, errors.New("该接收人链接已停止，请重新添加接收人")
+		case "expired":
+			return model.ShareRecipientLink{}, errors.New("该接收人链接已过期，请重新添加接收人")
+		}
+		address := m.bindIP
+		port := m.port
+		if !m.running {
+			address = m.settings.InterfaceAddress
+			port = m.settings.Port
+		}
+		if address == "" || port == 0 {
+			return model.ShareRecipientLink{}, errors.New("尚未配置局域网地址，请先启动一次分享服务")
+		}
+		previousHash := grant.TokenHash
+		previousSealed := grant.TokenSealed
+		grant.TokenHash = tokenHash(token)
+		grant.TokenSealed = sealedToken
+		if err := m.persistLocked(); err != nil {
+			grant.TokenHash = previousHash
+			grant.TokenSealed = previousSealed
+			return model.ShareRecipientLink{}, err
+		}
+		baseURL := "http://" + net.JoinHostPort(address, strconv.Itoa(port))
+		return publicRecipientLink(
+			baseURL,
+			record.ID,
+			grant.ID,
+			grant.Name,
+			token,
+			grant.ExpiresAt,
+			grant.AllowedCIDRs,
+		), nil
+	}
+	return model.ShareRecipientLink{}, errors.New("接收人链接不存在")
+}
+
+func (m *Manager) DeleteRecipient(shareID, recipientID string) error {
+	shareID = strings.TrimSpace(shareID)
+	recipientID = strings.TrimSpace(recipientID)
+	m.mu.Lock()
+	record, ok := m.shares[shareID]
+	if !ok {
+		m.mu.Unlock()
+		return errors.New("分享不存在")
+	}
+	index := -1
+	for candidate := range record.Grants {
+		if record.Grants[candidate].ID == recipientID {
+			index = candidate
+			break
+		}
+	}
+	if index < 0 {
+		m.mu.Unlock()
+		return errors.New("接收人链接不存在")
+	}
+	if grantStatus(record.Grants[index], time.Now()) == "active" {
+		m.mu.Unlock()
+		return errors.New("请先停止该链接，再删除记录")
+	}
+	previous := append([]persistedGrant{}, record.Grants...)
+	record.Grants = append(record.Grants[:index], record.Grants[index+1:]...)
+	if err := m.persistLocked(); err != nil {
+		record.Grants = previous
+		m.mu.Unlock()
+		return err
+	}
+	m.mu.Unlock()
+	m.emitState()
+	return nil
+}
+
+func (m *Manager) DeleteInactiveRecipients(shareID string) (int, error) {
+	shareID = strings.TrimSpace(shareID)
+	m.mu.Lock()
+	record, ok := m.shares[shareID]
+	if !ok {
+		m.mu.Unlock()
+		return 0, errors.New("分享不存在")
+	}
+	now := time.Now()
+	kept := make([]persistedGrant, 0, len(record.Grants))
+	removed := 0
+	for _, grant := range record.Grants {
+		if grantActive(grant, now) {
+			kept = append(kept, grant)
+		} else {
+			removed++
+		}
+	}
+	if removed == 0 {
+		m.mu.Unlock()
+		return 0, nil
+	}
+	previous := append([]persistedGrant{}, record.Grants...)
+	record.Grants = kept
+	if err := m.persistLocked(); err != nil {
+		record.Grants = previous
+		m.mu.Unlock()
+		return 0, err
+	}
+	m.mu.Unlock()
+	m.emitState()
+	return removed, nil
+}
+
+func (m *Manager) RestoreRecipient(shareID, recipientID string) error {
+	shareID = strings.TrimSpace(shareID)
+	recipientID = strings.TrimSpace(recipientID)
+	m.mu.Lock()
+	record, ok := m.shares[shareID]
+	if !ok {
+		m.mu.Unlock()
+		return errors.New("分享不存在")
+	}
+	now := time.Now()
+	for index := range record.Grants {
+		grant := &record.Grants[index]
+		if grant.ID != recipientID {
+			continue
+		}
+		status := grantStatus(*grant, now)
+		if status == "active" {
+			m.mu.Unlock()
+			return nil
+		}
+		if status == "expired" {
+			m.mu.Unlock()
+			return errors.New("该个人链接已过期，无法恢复；请删除后重新生成")
+		}
+		if expiresAt, ok := parseTimestamp(grant.ExpiresAt); ok && !now.Before(expiresAt) {
+			m.mu.Unlock()
+			return errors.New("该个人链接已过期，无法恢复；请删除后重新生成")
+		}
+		previousRevokedAt := grant.RevokedAt
+		grant.RevokedAt = ""
+		if err := m.persistLocked(); err != nil {
+			grant.RevokedAt = previousRevokedAt
+			m.mu.Unlock()
+			return err
+		}
+		m.mu.Unlock()
+		m.emitState()
+		return nil
+	}
+	m.mu.Unlock()
+	return errors.New("接收人链接不存在")
+}
+
+func (m *Manager) SetShareEnabled(shareID string, enabled bool) error {
+	shareID = strings.TrimSpace(shareID)
+	m.mu.Lock()
+	record, ok := m.shares[shareID]
+	if !ok {
+		m.mu.Unlock()
+		return errors.New("分享不存在")
+	}
+	if record.Disabled == !enabled {
+		m.mu.Unlock()
+		return nil
+	}
+	previousDisabled := record.Disabled
+	previousUpdatedAt := record.UpdatedAt
+	record.Disabled = !enabled
+	record.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	if err := m.persistLocked(); err != nil {
+		record.Disabled = previousDisabled
+		record.UpdatedAt = previousUpdatedAt
+		m.mu.Unlock()
+		return err
+	}
+	m.mu.Unlock()
+	m.emitState()
+	return nil
 }
 
 func (m *Manager) RevokeRecipient(request model.RevokeShareRecipientRequest) error {

@@ -18,8 +18,16 @@ export function CheckForUpdates() {
   return window['go']['main']['App']['CheckForUpdates']();
 }
 
+export function DeleteInactiveShareRecipients(arg1) {
+  return window['go']['main']['App']['DeleteInactiveShareRecipients'](arg1);
+}
+
 export function DeleteShare(arg1) {
   return window['go']['main']['App']['DeleteShare'](arg1);
+}
+
+export function DeleteShareRecipient(arg1, arg2) {
+  return window['go']['main']['App']['DeleteShareRecipient'](arg1, arg2);
 }
 
 export function DeleteSource(arg1) {
@@ -44,6 +52,10 @@ export function ExportWorkflowPackage() {
 
 export function ExportWorkspaceDuckDB() {
   return window['go']['main']['App']['ExportWorkspaceDuckDB']();
+}
+
+export function GetShareRecipientLink(arg1, arg2) {
+  return window['go']['main']['App']['GetShareRecipientLink'](arg1, arg2);
 }
 
 export function GetShareState() {
@@ -130,8 +142,16 @@ export function ResetUserData() {
   return window['go']['main']['App']['ResetUserData']();
 }
 
+export function RestoreShareRecipient(arg1, arg2) {
+  return window['go']['main']['App']['RestoreShareRecipient'](arg1, arg2);
+}
+
 export function RevokeShareRecipient(arg1) {
   return window['go']['main']['App']['RevokeShareRecipient'](arg1);
+}
+
+export function RotateShareRecipientToken(arg1, arg2) {
+  return window['go']['main']['App']['RotateShareRecipientToken'](arg1, arg2);
 }
 
 export function RunSQL(arg1, arg2, arg3) {
@@ -172,6 +192,10 @@ export function SaveText(arg1, arg2) {
 
 export function SaveWorkflow(arg1) {
   return window['go']['main']['App']['SaveWorkflow'](arg1);
+}
+
+export function SetShareEnabled(arg1, arg2) {
+  return window['go']['main']['App']['SetShareEnabled'](arg1, arg2);
 }
 
 export function StartShareService(arg1) {

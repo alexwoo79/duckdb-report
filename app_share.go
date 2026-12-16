@@ -90,11 +90,53 @@ func (a *App) AddShareRecipient(request model.AddShareRecipientRequest) (model.S
 	return a.shares.AddRecipient(request)
 }
 
+func (a *App) GetShareRecipientLink(shareID, recipientID string) (model.ShareRecipientLink, error) {
+	if a.shares == nil {
+		return model.ShareRecipientLink{}, a.shareInitializationError()
+	}
+	return a.shares.GetRecipientLink(shareID, recipientID)
+}
+
+func (a *App) RotateShareRecipientToken(shareID, recipientID string) (model.ShareRecipientLink, error) {
+	if a.shares == nil {
+		return model.ShareRecipientLink{}, a.shareInitializationError()
+	}
+	return a.shares.RotateRecipientToken(shareID, recipientID)
+}
+
+func (a *App) DeleteShareRecipient(shareID, recipientID string) error {
+	if a.shares == nil {
+		return a.shareInitializationError()
+	}
+	return a.shares.DeleteRecipient(shareID, recipientID)
+}
+
+func (a *App) DeleteInactiveShareRecipients(shareID string) (int, error) {
+	if a.shares == nil {
+		return 0, a.shareInitializationError()
+	}
+	return a.shares.DeleteInactiveRecipients(shareID)
+}
+
+func (a *App) RestoreShareRecipient(shareID, recipientID string) error {
+	if a.shares == nil {
+		return a.shareInitializationError()
+	}
+	return a.shares.RestoreRecipient(shareID, recipientID)
+}
+
 func (a *App) RevokeShareRecipient(request model.RevokeShareRecipientRequest) error {
 	if a.shares == nil {
 		return a.shareInitializationError()
 	}
 	return a.shares.RevokeRecipient(request)
+}
+
+func (a *App) SetShareEnabled(shareID string, enabled bool) error {
+	if a.shares == nil {
+		return a.shareInitializationError()
+	}
+	return a.shares.SetShareEnabled(shareID, enabled)
 }
 
 func (a *App) shareInitializationError() error {

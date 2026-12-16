@@ -50,8 +50,8 @@ const QmdEditor = defineAsyncComponent(() => import("./components/QmdEditor.vue"
 const TableEditorPage = defineAsyncComponent(
   () => import("./components/TableEditorPage.vue"),
 );
-const SharePanel = defineAsyncComponent(
-  () => import("./components/SharePanel.vue"),
+const SharePage = defineAsyncComponent(
+  () => import("./components/SharePage.vue"),
 );
 
 interface LogEntry {
@@ -92,7 +92,6 @@ const workflowBusy = ref(false);
 const workflowTransferBusy = ref(false);
 const sqlBusy = ref(false);
 const reportBusy = ref(false);
-const shareOpen = ref(false);
 const theme = ref<"dark" | "light">("dark");
 const toast = ref<{ text: string; kind: "info" | "error" | "success" } | null>(null);
 let toastTimer: number | undefined;
@@ -522,6 +521,7 @@ const brandPrimary = computed(
 const activeDocumentLabel = computed(() => {
   if (activeView.value === "report") return selectedTemplate.value || "临时报告";
   if (activeView.value === "sql") return selectedSQL.value || "临时 SQL";
+  if (activeView.value === "share") return "局域网分享";
   if (activeView.value === "data" && activeTable.value) {
     return `${activeTable.value.catalog}.${activeTable.value.schema}.${activeTable.value.name}`;
   }
@@ -2122,7 +2122,9 @@ onBeforeUnmount(() => {
               ? "SQL 分析"
               : activeView === "settings"
                 ? "设置"
-                : "报告生成"
+                : activeView === "share"
+                  ? "局域网分享"
+                  : "报告生成"
         }}</strong>
       </div>
       <div class="titlebar-actions">
@@ -2167,7 +2169,8 @@ onBeforeUnmount(() => {
       :class="{
         'logs-visible': logsOpen,
         'settings-mode': activeView === 'settings',
-        'inspector-hidden': !inspectorOpen || activeView === 'settings',
+        'share-mode': activeView === 'share',
+        'inspector-hidden': !inspectorOpen || activeView === 'settings' || activeView === 'share',
       }"
     >
       <nav class="activity-rail">
@@ -2176,6 +2179,7 @@ onBeforeUnmount(() => {
             { id: 'data', icon: 'table', label: '数据' },
             { id: 'sql', icon: 'terminal', label: 'SQL' },
             { id: 'report', icon: 'report', label: '报告' },
+            { id: 'share', icon: 'share', label: '分享' },
           ]"
           :key="item.id"
           class="rail-button"
@@ -2216,7 +2220,7 @@ onBeforeUnmount(() => {
         </button>
       </nav>
 
-      <aside class="sidebar">
+      <aside v-if="activeView !== 'share'" class="sidebar">
         <div class="sidebar-heading">
           <div>
             <span class="eyebrow">EXPLORER</span>
@@ -2442,6 +2446,7 @@ onBeforeUnmount(() => {
       </aside>
 
       <div
+        v-if="activeView !== 'share'"
         class="sidebar-resizer"
         role="separator"
         aria-label="调整数据与分析资产栏宽度"
@@ -2760,7 +2765,7 @@ onBeforeUnmount(() => {
               <button class="ghost-button" @click="saveQMDAs()">
                 <AppIcon name="file" :size="15" /> 另存为
               </button>
-              <button class="ghost-button" @click="shareOpen = true">
+              <button class="ghost-button" @click="activeView = 'share'">
                 <AppIcon name="share" :size="15" /> 局域网分享
               </button>
               <button class="secondary-button" :disabled="reportBusy || !!qmdDependencyError" :title="qmdSupportsPDF ? qmdDependencyError : '当前 QMD 不是 PDF 模板；点击可查看说明'" @click="renderReport('pdf')">
@@ -2890,6 +2895,10 @@ onBeforeUnmount(() => {
               展开报告预览
             </button>
           </div>
+        </section>
+
+        <section v-else-if="activeView === 'share'" class="view-panel share-view">
+          <SharePage :runs="runs" :active-run-id="activeRunID" />
         </section>
 
         <section v-else class="view-panel settings-view">
@@ -3205,7 +3214,10 @@ onBeforeUnmount(() => {
         </section>
       </main>
 
-      <aside v-if="inspectorOpen && activeView !== 'settings'" class="inspector">
+      <aside
+        v-if="inspectorOpen && activeView !== 'settings' && activeView !== 'share'"
+        class="inspector"
+      >
         <div class="inspector-head">
           <div>
             <span class="eyebrow">INSPECTOR</span>
@@ -3557,11 +3569,5 @@ onBeforeUnmount(() => {
       </form>
     </div>
 
-    <SharePanel
-      v-if="shareOpen"
-      :runs="runs"
-      :active-run-id="activeRunID"
-      @close="shareOpen = false"
-    />
   </div>
 </template>

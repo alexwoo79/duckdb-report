@@ -40,6 +40,7 @@ type ShareRecipient struct {
 	RevokedAt    string   `json:"revokedAt,omitempty"`
 	AllowedCIDRs []string `json:"allowedCidrs"`
 	Status       string   `json:"status"`
+	Recoverable  bool     `json:"recoverable"`
 }
 
 type Share struct {
@@ -47,6 +48,7 @@ type Share struct {
 	Name          string           `json:"name"`
 	RunID         string           `json:"runId"`
 	ReportFile    string           `json:"reportFile"`
+	Disabled      bool             `json:"disabled"`
 	Datasets      []ShareDataset   `json:"datasets"`
 	Recipients    []ShareRecipient `json:"recipients"`
 	CreatedAt     string           `json:"createdAt"`

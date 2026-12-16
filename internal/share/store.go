@@ -33,6 +33,7 @@ type persistedShare struct {
 	Name          string               `json:"name"`
 	RunID         string               `json:"runId"`
 	ReportFile    string               `json:"reportFile"`
+	Disabled      bool                 `json:"disabled,omitempty"`
 	Datasets      []model.ShareDataset `json:"datasets"`
 	Grants        []persistedGrant     `json:"grants"`
 	CreatedAt     string               `json:"createdAt"`
@@ -44,6 +45,7 @@ type persistedGrant struct {
 	ID           string   `json:"id"`
 	Name         string   `json:"name"`
 	TokenHash    string   `json:"tokenHash"`
+	TokenSealed  string   `json:"tokenSealed,omitempty"`
 	CreatedAt    string   `json:"createdAt"`
 	ExpiresAt    string   `json:"expiresAt,omitempty"`
 	RevokedAt    string   `json:"revokedAt,omitempty"`
@@ -146,6 +148,7 @@ func (m *Manager) shareViewLocked(record *persistedShare) model.Share {
 			RevokedAt:    grant.RevokedAt,
 			AllowedCIDRs: allowed,
 			Status:       grantStatus(grant, time.Now()),
+			Recoverable:  strings.TrimSpace(grant.TokenSealed) != "",
 		})
 	}
 	datasets := make([]model.ShareDataset, 0, len(record.Datasets))
@@ -164,6 +167,7 @@ func (m *Manager) shareViewLocked(record *persistedShare) model.Share {
 		Name:          record.Name,
 		RunID:         record.RunID,
 		ReportFile:    record.ReportFile,
+		Disabled:      record.Disabled,
 		Datasets:      datasets,
 		Recipients:    recipients,
 		CreatedAt:     record.CreatedAt,

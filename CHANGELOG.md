@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Let share managers reopen and copy existing recipient links, with token ciphertext protected by a local workspace key; legacy hash-only links can be explicitly rebuilt.
+- Add per-share stop and resume controls so one published share can be disabled without stopping the LAN service or affecting other shares.
+- Allow stopped or expired recipient link records to be deleted individually or cleared together without affecting active links.
+- Allow stopped, non-expired recipient links to be restored with their original token.
+
+### Changed
+
+- Move LAN share management from a narrow side drawer to a dedicated full-width page with a multi-column layout.
+- Make shared web data pages dataset-specific and simplify the table viewer by keeping filtering collapsed until requested.
+
 ## v2.3.0 - 2026-12-16
 
 ### Added

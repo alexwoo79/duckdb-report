@@ -10,7 +10,11 @@ export function Bootstrap():Promise<model.Bootstrap>;
 
 export function CheckForUpdates():Promise<model.UpdateInfo>;
 
+export function DeleteInactiveShareRecipients(arg1:string):Promise<number>;
+
 export function DeleteShare(arg1:string):Promise<void>;
+
+export function DeleteShareRecipient(arg1:string,arg2:string):Promise<void>;
 
 export function DeleteSource(arg1:model.Source):Promise<model.DataCatalog>;
 
@@ -23,6 +27,8 @@ export function ExportQueryParquet(arg1:model.QueryResult):Promise<string>;
 export function ExportWorkflowPackage():Promise<string>;
 
 export function ExportWorkspaceDuckDB():Promise<string>;
+
+export function GetShareRecipientLink(arg1:string,arg2:string):Promise<model.ShareRecipientLink>;
 
 export function GetShareState():Promise<model.ShareState>;
 
@@ -66,7 +72,11 @@ export function RenderReport(arg1:model.RenderRequest):Promise<model.RenderResul
 
 export function ResetUserData():Promise<model.DataCatalog>;
 
+export function RestoreShareRecipient(arg1:string,arg2:string):Promise<void>;
+
 export function RevokeShareRecipient(arg1:model.RevokeShareRecipientRequest):Promise<void>;
+
+export function RotateShareRecipientToken(arg1:string,arg2:string):Promise<model.ShareRecipientLink>;
 
 export function RunSQL(arg1:string,arg2:number,arg3:string):Promise<model.QueryResult>;
 
@@ -87,6 +97,8 @@ export function SaveShare(arg1:model.SaveShareRequest):Promise<model.Share>;
 export function SaveText(arg1:string,arg2:string):Promise<model.FileContent>;
 
 export function SaveWorkflow(arg1:model.Workflow):Promise<void>;
+
+export function SetShareEnabled(arg1:string,arg2:boolean):Promise<void>;
 
 export function StartShareService(arg1:model.ShareServiceStartRequest):Promise<model.ShareState>;
 

@@ -688,6 +688,7 @@ export namespace model {
 	    revokedAt?: string;
 	    allowedCidrs: string[];
 	    status: string;
+	    recoverable: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new ShareRecipient(source);
@@ -702,6 +703,7 @@ export namespace model {
 	        this.revokedAt = source["revokedAt"];
 	        this.allowedCidrs = source["allowedCidrs"];
 	        this.status = source["status"];
+	        this.recoverable = source["recoverable"];
 	    }
 	}
 	export class ShareColumn {
@@ -763,6 +765,7 @@ export namespace model {
 	    name: string;
 	    runId: string;
 	    reportFile: string;
+	    disabled: boolean;
 	    datasets: ShareDataset[];
 	    recipients: ShareRecipient[];
 	    createdAt: string;
@@ -779,6 +782,7 @@ export namespace model {
 	        this.name = source["name"];
 	        this.runId = source["runId"];
 	        this.reportFile = source["reportFile"];
+	        this.disabled = source["disabled"];
 	        this.datasets = this.convertValues(source["datasets"], ShareDataset);
 	        this.recipients = this.convertValues(source["recipients"], ShareRecipient);
 	        this.createdAt = source["createdAt"];

@@ -306,6 +306,21 @@ func TestShareHTTPFlowAndRevocation(t *testing.T) {
 	if bytes.Contains(stateFile, []byte(token)) {
 		t.Fatal("raw share token must not be persisted")
 	}
+	retrieved, err := fixture.manager.GetRecipientLink(saved.ID, link.RecipientID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retrieved.URL != link.URL {
+		t.Fatalf("retrieved URL = %q, want %q", retrieved.URL, link.URL)
+	}
+	reloaded := New(fixture.store, fixture.database)
+	reloadedLink, err := reloaded.GetRecipientLink(saved.ID, link.RecipientID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloadedLink.URL != link.URL {
+		t.Fatalf("reloaded URL = %q, want %q", reloadedLink.URL, link.URL)
+	}
 
 	jar, err := cookiejar.New(nil)
 	if err != nil {
@@ -452,6 +467,9 @@ func TestShareHTTPFlowAndRevocation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := fixture.manager.GetRecipientLink(saved.ID, link.RecipientID); err == nil {
+		t.Fatal("revoked recipient link must not be readable")
+	}
 	revokedRequest, err := http.NewRequest(
 		http.MethodPost,
 		base+"/api/v1/shares/"+saved.ID+"/datasets/"+meta.Datasets[0].ID+"/query",
@@ -477,6 +495,17 @@ func TestShareHTTPFlowAndRevocation(t *testing.T) {
 	cookieRevoked.Body.Close()
 	if cookieRevoked.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("revoked cookie status = %d", cookieRevoked.StatusCode)
+	}
+	if err := fixture.manager.RestoreRecipient(saved.ID, link.RecipientID); err != nil {
+		t.Fatalf("restore recipient: %v", err)
+	}
+	restoredResponse, err := client.Get(base + "/api/v1/shares/" + saved.ID + "/meta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	restoredResponse.Body.Close()
+	if restoredResponse.StatusCode != http.StatusOK {
+		t.Fatalf("restored cookie status = %d, want 200", restoredResponse.StatusCode)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -526,6 +555,237 @@ func TestRefreshShareDataUsesLiveWorkspaceSnapshot(t *testing.T) {
 	}
 	if result.Total != 5 {
 		t.Fatalf("refreshed total = %d, want 5", result.Total)
+	}
+}
+
+func TestDisableSingleShareKeepsOtherSharesAvailable(t *testing.T) {
+	fixture := newShareFixture(t)
+	fixture.start(t)
+	first, err := fixture.manager.SaveShare(context.Background(), model.SaveShareRequest{
+		Name:  "分享 A",
+		RunID: fixture.runID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := fixture.manager.SaveShare(context.Background(), model.SaveShareRequest{
+		Name:  "分享 B",
+		RunID: fixture.runID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstLink, err := fixture.manager.AddRecipient(model.AddShareRecipientRequest{
+		ShareID: first.ID,
+		Name:    "A 接收人",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondLink, err := fixture.manager.AddRecipient(model.AddShareRecipientRequest{
+		ShareID: second.ID,
+		Name:    "B 接收人",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionStatus := func(link model.ShareRecipientLink) int {
+		t.Helper()
+		parsed, err := url.Parse(link.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token := strings.TrimPrefix(parsed.Fragment, "t=")
+		response, err := http.Post(
+			"http://"+parsed.Host+"/api/v1/shares/"+link.ShareID+"/session",
+			"application/json",
+			strings.NewReader(`{"token":"`+token+`"}`),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		return response.StatusCode
+	}
+
+	if err := fixture.manager.SetShareEnabled(first.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if status := sessionStatus(firstLink); status != http.StatusUnauthorized {
+		t.Fatalf("disabled share session status = %d, want 401", status)
+	}
+	if status := sessionStatus(secondLink); status != http.StatusOK {
+		t.Fatalf("other share session status = %d, want 200", status)
+	}
+	if _, err := fixture.manager.GetRecipientLink(first.ID, firstLink.RecipientID); err != nil {
+		t.Fatalf("disabled share link should still be readable by owner: %v", err)
+	}
+	reloaded := New(fixture.store, fixture.database)
+	for _, share := range reloaded.State().Shares {
+		if share.ID == first.ID && !share.Disabled {
+			t.Fatal("disabled share state was not persisted")
+		}
+	}
+	if err := fixture.manager.SetShareEnabled(first.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if status := sessionStatus(firstLink); status != http.StatusOK {
+		t.Fatalf("re-enabled share session status = %d, want 200", status)
+	}
+	if err := fixture.manager.SetShareEnabled(first.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	dataDir := fixture.manager.shareDataDir(first.ID)
+	if err := fixture.manager.DeleteShare(first.ID); err != nil {
+		t.Fatalf("delete disabled share: %v", err)
+	}
+	for _, share := range fixture.manager.State().Shares {
+		if share.ID == first.ID {
+			t.Fatal("deleted share is still present in state")
+		}
+	}
+	if _, err := os.Stat(dataDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("deleted share data directory still exists: %v", err)
+	}
+	if status := sessionStatus(firstLink); status != http.StatusUnauthorized {
+		t.Fatalf("deleted share session status = %d, want 401", status)
+	}
+}
+
+func TestRotateLegacyRecipientLink(t *testing.T) {
+	fixture := newShareFixture(t)
+	fixture.start(t)
+	saved, err := fixture.manager.SaveShare(context.Background(), model.SaveShareRequest{
+		Name:  "旧链接迁移",
+		RunID: fixture.runID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := fixture.manager.AddRecipient(model.AddShareRecipientRequest{
+		ShareID: saved.ID,
+		Name:    "旧版本接收人",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.manager.mu.Lock()
+	fixture.manager.shares[saved.ID].Grants[0].TokenSealed = ""
+	fixture.manager.mu.Unlock()
+	if _, err := fixture.manager.GetRecipientLink(saved.ID, original.RecipientID); err == nil {
+		t.Fatal("legacy hash-only recipient link must not be recoverable")
+	}
+	rotated, err := fixture.manager.RotateRecipientToken(saved.ID, original.RecipientID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rotated.URL == original.URL || rotated.RecipientID != original.RecipientID {
+		t.Fatalf("unexpected rotated link: %#v", rotated)
+	}
+	sessionStatus := func(link model.ShareRecipientLink) int {
+		t.Helper()
+		parsed, err := url.Parse(link.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token := strings.TrimPrefix(parsed.Fragment, "t=")
+		response, err := http.Post(
+			"http://"+parsed.Host+"/api/v1/shares/"+link.ShareID+"/session",
+			"application/json",
+			strings.NewReader(`{"token":"`+token+`"}`),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		return response.StatusCode
+	}
+	if status := sessionStatus(original); status != http.StatusUnauthorized {
+		t.Fatalf("old token status = %d, want 401", status)
+	}
+	if status := sessionStatus(rotated); status != http.StatusOK {
+		t.Fatalf("rotated token status = %d, want 200", status)
+	}
+	reloaded := New(fixture.store, fixture.database)
+	retrieved, err := reloaded.GetRecipientLink(saved.ID, original.RecipientID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retrieved.URL != rotated.URL {
+		t.Fatalf("reloaded rotated URL = %q, want %q", retrieved.URL, rotated.URL)
+	}
+}
+
+func TestDeleteStoppedRecipientRecords(t *testing.T) {
+	fixture := newShareFixture(t)
+	fixture.start(t)
+	saved, err := fixture.manager.SaveShare(context.Background(), model.SaveShareRequest{
+		Name:  "清理废旧链接",
+		RunID: fixture.runID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := fixture.manager.AddRecipient(model.AddShareRecipientRequest{
+		ShareID: saved.ID,
+		Name:    "已停止一",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := fixture.manager.AddRecipient(model.AddShareRecipientRequest{
+		ShareID: saved.ID,
+		Name:    "已停止二",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := fixture.manager.AddRecipient(model.AddShareRecipientRequest{
+		ShareID: saved.ID,
+		Name:    "仍有效",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.manager.DeleteRecipient(saved.ID, active.RecipientID); err == nil {
+		t.Fatal("active recipient record must not be deletable before stopping")
+	}
+	for _, recipientID := range []string{first.RecipientID, second.RecipientID} {
+		if err := fixture.manager.RevokeRecipient(model.RevokeShareRecipientRequest{
+			ShareID:     saved.ID,
+			RecipientID: recipientID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := fixture.manager.DeleteRecipient(saved.ID, first.RecipientID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.manager.GetRecipientLink(saved.ID, first.RecipientID); err == nil {
+		t.Fatal("deleted recipient record is still readable")
+	}
+	removed, err := fixture.manager.DeleteInactiveRecipients(saved.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 1 {
+		t.Fatalf("removed inactive records = %d, want 1", removed)
+	}
+	state := fixture.manager.State()
+	var recipients []model.ShareRecipient
+	for _, share := range state.Shares {
+		if share.ID == saved.ID {
+			recipients = share.Recipients
+		}
+	}
+	if len(recipients) != 1 || recipients[0].ID != active.RecipientID {
+		t.Fatalf("remaining recipients = %#v", recipients)
+	}
+	reloaded := New(fixture.store, fixture.database)
+	for _, share := range reloaded.State().Shares {
+		if share.ID == saved.ID && len(share.Recipients) != 1 {
+			t.Fatalf("deleted recipient records were not persisted: %#v", share.Recipients)
+		}
 	}
 }
 
