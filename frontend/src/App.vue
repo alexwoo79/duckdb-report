@@ -50,6 +50,9 @@ const QmdEditor = defineAsyncComponent(() => import("./components/QmdEditor.vue"
 const TableEditorPage = defineAsyncComponent(
   () => import("./components/TableEditorPage.vue"),
 );
+const SharePanel = defineAsyncComponent(
+  () => import("./components/SharePanel.vue"),
+);
 
 interface LogEntry {
   time: string;
@@ -89,6 +92,7 @@ const workflowBusy = ref(false);
 const workflowTransferBusy = ref(false);
 const sqlBusy = ref(false);
 const reportBusy = ref(false);
+const shareOpen = ref(false);
 const theme = ref<"dark" | "light">("dark");
 const toast = ref<{ text: string; kind: "info" | "error" | "success" } | null>(null);
 let toastTimer: number | undefined;
@@ -2756,6 +2760,9 @@ onBeforeUnmount(() => {
               <button class="ghost-button" @click="saveQMDAs()">
                 <AppIcon name="file" :size="15" /> 另存为
               </button>
+              <button class="ghost-button" @click="shareOpen = true">
+                <AppIcon name="share" :size="15" /> 局域网分享
+              </button>
               <button class="secondary-button" :disabled="reportBusy || !!qmdDependencyError" :title="qmdSupportsPDF ? qmdDependencyError : '当前 QMD 不是 PDF 模板；点击可查看说明'" @click="renderReport('pdf')">
                 PDF
               </button>
@@ -3549,5 +3556,12 @@ onBeforeUnmount(() => {
         </div>
       </form>
     </div>
+
+    <SharePanel
+      v-if="shareOpen"
+      :runs="runs"
+      :active-run-id="activeRunID"
+      @close="shareOpen = false"
+    />
   </div>
 </template>

@@ -1,0 +1,622 @@
+package share
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/alexwoo79/duckdb-report/internal/database"
+	"github.com/alexwoo79/duckdb-report/internal/model"
+	"github.com/alexwoo79/duckdb-report/internal/workspace"
+)
+
+const (
+	defaultPort       = 41735
+	queryTimeout      = 15 * time.Second
+	maxConcurrentSQL  = 4
+	defaultShareName  = "未命名分享"
+	maxShareNameRunes = 80
+)
+
+func safeIDPattern(value string) bool {
+	if value == "" || len(value) > 80 {
+		return false
+	}
+	for _, character := range value {
+		if (character >= 'a' && character <= 'z') ||
+			(character >= 'A' && character <= 'Z') ||
+			(character >= '0' && character <= '9') ||
+			character == '-' || character == '_' || character == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+type Manager struct {
+	mu            sync.Mutex
+	dataMu        sync.RWMutex
+	store         *workspace.Store
+	database      *database.Service
+	shareRoot     string
+	statePath     string
+	dataRoot      string
+	settings      serviceSettings
+	shares        map[string]*persistedShare
+	initErr       error
+	running       bool
+	bindIP        string
+	port          int
+	startedAt     string
+	lastError     string
+	secret        []byte
+	server        *http.Server
+	listener      net.Listener
+	serveDone     chan struct{}
+	stopCh        chan struct{}
+	querySlots    chan struct{}
+	limiter       *rateLimiter
+	interfacesFn  func() []model.ShareInterface
+	stateListener func(model.ShareState)
+}
+
+func New(store *workspace.Store, database *database.Service) *Manager {
+	manager := &Manager{
+		store:        store,
+		database:     database,
+		shares:       make(map[string]*persistedShare),
+		settings:     serviceSettings{Port: defaultPort},
+		querySlots:   make(chan struct{}, maxConcurrentSQL),
+		limiter:      newRateLimiter(),
+		interfacesFn: discoverLANInterfaces,
+	}
+	if store == nil {
+		manager.initErr = errors.New("工作区尚未就绪")
+		return manager
+	}
+	manager.shareRoot = filepath.Join(store.Root, "shares")
+	if err := manager.loadStateLocked(); err != nil {
+		manager.initErr = err
+	}
+	return manager
+}
+
+func (m *Manager) SetStateListener(listener func(model.ShareState)) {
+	m.mu.Lock()
+	m.stateListener = listener
+	m.mu.Unlock()
+}
+
+func (m *Manager) State() model.ShareState {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stateLocked()
+}
+
+func (m *Manager) stateLocked() model.ShareState {
+	interfaces := []model.ShareInterface{}
+	if m.interfacesFn != nil {
+		interfaces = m.interfacesFn()
+	}
+	shares := make([]model.Share, 0, len(m.shares))
+	for _, record := range m.shares {
+		shares = append(shares, m.shareViewLocked(record))
+	}
+	sort.SliceStable(shares, func(i, j int) bool {
+		if shares[i].UpdatedAt != shares[j].UpdatedAt {
+			return shares[i].UpdatedAt > shares[j].UpdatedAt
+		}
+		return shares[i].Name < shares[j].Name
+	})
+	state := model.ShareState{
+		Running:          m.running,
+		BindIP:           m.bindIP,
+		Port:             m.settings.Port,
+		InterfaceAddress: m.settings.InterfaceAddress,
+		StartedAt:        m.startedAt,
+		LastError:        m.lastError,
+		QueryTimeoutSecs: int(queryTimeout.Seconds()),
+		Interfaces:       interfaces,
+		Shares:           shares,
+	}
+	if m.running {
+		state.Port = m.port
+		state.BaseURL = "http://" + net.JoinHostPort(m.bindIP, strconv.Itoa(m.port))
+	}
+	if m.initErr != nil {
+		state.LastError = m.initErr.Error()
+	}
+	return state
+}
+
+func (m *Manager) emitState() {
+	m.mu.Lock()
+	listener := m.stateListener
+	if listener == nil {
+		m.mu.Unlock()
+		return
+	}
+	state := m.stateLocked()
+	m.mu.Unlock()
+	listener(state)
+}
+
+func (m *Manager) Start(ctx context.Context, request model.ShareServiceStartRequest) (model.ShareState, error) {
+	m.mu.Lock()
+	if m.initErr != nil {
+		err := m.initErr
+		m.mu.Unlock()
+		return model.ShareState{}, err
+	}
+	if m.running {
+		m.mu.Unlock()
+		return model.ShareState{}, errors.New("局域网分享服务已经启动")
+	}
+	address := strings.TrimSpace(request.InterfaceAddress)
+	interfaces := m.interfacesFn()
+	validAddress := false
+	for _, candidate := range interfaces {
+		if candidate.Address == address {
+			validAddress = true
+			break
+		}
+	}
+	if !validAddress {
+		m.mu.Unlock()
+		return model.ShareState{}, errors.New("请选择当前可用的局域网网卡地址")
+	}
+	port := request.Port
+	if port == 0 {
+		port = defaultPort
+	}
+	if port < 1024 || port > 65535 {
+		m.mu.Unlock()
+		return model.ShareState{}, errors.New("端口必须在 1024 到 65535 之间")
+	}
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		m.mu.Unlock()
+		return model.ShareState{}, fmt.Errorf("初始化分享会话密钥: %w", err)
+	}
+	listener, err := net.Listen("tcp4", net.JoinHostPort(address, strconv.Itoa(port)))
+	if err != nil {
+		m.lastError = fmt.Sprintf("无法监听 %s:%d：%v", address, port, err)
+		m.mu.Unlock()
+		return model.ShareState{}, fmt.Errorf("启动局域网分享服务: %w", err)
+	}
+	actualPort := listener.Addr().(*net.TCPAddr).Port
+	server := &http.Server{
+		Handler:           m.router(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	serveDone := make(chan struct{})
+	stopCh := make(chan struct{})
+	previousSettings := m.settings
+	m.running = true
+	m.bindIP = address
+	m.port = actualPort
+	m.startedAt = time.Now().UTC().Format(time.RFC3339)
+	m.lastError = ""
+	m.secret = secret
+	m.server = server
+	m.listener = listener
+	m.serveDone = serveDone
+	m.stopCh = stopCh
+	m.settings = serviceSettings{InterfaceAddress: address, Port: actualPort}
+	if err := m.persistLocked(); err != nil {
+		m.running = false
+		m.settings = previousSettings
+		m.server = nil
+		m.listener = nil
+		m.secret = nil
+		m.lastError = err.Error()
+		_ = listener.Close()
+		m.mu.Unlock()
+		return model.ShareState{}, err
+	}
+	m.mu.Unlock()
+
+	go func() {
+		err := server.Serve(listener)
+		close(serveDone)
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			m.mu.Lock()
+			if m.server == server {
+				m.running = false
+				m.lastError = fmt.Sprintf("分享服务异常停止：%v", err)
+				m.server = nil
+				m.listener = nil
+				m.secret = nil
+				m.stopCh = nil
+				close(stopCh)
+			}
+			m.mu.Unlock()
+			m.emitState()
+		}
+	}()
+	go m.monitorInterface(address, stopCh)
+	m.emitState()
+	return m.State(), nil
+}
+
+func (m *Manager) Stop(ctx context.Context) error {
+	return m.stop(ctx, "")
+}
+
+func (m *Manager) Close() {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = m.Stop(ctx)
+}
+
+func (m *Manager) stop(ctx context.Context, reason string) error {
+	m.mu.Lock()
+	server := m.server
+	stopCh := m.stopCh
+	serveDone := m.serveDone
+	if !m.running && server == nil {
+		if reason != "" {
+			m.lastError = reason
+		}
+		m.mu.Unlock()
+		m.emitState()
+		return nil
+	}
+	m.running = false
+	m.bindIP = ""
+	m.port = 0
+	m.startedAt = ""
+	m.lastError = reason
+	m.secret = nil
+	m.server = nil
+	m.listener = nil
+	m.serveDone = nil
+	m.stopCh = nil
+	if stopCh != nil {
+		close(stopCh)
+	}
+	m.mu.Unlock()
+
+	var shutdownErr error
+	if server != nil {
+		shutdownErr = server.Shutdown(ctx)
+		if shutdownErr != nil {
+			_ = server.Close()
+		}
+	}
+	if serveDone != nil {
+		select {
+		case <-serveDone:
+		case <-ctx.Done():
+		}
+	}
+	m.emitState()
+	return shutdownErr
+}
+
+func (m *Manager) monitorInterface(address string, stopCh <-chan struct{}) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stopCh:
+			return
+		case <-ticker.C:
+			available := false
+			for _, candidate := range m.interfacesFn() {
+				if candidate.Address == address {
+					available = true
+					break
+				}
+			}
+			if !available {
+				m.mu.Lock()
+				stillRunning := m.running && m.bindIP == address
+				m.mu.Unlock()
+				if !stillRunning {
+					return
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				_ = m.stop(ctx, "局域网连接已断开或 IP 已变化，请重新选择网络后启动分享")
+				cancel()
+				return
+			}
+		}
+	}
+}
+
+func (m *Manager) SaveShare(ctx context.Context, request model.SaveShareRequest) (model.Share, error) {
+	m.mu.Lock()
+	if m.initErr != nil {
+		err := m.initErr
+		m.mu.Unlock()
+		return model.Share{}, err
+	}
+	name := strings.TrimSpace(request.Name)
+	if name == "" {
+		name = defaultShareName
+	}
+	if len([]rune(name)) > maxShareNameRunes {
+		m.mu.Unlock()
+		return model.Share{}, fmt.Errorf("分享名称不能超过 %d 个字符", maxShareNameRunes)
+	}
+	runID := strings.TrimSpace(request.RunID)
+	if runID == "" {
+		m.mu.Unlock()
+		return model.Share{}, errors.New("请选择要分享的报告")
+	}
+	id := strings.TrimSpace(request.ID)
+	if id == "" {
+		var err error
+		id, err = newIdentifier("shr_")
+		if err != nil {
+			m.mu.Unlock()
+			return model.Share{}, err
+		}
+	} else if _, ok := m.shares[id]; !ok {
+		m.mu.Unlock()
+		return model.Share{}, errors.New("分享不存在")
+	}
+	store := m.store
+	m.mu.Unlock()
+
+	runDir, err := store.RunDir(runID)
+	if err != nil {
+		return model.Share{}, err
+	}
+	reportFile, err := reportFileInRun(runDir)
+	if err != nil {
+		return model.Share{}, err
+	}
+	snapshot := filepath.Join(runDir, "analysis.duckdb")
+	if _, err := os.Stat(snapshot); err != nil {
+		return model.Share{}, fmt.Errorf("报告快照不可用，请先重新渲染 HTML 报告：%w", err)
+	}
+
+	m.dataMu.Lock()
+	datasets, _, err := m.materializeLocked(ctx, id, snapshot, request.Datasets)
+	m.dataMu.Unlock()
+	if err != nil {
+		return model.Share{}, err
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	m.mu.Lock()
+	record, exists := m.shares[id]
+	var previous persistedShare
+	if exists {
+		previous = *record
+		previous.Datasets = append([]model.ShareDataset{}, record.Datasets...)
+		previous.Grants = append([]persistedGrant{}, record.Grants...)
+	}
+	if !exists {
+		record = &persistedShare{
+			ID:        id,
+			CreatedAt: now,
+			Grants:    []persistedGrant{},
+		}
+	}
+	record.Name = name
+	record.RunID = runID
+	record.ReportFile = reportFile
+	record.Datasets = datasets
+	record.UpdatedAt = now
+	record.DataUpdatedAt = now
+	m.shares[id] = record
+	if err := m.persistLocked(); err != nil {
+		if exists {
+			m.shares[id] = &previous
+		} else {
+			delete(m.shares, id)
+		}
+		m.mu.Unlock()
+		return model.Share{}, err
+	}
+	view := m.shareViewLocked(record)
+	m.mu.Unlock()
+	m.emitState()
+	return view, nil
+}
+
+func (m *Manager) RefreshShareData(ctx context.Context, id string) (model.Share, error) {
+	if err := m.refreshShare(ctx, strings.TrimSpace(id)); err != nil {
+		return model.Share{}, err
+	}
+	m.emitState()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	record, ok := m.shares[id]
+	if !ok {
+		return model.Share{}, errors.New("分享不存在")
+	}
+	return m.shareViewLocked(record), nil
+}
+
+func (m *Manager) DeleteShare(id string) error {
+	id = strings.TrimSpace(id)
+	m.dataMu.Lock()
+	defer m.dataMu.Unlock()
+	m.mu.Lock()
+	record, ok := m.shares[id]
+	if !ok {
+		m.mu.Unlock()
+		return errors.New("分享不存在")
+	}
+	delete(m.shares, id)
+	if err := m.persistLocked(); err != nil {
+		m.shares[id] = record
+		m.mu.Unlock()
+		return err
+	}
+	dataDir := m.shareDataDir(id)
+	m.mu.Unlock()
+	if err := os.RemoveAll(dataDir); err != nil {
+		m.emitState()
+		return fmt.Errorf("删除分享数据: %w", err)
+	}
+	m.emitState()
+	return nil
+}
+
+func (m *Manager) AddRecipient(request model.AddShareRecipientRequest) (model.ShareRecipientLink, error) {
+	name := strings.TrimSpace(request.Name)
+	if name == "" {
+		return model.ShareRecipientLink{}, errors.New("请输入接收人名称")
+	}
+	if len([]rune(name)) > 60 {
+		return model.ShareRecipientLink{}, errors.New("接收人名称不能超过 60 个字符")
+	}
+	expiresAt := strings.TrimSpace(request.ExpiresAt)
+	if expiresAt != "" {
+		parsed, err := time.Parse(time.RFC3339, expiresAt)
+		if err != nil {
+			return model.ShareRecipientLink{}, errors.New("访问有效期格式无效")
+		}
+		if !parsed.After(time.Now().UTC().Add(time.Minute)) {
+			return model.ShareRecipientLink{}, errors.New("访问有效期必须晚于当前时间")
+		}
+		expiresAt = parsed.UTC().Format(time.RFC3339)
+	}
+	allowed, err := parseAllowedCIDRs(request.AllowedCIDRs)
+	if err != nil {
+		return model.ShareRecipientLink{}, err
+	}
+	token, err := newToken()
+	if err != nil {
+		return model.ShareRecipientLink{}, err
+	}
+	recipientID, err := newIdentifier("rcp_")
+	if err != nil {
+		return model.ShareRecipientLink{}, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.running {
+		return model.ShareRecipientLink{}, errors.New("请先启动局域网分享服务，再生成接收人链接")
+	}
+	record, ok := m.shares[strings.TrimSpace(request.ShareID)]
+	if !ok {
+		return model.ShareRecipientLink{}, errors.New("分享不存在")
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	grant := persistedGrant{
+		ID:           recipientID,
+		Name:         name,
+		TokenHash:    tokenHash(token),
+		CreatedAt:    now,
+		ExpiresAt:    expiresAt,
+		AllowedCIDRs: allowed,
+	}
+	record.Grants = append(record.Grants, grant)
+	if err := m.persistLocked(); err != nil {
+		record.Grants = record.Grants[:len(record.Grants)-1]
+		return model.ShareRecipientLink{}, err
+	}
+	baseURL := "http://" + net.JoinHostPort(m.bindIP, strconv.Itoa(m.port))
+	return publicRecipientLink(baseURL, record.ID, recipientID, name, token, expiresAt, allowed), nil
+}
+
+func (m *Manager) RevokeRecipient(request model.RevokeShareRecipientRequest) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	record, ok := m.shares[strings.TrimSpace(request.ShareID)]
+	if !ok {
+		return errors.New("分享不存在")
+	}
+	for index := range record.Grants {
+		if record.Grants[index].ID != request.RecipientID {
+			continue
+		}
+		if strings.TrimSpace(record.Grants[index].RevokedAt) != "" {
+			return nil
+		}
+		record.Grants[index].RevokedAt = time.Now().UTC().Format(time.RFC3339)
+		if err := m.persistLocked(); err != nil {
+			record.Grants[index].RevokedAt = ""
+			return err
+		}
+		return nil
+	}
+	return errors.New("接收人链接不存在")
+}
+
+func (m *Manager) shareDataDir(shareID string) string {
+	return filepath.Join(m.dataRoot, shareID)
+}
+
+func discoverLANInterfaces() []model.ShareInterface {
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return []model.ShareInterface{}
+	}
+	result := []model.ShareInterface{}
+	seen := make(map[string]struct{})
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addresses, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, address := range addresses {
+			var ip net.IP
+			switch value := address.(type) {
+			case *net.IPNet:
+				ip = value.IP
+			case *net.IPAddr:
+				ip = value.IP
+			}
+			ipv4 := ip.To4()
+			if ipv4 == nil || !isPrivateIPv4(ipv4) {
+				continue
+			}
+			text := ipv4.String()
+			key := iface.Name + "\x00" + text
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			result = append(result, model.ShareInterface{
+				Name:    iface.Name,
+				Address: text,
+				Label:   iface.Name + " · " + text,
+			})
+		}
+	}
+	sort.SliceStable(result, func(i, j int) bool {
+		if result[i].Name != result[j].Name {
+			return result[i].Name < result[j].Name
+		}
+		return result[i].Address < result[j].Address
+	})
+	return result
+}
+
+func isPrivateIPv4(ip net.IP) bool {
+	ipv4 := ip.To4()
+	if ipv4 == nil {
+		return false
+	}
+	if ipv4[0] == 10 {
+		return true
+	}
+	if ipv4[0] == 172 && ipv4[1] >= 16 && ipv4[1] <= 31 {
+		return true
+	}
+	return ipv4[0] == 192 && ipv4[1] == 168
+}

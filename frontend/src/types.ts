@@ -334,6 +334,88 @@ export interface FileContent {
   content: string;
 }
 
+export interface ShareColumn {
+  name: string;
+  type: string;
+  nullable: boolean;
+}
+
+export interface ShareDatasetSelection {
+  schema: string;
+  name: string;
+}
+
+export interface ShareDatasetCandidate {
+  schema: string;
+  name: string;
+  type: string;
+  columns: ShareColumn[];
+}
+
+export interface ShareSourceInfo {
+  runId: string;
+  reportFile: string;
+  datasets: ShareDatasetCandidate[];
+}
+
+export interface ShareDataset {
+  id: string;
+  label: string;
+  schema?: string;
+  name?: string;
+  columns: ShareColumn[];
+}
+
+export interface ShareRecipient {
+  id: string;
+  name: string;
+  createdAt: string;
+  expiresAt?: string;
+  revokedAt?: string;
+  allowedCidrs: string[];
+  status: "active" | "expired" | "revoked";
+}
+
+export interface Share {
+  id: string;
+  name: string;
+  runId: string;
+  reportFile: string;
+  datasets: ShareDataset[];
+  recipients: ShareRecipient[];
+  createdAt: string;
+  updatedAt: string;
+  dataUpdatedAt: string;
+}
+
+export interface ShareInterface {
+  name: string;
+  address: string;
+  label: string;
+}
+
+export interface ShareState {
+  running: boolean;
+  bindIp: string;
+  port: number;
+  baseUrl: string;
+  interfaceAddress: string;
+  startedAt: string;
+  lastError: string;
+  queryTimeoutSecs: number;
+  interfaces: ShareInterface[];
+  shares: Share[];
+}
+
+export interface ShareRecipientLink {
+  shareId: string;
+  recipientId: string;
+  name: string;
+  url: string;
+  expiresAt?: string;
+  allowedCidrs: string[];
+}
+
 export interface Backend {
   Bootstrap(): Promise<Bootstrap>;
   PickDataFile(): Promise<string>;
@@ -392,6 +474,31 @@ export interface Backend {
   OpenUpdateRelease(): Promise<void>;
   OpenDownloadedUpdate(): Promise<void>;
   ValidateWorkflow(workflow: Workflow): Promise<void>;
+  GetShareState(): Promise<ShareState>;
+  StartShareService(request: {
+    interfaceAddress: string;
+    port: number;
+  }): Promise<ShareState>;
+  StopShareService(): Promise<ShareState>;
+  InspectShareSource(runId: string): Promise<ShareSourceInfo>;
+  SaveShare(request: {
+    id: string;
+    name: string;
+    runId: string;
+    datasets: ShareDatasetSelection[];
+  }): Promise<Share>;
+  RefreshShareData(shareId: string): Promise<Share>;
+  DeleteShare(shareId: string): Promise<void>;
+  AddShareRecipient(request: {
+    shareId: string;
+    name: string;
+    expiresAt: string;
+    allowedCidrs: string[];
+  }): Promise<ShareRecipientLink>;
+  RevokeShareRecipient(request: {
+    shareId: string;
+    recipientId: string;
+  }): Promise<void>;
 }
 
 declare global {

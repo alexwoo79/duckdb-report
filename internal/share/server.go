@@ -1,0 +1,445 @@
+package share
+
+import (
+	"context"
+	"crypto/subtle"
+	"embed"
+	"errors"
+	"io/fs"
+	"log/slog"
+	"mime"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/alexwoo79/duckdb-report/internal/model"
+	"github.com/gin-gonic/gin"
+)
+
+//go:embed all:webdist
+var webAssets embed.FS
+
+const accessContextKey = "shareAccess"
+
+type accessIdentity struct {
+	ShareID string
+	GrantID string
+}
+
+type sessionRequest struct {
+	Token string `json:"token"`
+}
+
+type shareMeta struct {
+	Name          string               `json:"name"`
+	ReportFile    string               `json:"reportFile"`
+	DataUpdatedAt string               `json:"dataUpdatedAt"`
+	Datasets      []model.ShareDataset `json:"datasets"`
+}
+
+func (m *Manager) router() *gin.Engine {
+	gin.SetMode(gin.ReleaseMode)
+	engine := gin.New()
+	engine.Use(gin.Recovery())
+	engine.Use(func(c *gin.Context) {
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("Referrer-Policy", "no-referrer")
+		c.Header("X-Frame-Options", "SAMEORIGIN")
+		c.Next()
+	})
+
+	engine.GET("/healthz", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+	})
+	engine.GET("/share-ui/*filepath", m.handleShareUIAsset)
+	engine.GET("/s/:shareId", m.handleSharePage)
+	engine.GET("/s/:shareId/report/*filepath", m.requireAccess, m.handleReportFile)
+
+	api := engine.Group("/api/v1/shares/:shareId")
+	api.POST("/session", m.handleCreateSession)
+	api.DELETE("/session", m.handleDeleteSession)
+	api.Use(m.requireAccess)
+	api.GET("/meta", m.handleShareMeta)
+	api.GET("/datasets/:datasetId/schema", m.handleDatasetSchema)
+	api.POST("/datasets/:datasetId/query", m.handleDatasetQuery)
+	return engine
+}
+
+func (m *Manager) handleSharePage(c *gin.Context) {
+	data, err := webAssets.ReadFile("webdist/share.html")
+	if err != nil {
+		c.String(http.StatusInternalServerError, "share viewer is unavailable")
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.Header(
+		"Content-Security-Policy",
+		"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; frame-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'",
+	)
+	c.Data(http.StatusOK, "text/html; charset=utf-8", data)
+}
+
+func (m *Manager) handleShareUIAsset(c *gin.Context) {
+	name := strings.TrimPrefix(c.Param("filepath"), "/")
+	if name == "" || !fs.ValidPath(name) {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	data, err := webAssets.ReadFile("webdist/" + name)
+	if err != nil {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	contentType := contentTypeForExtension(filepath.Ext(name))
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	c.Header("Cache-Control", "public, max-age=3600")
+	c.Data(http.StatusOK, contentType, data)
+}
+
+func (m *Manager) handleCreateSession(c *gin.Context) {
+	remote := remoteIP(c.Request)
+	if !m.limiter.allow(remote) {
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "会话请求过于频繁，请稍后再试"})
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
+	var request sessionRequest
+	if err := c.ShouldBindJSON(&request); err != nil || strings.TrimSpace(request.Token) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求格式无效"})
+		return
+	}
+	shareID := strings.TrimSpace(c.Param("shareId"))
+	token := strings.TrimSpace(request.Token)
+	hash := tokenHash(token)
+
+	m.mu.Lock()
+	if !m.running {
+		m.mu.Unlock()
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "分享链接无效或已停止"})
+		return
+	}
+	record, ok := m.shares[shareID]
+	if !ok {
+		m.mu.Unlock()
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "分享链接无效或已停止"})
+		return
+	}
+	var matched *persistedGrant
+	for index := range record.Grants {
+		grant := &record.Grants[index]
+		if subtle.ConstantTimeCompare([]byte(grant.TokenHash), []byte(hash)) == 1 {
+			matched = grant
+			break
+		}
+	}
+	if matched == nil || !grantActive(*matched, time.Now()) || !addressAllowed(remote, matched.AllowedCIDRs) {
+		m.mu.Unlock()
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "分享链接无效或已停止"})
+		return
+	}
+	maxAge := m.sessionCookieMaxAge(*matched)
+	if maxAge <= 0 {
+		m.mu.Unlock()
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "分享链接已过期"})
+		return
+	}
+	expires := time.Now().Add(time.Duration(maxAge) * time.Second).Unix()
+	value, err := m.signSession(sessionPayload{
+		ShareID: shareID,
+		GrantID: matched.ID,
+		Expires: expires,
+	})
+	recipientName := matched.Name
+	m.mu.Unlock()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "创建分享会话失败"})
+		return
+	}
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    value,
+		Path:     "/",
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+	})
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, gin.H{
+		"shareId":   shareID,
+		"recipient": recipientName,
+	})
+}
+
+func (m *Manager) handleDeleteSession(c *gin.Context) {
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+	})
+	c.Status(http.StatusNoContent)
+}
+
+func (m *Manager) requireAccess(c *gin.Context) {
+	identity, ok := m.authenticateRequest(c.Request, c.Param("shareId"))
+	if !ok {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "分享会话无效或权限已撤销"})
+		return
+	}
+	c.Set(accessContextKey, identity)
+	c.Header("Cache-Control", "no-store")
+	c.Next()
+}
+
+func (m *Manager) authenticateRequest(request *http.Request, requestedShareID string) (accessIdentity, bool) {
+	shareID := strings.TrimSpace(requestedShareID)
+	remote := remoteIP(request)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.running {
+		return accessIdentity{}, false
+	}
+	record, ok := m.shares[shareID]
+	if !ok {
+		return accessIdentity{}, false
+	}
+
+	if header := strings.TrimSpace(request.Header.Get("Authorization")); header != "" {
+		scheme, token, found := strings.Cut(header, " ")
+		if !found || !strings.EqualFold(scheme, "Bearer") || strings.TrimSpace(token) == "" {
+			return accessIdentity{}, false
+		}
+		hash := tokenHash(strings.TrimSpace(token))
+		for _, grant := range record.Grants {
+			if subtle.ConstantTimeCompare([]byte(grant.TokenHash), []byte(hash)) != 1 {
+				continue
+			}
+			if !grantActive(grant, time.Now()) || !addressAllowed(remote, grant.AllowedCIDRs) {
+				return accessIdentity{}, false
+			}
+			return accessIdentity{ShareID: shareID, GrantID: grant.ID}, true
+		}
+		return accessIdentity{}, false
+	}
+
+	cookie, err := request.Cookie(sessionCookieName)
+	if err != nil {
+		return accessIdentity{}, false
+	}
+	payload, valid := m.verifySession(cookie.Value)
+	if !valid || payload.ShareID != shareID {
+		return accessIdentity{}, false
+	}
+	for _, grant := range record.Grants {
+		if grant.ID != payload.GrantID {
+			continue
+		}
+		if !grantActive(grant, time.Now()) || !addressAllowed(remote, grant.AllowedCIDRs) {
+			return accessIdentity{}, false
+		}
+		return accessIdentity{ShareID: shareID, GrantID: grant.ID}, true
+	}
+	return accessIdentity{}, false
+}
+
+func (m *Manager) handleShareMeta(c *gin.Context) {
+	identity := c.MustGet(accessContextKey).(accessIdentity)
+	m.mu.Lock()
+	record, ok := m.shares[identity.ShareID]
+	if !ok {
+		m.mu.Unlock()
+		c.JSON(http.StatusNotFound, gin.H{"error": "分享不存在"})
+		return
+	}
+	datasets := make([]model.ShareDataset, 0, len(record.Datasets))
+	for _, dataset := range record.Datasets {
+		datasets = append(datasets, model.ShareDataset{
+			ID:      dataset.ID,
+			Label:   dataset.Label,
+			Columns: append([]model.ShareColumn{}, dataset.Columns...),
+		})
+	}
+	meta := shareMeta{
+		Name:          record.Name,
+		ReportFile:    record.ReportFile,
+		DataUpdatedAt: record.DataUpdatedAt,
+		Datasets:      datasets,
+	}
+	m.mu.Unlock()
+	c.JSON(http.StatusOK, meta)
+}
+
+func (m *Manager) handleDatasetSchema(c *gin.Context) {
+	identity := c.MustGet(accessContextKey).(accessIdentity)
+	datasetID := strings.TrimSpace(c.Param("datasetId"))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	record, ok := m.shares[identity.ShareID]
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "分享不存在"})
+		return
+	}
+	for _, dataset := range record.Datasets {
+		if dataset.ID != datasetID {
+			continue
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"id":      dataset.ID,
+			"label":   dataset.Label,
+			"columns": append([]model.ShareColumn{}, dataset.Columns...),
+		})
+		return
+	}
+	c.JSON(http.StatusNotFound, gin.H{"error": "数据集不存在"})
+}
+
+func (m *Manager) handleDatasetQuery(c *gin.Context) {
+	identity := c.MustGet(accessContextKey).(accessIdentity)
+	datasetID := strings.TrimSpace(c.Param("datasetId"))
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
+	var request queryRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "查询参数格式无效"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), queryTimeout)
+	defer cancel()
+	result, err := m.queryDataset(ctx, identity.ShareID, datasetID, request)
+	if err == nil {
+		c.JSON(http.StatusOK, result)
+		return
+	}
+	switch {
+	case errors.Is(err, errShareNotFound), errors.Is(err, errDatasetNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": "数据集不存在"})
+	case errors.Is(err, errInvalidQuery):
+		message := strings.TrimPrefix(err.Error(), errInvalidQuery.Error()+": ")
+		c.JSON(http.StatusBadRequest, gin.H{"error": message})
+	case errors.Is(err, context.DeadlineExceeded):
+		c.JSON(http.StatusGatewayTimeout, gin.H{"error": "查询超时，请缩小筛选范围后重试"})
+	default:
+		slog.Error("shared dataset query failed", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询失败，请稍后重试"})
+	}
+}
+
+func (m *Manager) handleReportFile(c *gin.Context) {
+	identity := c.MustGet(accessContextKey).(accessIdentity)
+	m.mu.Lock()
+	record, ok := m.shares[identity.ShareID]
+	if !ok {
+		m.mu.Unlock()
+		c.Status(http.StatusNotFound)
+		return
+	}
+	runID := record.RunID
+	reportFile := record.ReportFile
+	store := m.store
+	m.mu.Unlock()
+
+	runDir, err := store.RunDir(runID)
+	if err != nil {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	requested := strings.TrimPrefix(c.Param("filepath"), "/")
+	if requested == "" {
+		requested = reportFile
+	}
+	requested = filepath.Clean(filepath.FromSlash(requested))
+	if requested == "." || filepath.IsAbs(requested) ||
+		requested == ".." || strings.HasPrefix(requested, ".."+string(filepath.Separator)) {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	extension := strings.ToLower(filepath.Ext(requested))
+	allowedAsset := map[string]bool{
+		".css": true, ".js": true, ".mjs": true,
+		".png": true, ".jpg": true, ".jpeg": true, ".gif": true,
+		".svg": true, ".webp": true, ".ico": true,
+		".woff": true, ".woff2": true, ".ttf": true, ".otf": true,
+		".wasm": true,
+	}
+	if extension == ".html" || extension == ".htm" {
+		if requested != reportFile {
+			c.Status(http.StatusNotFound)
+			return
+		}
+	} else if !allowedAsset[extension] {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	path := filepath.Join(runDir, requested)
+	relative, err := filepath.Rel(runDir, path)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	realRunDir, err := filepath.EvalSymlinks(runDir)
+	if err != nil {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	realPath, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	if resolvedRelative, err := filepath.Rel(realRunDir, realPath); err != nil ||
+		resolvedRelative == ".." ||
+		strings.HasPrefix(resolvedRelative, ".."+string(filepath.Separator)) {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	if extension == ".html" || extension == ".htm" {
+		c.Header(
+			"Content-Security-Policy",
+			"sandbox allow-scripts allow-forms allow-popups allow-downloads",
+		)
+	}
+	if contentType := contentTypeForExtension(extension); contentType != "" {
+		c.Header("Content-Type", contentType)
+	}
+	http.ServeFile(c.Writer, c.Request, realPath)
+}
+
+func contentTypeForExtension(extension string) string {
+	switch strings.ToLower(extension) {
+	case ".js", ".mjs":
+		return "text/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".html", ".htm":
+		return "text/html; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	case ".woff2":
+		return "font/woff2"
+	}
+	return mime.TypeByExtension(extension)
+}
+
+func remoteIP(request *http.Request) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(request.RemoteAddr))
+	if err == nil {
+		return strings.Trim(host, "[]")
+	}
+	value := strings.TrimSpace(request.RemoteAddr)
+	if parsed := net.ParseIP(strings.Trim(value, "[]")); parsed != nil {
+		return parsed.String()
+	}
+	return value
+}

@@ -6,6 +6,7 @@
 
 - Add workspace-relative file and directory completion inside quoted paths used by `FROM`, `JOIN`, `read_*`, `scan_*`, `ATTACH`, and `COPY`.
 - Merge functions and keywords from the active DuckDB session into SQL completion, so installed extensions become discoverable after they are loaded.
+- Add an opt-in LAN-only report sharing service built with Gin and an embedded Vue viewer, with per-recipient tokens, expiry and IP allowlists, isolated read-only dataset snapshots, and structured search/filter/sort/pagination APIs.
 
 ### Changed
 

@@ -99,6 +99,12 @@ defineProps<{
       <circle cx="11" cy="11" r="7" />
       <path d="m20 20-4-4" />
     </template>
+    <template v-else-if="name === 'share'">
+      <circle cx="18" cy="5" r="3" />
+      <circle cx="6" cy="12" r="3" />
+      <circle cx="18" cy="19" r="3" />
+      <path d="m8.6 10.7 6.8-4.2M8.6 13.3l6.8 4.2" />
+    </template>
     <template v-else>
       <circle cx="12" cy="12" r="8" />
     </template>

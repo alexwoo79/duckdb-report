@@ -23,6 +23,7 @@ import (
 	"github.com/alexwoo79/duckdb-report/internal/report"
 	"github.com/alexwoo79/duckdb-report/internal/runner"
 	"github.com/alexwoo79/duckdb-report/internal/settings"
+	"github.com/alexwoo79/duckdb-report/internal/share"
 	"github.com/alexwoo79/duckdb-report/internal/update"
 	appversion "github.com/alexwoo79/duckdb-report/internal/version"
 	"github.com/alexwoo79/duckdb-report/internal/workflow"
@@ -38,6 +39,7 @@ type App struct {
 	database          *database.Service
 	renderer          *report.Renderer
 	runner            *runner.Runner
+	shares            *share.Manager
 	settings          *settings.Store
 	config            model.AppSettings
 	defaultWorkspace  string
@@ -96,10 +98,12 @@ func NewApp(exampleFS fs.FS) *App {
 	}
 	quarto, _ := exec.LookPath("quarto")
 	renderer := report.NewRenderer(quarto, store, db)
+	shares := share.New(store, db)
 	app.store = store
 	app.database = db
 	app.renderer = renderer
 	app.runner = runner.New(store, db, renderer)
+	app.shares = shares
 	app.settings = settingsStore
 	app.config = savedSettings
 	app.defaultWorkspace = configRoot
@@ -133,11 +137,16 @@ func (a *App) startup(ctx context.Context) {
 			a.initErr = err
 		}
 	}
+	a.bindShareEvents()
 	a.startWorkspaceFileWatcher()
 }
 
 func (a *App) shutdown(context.Context) {
 	a.stopWorkspaceFileWatcher()
+	if a.shares != nil {
+		a.shares.SetStateListener(nil)
+		a.shares.Close()
+	}
 	if a.database != nil {
 		_ = a.database.Close()
 	}

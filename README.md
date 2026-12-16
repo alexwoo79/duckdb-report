@@ -25,6 +25,7 @@
 - 手工分析路径固定为“打开 SQL → 运行并物化结果表 → 在 QMD 编写分析代码 → 生成 HTML/PDF”。
 - 报告页不预设数据 SQL；Python、R、图表和最终表格代码全部由用户在 QMD 中维护。
 - 报告同时保留 QMD、HTML/PDF、日志与 `analysis.duckdb` 快照，便于审阅和复用。
+- 报告页支持局域网只读分享：按接收人生成独立 token、有效期和可选 IP 白名单，通过 Gin API 与 Vue 查看页浏览报告并检索授权数据表。
 - macOS、Windows 与 Linux 发布包支持原生桌面运行，界面沿用 `duckui_notebook` 的图标与视觉风格。
 - SQL 直接按编辑器内容执行，不维护额外参数栏；QMD 在报告运行目录直接读取 `analysis.duckdb`。
 - SQL 中的 `COPY`、`read_csv`、`read_parquet`、`ATTACH` 等文件路径以当前工作区为基准解析；`.read` 继续相对当前 SQL 文件解析。
@@ -63,6 +64,7 @@ main.go / app.go    Wails 桌面入口与前端绑定
 internal/cli        CLI 命令树与无界面工作区执行
 internal/database   DuckDB 会话、数据导入、SQL 执行
 internal/report     Quarto 渲染与报告表格生成
+internal/share      局域网分享服务、访问控制与只读查询 API
 internal/update     GitHub Release 跟踪、平台包选择与校验下载
 internal/workspace  工作区、模板、参数与产物管理
 internal/preview    受控 HTML/PDF 预览路由
@@ -70,7 +72,7 @@ frontend            Vue 3 + TypeScript + Vite
 example             四表 Join → 汇总 → 透视 → Python/R 报告完整样例
 ```
 
-依赖采用显式构造器手工注入，没有引入 DI 框架。工作台是单用户本地应用，SQL 与 QMD 被设计为可直接执行，因此不应作为多租户远程服务暴露。
+依赖采用显式构造器手工注入，没有引入 DI 框架。工作台仍是单用户本地应用，SQL 与 QMD 被设计为可直接执行，因此不应作为多租户远程服务暴露。局域网分享服务使用独立只读分享库和结构化查询接口，不开放工作库或任意 SQL。
 
 ## 安装
 
@@ -91,6 +93,36 @@ Windows setup 使用 NSIS 按当前用户安装，不需要管理员权限，会
 应用启动后会查询 GitHub 最新正式 Release，并每隔六小时再次检查。发现比当前版本更新的正式发布时，左下角“设置”按钮会出现版本角标；设置页会展示 Release 说明、当前平台对应安装包和下载入口。
 
 更新包保存在用户下载目录的 `duckdb-report-updates/` 子目录中。下载完成前会对照 Release 内的 `checksums.txt` 校验 SHA-256，校验失败的文件不会替换已有更新包。应用不会直接覆盖正在运行的安装；点击“打开更新包”后，可按操作系统提示完成替换或安装。
+
+## 局域网分享
+
+在报告页点击“局域网分享”，即可为该工作区启用临时只读分享：
+
+1. 选择要监听的局域网 IPv4 网卡和端口（默认 `41735`），启动分享服务。
+2. 选择已经渲染为 HTML 的报告运行记录，并勾选允许接收人查询的数据表。
+3. 为每个接收人单独生成链接，可附加有效期和 IP/CIDR 白名单；停用某个接收人不会影响其他链接。
+4. 接收人打开个人链接后，可以在“报告”和“数据表”之间切换，对授权表执行搜索、筛选、排序和分页。
+
+服务只绑定所选局域网 IP，不监听 `0.0.0.0`，也不包含公网发布、域名或隧道配置。关闭应用或点击“停止分享服务”后端口立即释放；再次启动后，未过期且未停用的个人链接会重新生效。被分享设备必须处于同一局域网，并允许系统防火墙放行入站访问。
+
+分享使用一次性展示的 256 位随机 token。浏览器链接把 token 放在 URL fragment 中，换取短期 HttpOnly 会话 Cookie 后立即从地址栏移除；服务端只持久化 token 摘要。报告 HTML 在隔离的 iframe 中运行，报告目录中的 `analysis.duckdb`、QMD、SQL、日志等非页面资源不会被下载。
+
+工具栏中的“刷新数据快照”会从当前工作库创建新快照，只替换分享库内被授权的数据表，不重新渲染报告 HTML。每个分享库仅包含选中的表副本；分享 API 不接受自定义 SQL，只接受白名单字段上的筛选、搜索、排序和分页。
+
+API 客户端可以直接用个人 token 作为 Bearer 凭据。例如：
+
+```bash
+curl -H "Authorization: Bearer <token>" \
+  http://192.168.1.20:41735/api/v1/shares/<shareId>/meta
+
+curl -X POST \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{"page":1,"pageSize":50,"search":"Alice","sort":[{"column":"amount","direction":"desc"}],"filters":[]}' \
+  http://192.168.1.20:41735/api/v1/shares/<shareId>/datasets/<datasetId>/query
+```
+
+可用的筛选操作为 `contains`、`eq`、`neq`、`gt`、`gte`、`lt`、`lte`、`is_null`、`not_null`；单页最多 200 行，单次查询默认 15 秒超时。
 
 ## 源码构建环境
 
