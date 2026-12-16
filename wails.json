@@ -14,7 +14,7 @@
   "info": {
     "companyName": "Alex Woo",
     "productName": "DuckDB Report Studio",
-    "productVersion": "2.4.0",
+    "productVersion": "2.5.0",
     "copyright": "Copyright © 2026 Alex Woo",
     "comments": "Local DuckDB + SQL + Quarto report workbench"
   }
