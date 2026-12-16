@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"io"
@@ -22,6 +23,7 @@ import (
 	"github.com/alexwoo79/duckdb-report/internal/database"
 	"github.com/alexwoo79/duckdb-report/internal/model"
 	"github.com/alexwoo79/duckdb-report/internal/workspace"
+	"github.com/xuri/excelize/v2"
 )
 
 type shareFixture struct {
@@ -48,13 +50,14 @@ func newShareFixture(t *testing.T) shareFixture {
 			id INTEGER,
 			customer VARCHAR,
 			amount DECIMAL(10, 2),
-			status VARCHAR
+			status VARCHAR,
+			completion_rate VARCHAR
 		);
 		INSERT INTO orders VALUES
-			(1, 'Alice', 125.50, 'paid'),
-			(2, 'Bob', 80.00, 'pending'),
-			(3, 'Alicia', 42.00, 'paid'),
-			(4, 'Carol', 300.00, 'paid');
+			(1, 'Alice', 125.50, 'paid', '80%'),
+			(2, 'Bob', 80.00, 'pending', '120%'),
+			(3, 'Alicia', 42.00, 'paid', '95.5%'),
+			(4, 'Carol', 300.00, 'paid', NULL);
 		CREATE TABLE secrets (
 			id INTEGER,
 			value VARCHAR
@@ -151,7 +154,7 @@ func TestSaveShareMaterializesOnlySelectedDatasets(t *testing.T) {
 	foundOrders := false
 	for _, candidate := range info.Datasets {
 		if candidate.Name == "orders" {
-			foundOrders = len(candidate.Columns) == 4
+			foundOrders = len(candidate.Columns) == 5
 		}
 	}
 	if !foundOrders {
@@ -221,6 +224,29 @@ func TestSaveShareMaterializesOnlySelectedDatasets(t *testing.T) {
 	if result.Rows[0][1] != "Alice" || result.Rows[1][1] != "Alicia" {
 		t.Fatalf("unexpected sorted rows: %#v", result.Rows)
 	}
+	summaryByColumn := make(map[string]columnSummary)
+	for _, summary := range result.Summary {
+		summaryByColumn[summary.Column] = summary
+	}
+	if len(summaryByColumn) != 5 {
+		t.Fatalf("summary columns = %d, want all 5 columns", len(summaryByColumn))
+	}
+	amountSummary, ok := summaryByColumn["amount"]
+	if !ok || amountSummary.Count != 2 || amountSummary.NumericCount != 2 ||
+		amountSummary.Sum != 167.5 || amountSummary.Avg != 83.75 ||
+		amountSummary.Min != 42.0 || amountSummary.Max != 125.5 {
+		t.Fatalf("amount summary = %#v", amountSummary)
+	}
+	rateSummary, ok := summaryByColumn["completion_rate"]
+	if !ok || rateSummary.Count != 2 || rateSummary.NumericCount != 2 ||
+		rateSummary.Sum != 175.5 || rateSummary.Avg != 87.75 {
+		t.Fatalf("completion_rate summary = %#v", rateSummary)
+	}
+	statusSummary, ok := summaryByColumn["status"]
+	if !ok || statusSummary.Count != 2 || statusSummary.NumericCount != 0 ||
+		statusSummary.Sum != nil {
+		t.Fatalf("status summary = %#v", statusSummary)
+	}
 	filtered, err := fixture.manager.queryDataset(
 		context.Background(),
 		saved.ID,
@@ -241,17 +267,32 @@ func TestSaveShareMaterializesOnlySelectedDatasets(t *testing.T) {
 	if filtered.Total != 2 || filtered.Rows[0][1] != "Carol" || filtered.Rows[1][1] != "Alice" {
 		t.Fatalf("filtered result = %#v", filtered.Rows)
 	}
-	literalPercent, err := fixture.manager.queryDataset(
+	for _, summary := range filtered.Summary {
+		if summary.Column == "amount" && (summary.Sum != 425.5 || summary.Avg != 212.75) {
+			t.Fatalf("filtered amount summary = %#v", summary)
+		}
+		if summary.Column == "completion_rate" &&
+			(summary.Count != 1 || summary.NumericCount != 1 || summary.Avg != 80.0) {
+			t.Fatalf("filtered completion_rate summary = %#v", summary)
+		}
+	}
+	literalWildcard, err := fixture.manager.queryDataset(
 		context.Background(),
 		saved.ID,
 		saved.Datasets[0].ID,
-		queryRequest{Page: 1, PageSize: 50, Search: "%"},
+		queryRequest{Page: 1, PageSize: 50, Search: "_"},
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if literalPercent.Total != 0 {
-		t.Fatalf("LIKE wildcard was not escaped: total=%d", literalPercent.Total)
+	if literalWildcard.Total != 0 {
+		t.Fatalf("LIKE wildcard was not escaped: total=%d", literalWildcard.Total)
+	}
+	for _, summary := range literalWildcard.Summary {
+		if (summary.Column == "amount" || summary.Column == "status") &&
+			(summary.Count != 0 || summary.NumericCount != 0 || summary.Sum != nil) {
+			t.Fatalf("empty result summary = %#v", summary)
+		}
 	}
 	if _, err := fixture.manager.queryDataset(
 		context.Background(),
@@ -518,6 +559,108 @@ func TestShareHTTPFlowAndRevocation(t *testing.T) {
 	}
 }
 
+func TestShareDatasetExportCSVAndExcel(t *testing.T) {
+	fixture := newShareFixture(t)
+	fixture.start(t)
+	saved, err := fixture.manager.SaveShare(context.Background(), model.SaveShareRequest{
+		Name:  "合同台账",
+		RunID: fixture.runID,
+		Datasets: []model.ShareDatasetSelection{
+			{Schema: "main", Name: "orders"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := fixture.manager.AddRecipient(model.AddShareRecipientRequest{
+		ShareID: saved.ID,
+		Name:    "导出用户",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := url.Parse(link.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := strings.TrimPrefix(parsed.Fragment, "t=")
+	export := func(format, columns string) *http.Response {
+		t.Helper()
+		request, err := http.NewRequest(
+			http.MethodPost,
+			"http://"+parsed.Host+"/api/v1/shares/"+saved.ID+"/datasets/"+
+				saved.Datasets[0].ID+"/export",
+			strings.NewReader(`{"format":"`+format+`","search":"ali","sort":[{"column":"amount","direction":"desc"}],"columns":`+columns+`}`),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Authorization", "Bearer "+token)
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+
+	csvResponse := export("csv", `["customer","amount","completion_rate"]`)
+	csvBody, err := io.ReadAll(csvResponse.Body)
+	csvResponse.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if csvResponse.StatusCode != http.StatusOK ||
+		!strings.HasPrefix(csvResponse.Header.Get("Content-Type"), "text/csv") {
+		t.Fatalf("CSV export status=%d type=%q body=%q", csvResponse.StatusCode, csvResponse.Header.Get("Content-Type"), csvBody)
+	}
+	if !bytes.HasPrefix(csvBody, []byte{0xEF, 0xBB, 0xBF}) {
+		t.Fatal("CSV export is missing UTF-8 BOM")
+	}
+	csvReader := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(csvBody, []byte{0xEF, 0xBB, 0xBF})))
+	csvRows, err := csvReader.ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(csvRows) != 3 ||
+		strings.Join(csvRows[0], ",") != "customer,amount,completion_rate" ||
+		csvRows[1][0] != "Alice" || csvRows[2][0] != "Alicia" ||
+		csvRows[1][2] != "80%" || csvRows[2][2] != "95.5%" {
+		t.Fatalf("CSV export rows = %#v", csvRows)
+	}
+
+	excelResponse := export("xlsx", `["customer","amount"]`)
+	excelBody, err := io.ReadAll(excelResponse.Body)
+	excelResponse.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if excelResponse.StatusCode != http.StatusOK ||
+		!strings.Contains(excelResponse.Header.Get("Content-Type"), "spreadsheetml") {
+		t.Fatalf("Excel export status=%d type=%q", excelResponse.StatusCode, excelResponse.Header.Get("Content-Type"))
+	}
+	workbook, err := excelize.OpenReader(bytes.NewReader(excelBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer workbook.Close()
+	excelRows, err := workbook.GetRows("数据")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(excelRows) != 3 ||
+		strings.Join(excelRows[0], ",") != "customer,amount" ||
+		excelRows[1][0] != "Alice" || excelRows[2][0] != "Alicia" {
+		t.Fatalf("Excel export rows = %#v", excelRows)
+	}
+
+	invalidResponse := export("pdf", `["customer"]`)
+	invalidResponse.Body.Close()
+	if invalidResponse.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid export format status = %d, want 400", invalidResponse.StatusCode)
+	}
+}
+
 func TestRefreshShareDataUsesLiveWorkspaceSnapshot(t *testing.T) {
 	fixture := newShareFixture(t)
 	saved, err := fixture.manager.SaveShare(context.Background(), model.SaveShareRequest{
@@ -532,7 +675,7 @@ func TestRefreshShareDataUsesLiveWorkspaceSnapshot(t *testing.T) {
 	}
 	if _, err := fixture.database.Query(
 		context.Background(),
-		`INSERT INTO orders VALUES (5, 'Dana', 99.00, 'paid')`,
+		`INSERT INTO orders VALUES (5, 'Dana', 99.00, 'paid', '90%')`,
 		10,
 	); err != nil {
 		t.Fatal(err)

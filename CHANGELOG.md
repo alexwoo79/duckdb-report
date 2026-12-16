@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Add filtered-result summaries, column visibility controls, sticky headers, and selectable left-column freezing to shared web data tables.
+- Add a display option to show summary totals in units of 10,000 while leaving averages and source cells unchanged.
+- Show non-null counts for every summarized column and calculate averages for numeric-looking text in rate columns.
+- Export the complete filtered and sorted result as UTF-8 CSV or Excel workbooks using the currently visible columns.
+- Highlight ratio values above 100 and negative numeric values in shared web tables using the AB ledger warning colors.
+
 ## v2.4.0 - 2026-12-16
 
 ### Added

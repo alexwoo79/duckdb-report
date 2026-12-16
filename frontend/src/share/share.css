@@ -235,6 +235,8 @@ button:disabled {
 }
 
 .query-bar {
+  position: relative;
+  z-index: 8;
   flex: 0 0 auto;
   display: flex;
   align-items: center;
@@ -312,6 +314,192 @@ button:disabled {
   color: var(--text);
   background: transparent;
   font-weight: 700;
+}
+
+.toolbar-menu {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.toolbar-popover {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 7px);
+  right: 0;
+  width: min(280px, calc(100vw - 24px));
+  padding: 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 14px 36px rgba(24, 46, 58, 0.16);
+}
+
+.freeze-popover {
+  width: min(270px, calc(100vw - 24px));
+}
+
+.export-popover {
+  width: min(250px, calc(100vw - 24px));
+}
+
+.popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+  font-size: 11px;
+}
+
+.popover-head span {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.popover-hint {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.column-option-list,
+.freeze-option-list {
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-soft);
+}
+
+.column-option-list label {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.column-option-list label:last-child {
+  border-bottom: 0;
+}
+
+.column-option-list label:hover {
+  background: var(--panel);
+}
+
+.column-option-list span {
+  overflow: hidden;
+  font-size: 11px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.column-option-list small {
+  color: var(--subtle);
+  font-size: 9px;
+}
+
+.freeze-option {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 9px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  background: transparent;
+  text-align: left;
+}
+
+.freeze-option:last-child {
+  border-bottom: 0;
+}
+
+.freeze-option:hover {
+  background: var(--panel);
+}
+
+.freeze-option.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.freeze-index {
+  width: 19px;
+  height: 19px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--muted);
+  background: var(--bg);
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.freeze-option.active .freeze-index {
+  color: white;
+  background: var(--accent);
+}
+
+.freeze-option strong {
+  overflow: hidden;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.freeze-option em {
+  color: var(--subtle);
+  font-size: 9px;
+  font-style: normal;
+}
+
+.freeze-option.active em {
+  color: var(--accent);
+}
+
+.export-option {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--panel-soft);
+  text-align: left;
+}
+
+.export-option + .export-option {
+  margin-top: 6px;
+}
+
+.export-option:hover {
+  border-color: rgba(8, 127, 117, 0.35);
+  background: var(--accent-soft);
+}
+
+.export-option strong {
+  font-size: 11px;
+}
+
+.export-option small {
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.popover-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 7px;
 }
 
 .filter-panel {
@@ -447,24 +635,38 @@ button:disabled {
 }
 
 table {
-  width: 100%;
+  table-layout: fixed;
+  width: max-content;
   border-collapse: separate;
   border-spacing: 0;
   font-size: 12px;
 }
 
 thead {
-  position: sticky;
-  z-index: 3;
-  top: 0;
+  position: static;
 }
 
 th {
-  min-width: 128px;
+  position: sticky;
+  z-index: 4;
+  top: 0;
+  width: 150px;
+  min-width: 150px;
+  max-width: 150px;
   padding: 0;
   border-bottom: 1px solid var(--border-strong);
   background: #f3f6f8;
   text-align: left;
+}
+
+th.frozen {
+  z-index: 6;
+}
+
+th.frozen-edge,
+td.frozen-edge {
+  border-right-color: var(--border-strong);
+  box-shadow: 4px 0 8px -6px rgba(24, 46, 58, 0.38);
 }
 
 .column-sort {
@@ -495,17 +697,55 @@ th {
 }
 
 td {
-  max-width: 420px;
+  position: relative;
+  width: 150px;
+  min-width: 150px;
+  max-width: 150px;
   padding: 8px 10px;
   overflow: hidden;
   border-bottom: 1px solid #edf1f3;
+  background-color: var(--panel);
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+td.frozen {
+  position: sticky;
+  z-index: 2;
+  background-clip: padding-box;
+}
+
 tbody tr:hover td {
   background: #f4faf9;
+}
+
+tbody tr:hover td.frozen {
+  background-color: #f4faf9;
+}
+
+td.warning-high,
+td.frozen.warning-high {
+  color: #93370d;
+  background-color: #fffaeb;
+  box-shadow: inset 0 0 0 1px #fdb022;
+  font-weight: 700;
+}
+
+td.warning-negative,
+td.frozen.warning-negative {
+  color: #b42318;
+  background-color: #fff1f0;
+  box-shadow: inset 0 0 0 1px #f97066;
+  font-weight: 700;
+}
+
+tbody tr:hover td.warning-high {
+  background-color: #fff3d6;
+}
+
+tbody tr:hover td.warning-negative {
+  background-color: #ffe4e0;
 }
 
 td.null {
@@ -513,7 +753,68 @@ td.null {
   font-style: italic;
 }
 
+tfoot td {
+  position: sticky;
+  z-index: 5;
+  bottom: 0;
+  padding: 7px 10px;
+  border-top: 1px solid var(--border-strong);
+  border-bottom: 0;
+  color: var(--muted);
+  background: #eef3f6;
+  white-space: normal;
+  vertical-align: top;
+}
+
+tfoot td.frozen {
+  z-index: 7;
+  background: #eef3f6;
+  background-clip: padding-box;
+}
+
+.summary-label,
+.summary-kind {
+  display: block;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 650;
+}
+
+.summary-label {
+  margin-bottom: 3px;
+  color: var(--accent);
+  letter-spacing: 0.02em;
+}
+
+.summary-reading {
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.summary-reading strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.summary-count {
+  display: block;
+  margin-top: 2px;
+  color: var(--subtle);
+  font-size: 8px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .empty-cell {
+  position: static;
+  width: auto;
+  max-width: none;
   height: 180px;
   color: var(--muted);
   text-align: center;

@@ -24,10 +24,34 @@ interface QueryResult {
   datasetId: string;
   columns: ShareColumn[];
   rows: unknown[][];
+  summary: ColumnSummary[];
   total: number;
   page: number;
   pageSize: number;
   elapsedMs: number;
+}
+
+interface ColumnSummary {
+  column: string;
+  sum: unknown;
+  avg: unknown;
+  min: unknown;
+  max: unknown;
+  count: number;
+  numericCount: number;
+}
+
+interface VisibleColumn {
+  column: ShareColumn;
+  index: number;
+}
+
+interface SummaryCell {
+  label: string;
+  kind: string;
+  value: string;
+  count: string;
+  title: string;
 }
 
 interface FilterRow {
@@ -38,6 +62,19 @@ interface FilterRow {
 }
 
 class SessionError extends Error {}
+
+const COLUMN_WIDTH = 150;
+const RATE_COLUMN_PATTERN = /(?:率|比例|占比|百分比|rate|ratio|percent)/i;
+const AVERAGE_COLUMN_PATTERN = /(?:平均|均值|avg|average)/i;
+const IDENTIFIER_COLUMN_PATTERN = /(?:^id$|编号|序号|代码|行号|标识)/i;
+const summaryNumberFormatter = new Intl.NumberFormat("zh-CN", {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 2,
+});
+const summaryWanFormatter = new Intl.NumberFormat("zh-CN", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
 
 const shareId = decodeURIComponent(
   window.location.pathname.match(/^\/s\/([^/]+)/)?.[1] ?? "",
@@ -55,6 +92,13 @@ const sortColumn = ref("");
 const sortDirection = ref<"" | "asc" | "desc">("");
 const filters = ref<FilterRow[]>([]);
 const filtersOpen = ref(false);
+const columnsOpen = ref(false);
+const freezeOpen = ref(false);
+const exportOpen = ref(false);
+const exportBusy = ref<"" | "csv" | "xlsx">("");
+const visibleColumnNames = ref<Set<string>>(new Set());
+const frozenColumnCount = ref(0);
+const summaryInWan = ref(false);
 const page = ref(1);
 const pageSize = ref(50);
 const iframeLoading = ref(true);
@@ -93,6 +137,186 @@ const activeFilterCount = computed(
           filter.value.trim() !== ""),
     ).length,
 );
+const allColumns = computed<ShareColumn[]>(
+  () => queryResult.value?.columns ?? activeDataset.value?.columns ?? [],
+);
+const visibleColumns = computed<VisibleColumn[]>(() =>
+  allColumns.value
+    .map((column, index) => ({ column, index }))
+    .filter((item) => visibleColumnNames.value.has(item.column.name)),
+);
+const hiddenColumnCount = computed(() =>
+  Math.max(0, allColumns.value.length - visibleColumns.value.length),
+);
+const maxFrozenColumns = computed(() =>
+  Math.max(0, visibleColumns.value.length - 1),
+);
+const effectiveFrozenCount = computed(() =>
+  Math.min(frozenColumnCount.value, maxFrozenColumns.value),
+);
+const tableWidth = computed(
+  () => `${Math.max(1, visibleColumns.value.length) * COLUMN_WIDTH}px`,
+);
+const summaryByColumn = computed(
+  () =>
+    new Map(
+      (queryResult.value?.summary ?? []).map((summary) => [
+        summary.column,
+        summary,
+      ]),
+    ),
+);
+const summaryCells = computed<SummaryCell[]>(() => {
+  const result = queryResult.value;
+  const label = `汇总 · ${(result?.total ?? 0).toLocaleString()} 条`;
+  return visibleColumns.value.map((item, visibleIndex) => {
+    const cellLabel = visibleIndex === 0 ? label : "";
+    const summary = summaryByColumn.value.get(item.column.name);
+    if (!summary) {
+      return { label: cellLabel, kind: "", value: "", count: "", title: "" };
+    }
+    const nonNullCount = summary.count.toLocaleString();
+    const isIdentifier = IDENTIFIER_COLUMN_PATTERN.test(item.column.name);
+    const canSummarize =
+      !isIdentifier &&
+      (summary.numericCount > 0 || isAverageColumn(item.column.name));
+    if (!canSummarize) {
+      return {
+        label: cellLabel,
+        kind: "非空",
+        value: nonNullCount,
+        count: "",
+        title: `${item.column.name} 非空 ${nonNullCount} 条`,
+      };
+    }
+    const isAverage = isAverageColumn(item.column.name);
+    const useWan = !isAverage && summaryInWan.value;
+    const rawValue = isAverage ? summary.avg : summary.sum;
+    const value = useWan
+      ? formatSummaryInWan(rawValue)
+      : formatSummaryNumber(rawValue);
+    const kind = isAverage ? "均值" : useWan ? "合计（万）" : "合计";
+    return {
+      label: cellLabel,
+      kind,
+      value,
+      count: `非空 ${nonNullCount}`,
+      title: `${kind} ${value} · 最小 ${formatSummaryNumber(summary.min)} · 最大 ${formatSummaryNumber(summary.max)} · 非空 ${summary.count.toLocaleString()} 条`,
+    };
+  });
+});
+
+function formatSummaryNumber(value: unknown): string {
+  if (value === null || value === undefined || value === "") return "—";
+  const numericValue = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(numericValue)) return String(value);
+  return summaryNumberFormatter.format(numericValue);
+}
+
+function formatSummaryInWan(value: unknown): string {
+  if (value === null || value === undefined || value === "") return "—";
+  const numericValue = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(numericValue)) return String(value);
+  return summaryWanFormatter.format(numericValue / 10000);
+}
+
+function toggleSummaryUnit() {
+  summaryInWan.value = !summaryInWan.value;
+}
+
+function resetTablePresentation(dataset?: ShareDataset | null) {
+  visibleColumnNames.value = new Set(
+    (dataset?.columns ?? []).map((column) => column.name),
+  );
+  frozenColumnCount.value = 0;
+  columnsOpen.value = false;
+  freezeOpen.value = false;
+  exportOpen.value = false;
+}
+
+function toggleColumnsMenu() {
+  columnsOpen.value = !columnsOpen.value;
+  if (columnsOpen.value) {
+    freezeOpen.value = false;
+    exportOpen.value = false;
+  }
+}
+
+function toggleFreezeMenu() {
+  freezeOpen.value = !freezeOpen.value;
+  if (freezeOpen.value) {
+    columnsOpen.value = false;
+    exportOpen.value = false;
+  }
+}
+
+function toggleExportMenu() {
+  exportOpen.value = !exportOpen.value;
+  if (exportOpen.value) {
+    columnsOpen.value = false;
+    freezeOpen.value = false;
+  }
+}
+
+function closeToolbarMenus(event: PointerEvent) {
+  const target = event.target;
+  if (target instanceof Element && target.closest(".toolbar-menu")) return;
+  columnsOpen.value = false;
+  freezeOpen.value = false;
+  exportOpen.value = false;
+}
+
+function toggleColumn(name: string) {
+  const next = new Set(visibleColumnNames.value);
+  if (next.has(name)) {
+    if (next.size <= 1) return;
+    next.delete(name);
+  } else {
+    next.add(name);
+  }
+  visibleColumnNames.value = next;
+  frozenColumnCount.value = Math.min(
+    frozenColumnCount.value,
+    Math.max(0, next.size - 1),
+  );
+}
+
+function showAllColumns() {
+  visibleColumnNames.value = new Set(
+    allColumns.value.map((column) => column.name),
+  );
+  frozenColumnCount.value = Math.min(
+    frozenColumnCount.value,
+    maxFrozenColumns.value,
+  );
+}
+
+function freezeThrough(visibleIndex: number) {
+  frozenColumnCount.value = Math.min(
+    visibleIndex + 1,
+    maxFrozenColumns.value,
+  );
+}
+
+function clearFrozenColumns() {
+  frozenColumnCount.value = 0;
+}
+
+function isFrozenColumn(visibleIndex: number): boolean {
+  return visibleIndex < effectiveFrozenCount.value;
+}
+
+function isFrozenEdge(visibleIndex: number): boolean {
+  return (
+    effectiveFrozenCount.value > 0 &&
+    visibleIndex === effectiveFrozenCount.value - 1
+  );
+}
+
+function columnCellStyle(visibleIndex: number): Record<string, string> | undefined {
+  if (!isFrozenColumn(visibleIndex)) return undefined;
+  return { left: `${visibleIndex * COLUMN_WIDTH}px` };
+}
 
 async function requestJSON<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, {
@@ -161,6 +385,7 @@ async function loadMeta() {
     activeDatasetIndex.value = 0;
     activeTab.value = "data";
   }
+  resetTablePresentation(activeDataset.value);
 }
 
 async function boot() {
@@ -183,6 +408,28 @@ async function boot() {
   }
 }
 
+function currentFilterPayload() {
+  return filters.value
+    .filter(
+      (filter) =>
+        filter.column &&
+        (filter.operator === "is_null" ||
+          filter.operator === "not_null" ||
+          filter.value.trim() !== ""),
+    )
+    .map((filter) => ({
+      column: filter.column,
+      operator: filter.operator,
+      value: filter.value,
+    }));
+}
+
+function currentSortPayload() {
+  return sortColumn.value && sortDirection.value
+    ? [{ column: sortColumn.value, direction: sortDirection.value }]
+    : [];
+}
+
 async function runQuery() {
   const dataset = activeDataset.value;
   if (!dataset) return;
@@ -190,19 +437,6 @@ async function runQuery() {
   queryBusy.value = true;
   queryError.value = "";
   try {
-    const requestFilters = filters.value
-      .filter(
-        (filter) =>
-          filter.column &&
-          (filter.operator === "is_null" ||
-            filter.operator === "not_null" ||
-            filter.value.trim() !== ""),
-      )
-      .map((filter) => ({
-        column: filter.column,
-        operator: filter.operator,
-        value: filter.value,
-      }));
     const result = await requestJSON<QueryResult>(
       `/api/v1/shares/${encodeURIComponent(shareId)}/datasets/${encodeURIComponent(dataset.id)}/query`,
       {
@@ -211,11 +445,8 @@ async function runQuery() {
           page: page.value,
           pageSize: pageSize.value,
           search: search.value.trim(),
-          sort:
-            sortColumn.value && sortDirection.value
-              ? [{ column: sortColumn.value, direction: sortDirection.value }]
-              : [],
-          filters: requestFilters,
+          sort: currentSortPayload(),
+          filters: currentFilterPayload(),
         }),
       },
     );
@@ -245,6 +476,9 @@ function setViewHash(value: string) {
 function openReport() {
   if (searchTimer) window.clearTimeout(searchTimer);
   activeTab.value = "report";
+  columnsOpen.value = false;
+  freezeOpen.value = false;
+  exportOpen.value = false;
   setViewHash("report");
 }
 
@@ -257,6 +491,7 @@ function openDataset(index: number) {
   if (changed) {
     if (searchTimer) window.clearTimeout(searchTimer);
     activeDatasetIndex.value = index;
+    resetTablePresentation(dataset);
     search.value = "";
     sortColumn.value = "";
     sortDirection.value = "";
@@ -302,6 +537,11 @@ function addFilter() {
 
 function toggleFilters() {
   filtersOpen.value = !filtersOpen.value;
+  if (filtersOpen.value) {
+    columnsOpen.value = false;
+    freezeOpen.value = false;
+    exportOpen.value = false;
+  }
   if (filtersOpen.value && filters.value.length === 0) addFilter();
 }
 
@@ -338,9 +578,141 @@ function changePageSize() {
   void runQuery();
 }
 
+function exportFileName(format: "csv" | "xlsx"): string {
+  const base = [meta.value?.name, activeDataset.value?.label]
+    .map((value) => (value ?? "").trim())
+    .filter(Boolean)
+    .join("-")
+    .replace(/[\\/:*?"<>|\r\n\t]/g, "_")
+    .slice(0, 100);
+  const now = new Date();
+  const stamp = [
+    now.getFullYear(),
+    String(now.getMonth() + 1).padStart(2, "0"),
+    String(now.getDate()).padStart(2, "0"),
+    "-",
+    String(now.getHours()).padStart(2, "0"),
+    String(now.getMinutes()).padStart(2, "0"),
+    String(now.getSeconds()).padStart(2, "0"),
+  ].join("");
+  return `${base || "duckdb-share-export"}-${stamp}.${format}`;
+}
+
+async function exportFiltered(format: "csv" | "xlsx") {
+  const dataset = activeDataset.value;
+  if (!dataset || exportBusy.value) return;
+  exportBusy.value = format;
+  exportOpen.value = false;
+  queryError.value = "";
+  try {
+    const response = await fetch(
+      `/api/v1/shares/${encodeURIComponent(shareId)}/datasets/${encodeURIComponent(dataset.id)}/export`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          format,
+          search: search.value.trim(),
+          sort: currentSortPayload(),
+          filters: currentFilterPayload(),
+          columns: visibleColumns.value.map((item) => item.column.name),
+        }),
+      },
+    );
+    if (response.status === 401) {
+      let message = "分享会话已失效，请重新打开完整分享链接。";
+      try {
+        const body = (await response.json()) as { error?: string };
+        if (body.error) message = body.error;
+      } catch {
+        // Keep the default session message.
+      }
+      throw new SessionError(message);
+    }
+    if (!response.ok) {
+      let message = `导出失败（${response.status}）`;
+      try {
+        const body = (await response.json()) as { error?: string };
+        if (body.error) message = body.error;
+      } catch {
+        // Keep the generic export error.
+      }
+      throw new Error(message);
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = exportFileName(format);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (caught) {
+    if (caught instanceof SessionError) {
+      phase.value = "auth-error";
+      bootError.value = caught.message;
+    } else {
+      queryError.value = caught instanceof Error ? caught.message : "导出失败";
+    }
+  } finally {
+    exportBusy.value = "";
+  }
+}
+
 function sortMark(column: string): string {
   if (sortColumn.value !== column) return "↕";
   return sortDirection.value === "asc" ? "↑" : "↓";
+}
+
+function isAverageColumn(columnName: string): boolean {
+  return (
+    RATE_COLUMN_PATTERN.test(columnName) ||
+    AVERAGE_COLUMN_PATTERN.test(columnName)
+  );
+}
+
+function numericCellValue(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value !== "string") return null;
+  const normalized = value.replace(/,/g, "").replace(/%/g, "").trim();
+  if (!normalized) return null;
+  const numericValue = Number(normalized);
+  return Number.isFinite(numericValue) ? numericValue : null;
+}
+
+function cellWarning(
+  columnName: string,
+  value: unknown,
+): "high" | "negative" | null {
+  const numericValue = numericCellValue(value);
+  if (numericValue === null) return null;
+  if (RATE_COLUMN_PATTERN.test(columnName) && numericValue > 100) {
+    return "high";
+  }
+  if (numericValue < 0) return "negative";
+  return null;
+}
+
+function cellWarningClass(columnName: string, value: unknown): string {
+  const warning = cellWarning(columnName, value);
+  if (warning === "high") return "warning-high";
+  if (warning === "negative") return "warning-negative";
+  return "";
+}
+
+function cellWarningTitle(columnName: string, value: unknown): string {
+  const warning = cellWarning(columnName, value);
+  if (warning === "high") {
+    return `${columnName} 超过 100%：${formatCell(value)}`;
+  }
+  if (warning === "negative") {
+    return `${columnName} 为负数：${formatCell(value)}`;
+  }
+  return "";
 }
 
 function formatCell(value: unknown): string {
@@ -360,10 +732,12 @@ function formatCell(value: unknown): string {
 }
 
 onMounted(() => {
+  document.addEventListener("pointerdown", closeToolbarMenus);
   void boot();
 });
 
 onBeforeUnmount(() => {
+  document.removeEventListener("pointerdown", closeToolbarMenus);
   if (searchTimer) window.clearTimeout(searchTimer);
 });
 </script>
@@ -449,6 +823,146 @@ onBeforeUnmount(() => {
                 筛选
                 <span v-if="activeFilterCount">{{ activeFilterCount }}</span>
               </button>
+              <div class="toolbar-menu">
+                <button
+                  type="button"
+                  class="filter-toggle"
+                  :class="{ active: columnsOpen || hiddenColumnCount > 0 }"
+                  @click="toggleColumnsMenu"
+                >
+                  选择列
+                  <span v-if="hiddenColumnCount">{{ hiddenColumnCount }}</span>
+                </button>
+                <div v-if="columnsOpen" class="toolbar-popover column-popover">
+                  <div class="popover-head">
+                    <strong>显示列</strong>
+                    <span>{{ visibleColumns.length }} / {{ allColumns.length }}</span>
+                  </div>
+                  <div class="column-option-list">
+                    <label v-for="column in allColumns" :key="column.name">
+                      <input
+                        type="checkbox"
+                        :checked="visibleColumnNames.has(column.name)"
+                        :disabled="
+                          visibleColumnNames.has(column.name) &&
+                          visibleColumns.length <= 1
+                        "
+                        @change="toggleColumn(column.name)"
+                      />
+                      <span>{{ column.name }}</span>
+                      <small>{{ column.type }}</small>
+                    </label>
+                  </div>
+                  <div class="popover-actions">
+                    <button
+                      type="button"
+                      class="text-button"
+                      :disabled="hiddenColumnCount === 0"
+                      @click="showAllColumns"
+                    >
+                      显示全部列
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div class="toolbar-menu">
+                <button
+                  type="button"
+                  class="filter-toggle"
+                  :class="{ active: freezeOpen || effectiveFrozenCount > 0 }"
+                  @click="toggleFreezeMenu"
+                >
+                  冻结列
+                  <span v-if="effectiveFrozenCount">{{ effectiveFrozenCount }}</span>
+                </button>
+                <div v-if="freezeOpen" class="toolbar-popover freeze-popover">
+                  <div class="popover-head">
+                    <strong>锁定左侧列</strong>
+                    <span>{{ effectiveFrozenCount }} 列</span>
+                  </div>
+                  <p class="popover-hint">按当前可见列顺序，从第一列锁定到所选列。</p>
+                  <div v-if="maxFrozenColumns > 0" class="freeze-option-list">
+                    <button
+                      v-for="(item, index) in visibleColumns.slice(0, maxFrozenColumns)"
+                      :key="item.column.name"
+                      type="button"
+                      class="freeze-option"
+                      :class="{ active: index < effectiveFrozenCount }"
+                      @click="freezeThrough(index)"
+                    >
+                      <span class="freeze-index">{{ index + 1 }}</span>
+                      <strong>{{ item.column.name }}</strong>
+                      <em>{{ index < effectiveFrozenCount ? "已锁定" : "锁定至此列" }}</em>
+                    </button>
+                  </div>
+                  <p v-else class="popover-hint">当前只有一个可见列，无需冻结。</p>
+                  <div class="popover-actions">
+                    <button
+                      type="button"
+                      class="text-button"
+                      :disabled="effectiveFrozenCount === 0"
+                      @click="clearFrozenColumns"
+                    >
+                      取消冻结
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                class="filter-toggle"
+                :class="{ active: summaryInWan }"
+                :aria-pressed="summaryInWan"
+                title="将汇总行中的合计值除以 10,000 显示；均值和其他数据不变"
+                @click="toggleSummaryUnit"
+              >
+                合计按万
+              </button>
+              <div class="toolbar-menu">
+                <button
+                  type="button"
+                  class="filter-toggle"
+                  :class="{ active: exportOpen || exportBusy !== '' }"
+                  :disabled="!queryResult || queryBusy || exportBusy !== ''"
+                  title="按当前搜索、筛选和排序导出全部匹配数据"
+                  @click="toggleExportMenu"
+                >
+                  {{
+                    exportBusy === "csv"
+                      ? "导出 CSV…"
+                      : exportBusy === "xlsx"
+                        ? "导出 Excel…"
+                        : "导出"
+                  }}
+                </button>
+                <div v-if="exportOpen" class="toolbar-popover export-popover">
+                  <div class="popover-head">
+                    <strong>导出筛选数据</strong>
+                    <span>{{ (queryResult?.total ?? 0).toLocaleString() }} 行</span>
+                  </div>
+                  <p class="popover-hint">
+                    按当前搜索、筛选和排序导出全部匹配数据，仅包含当前可见列。
+                  </p>
+                  <button
+                    type="button"
+                    class="export-option"
+                    :disabled="exportBusy !== ''"
+                    @click="exportFiltered('csv')"
+                  >
+                    <strong>CSV</strong>
+                    <small>UTF-8 编码，可直接用 Excel 打开</small>
+                  </button>
+                  <button
+                    type="button"
+                    class="export-option"
+                    :disabled="exportBusy !== ''"
+                    @click="exportFiltered('xlsx')"
+                  >
+                    <strong>Excel</strong>
+                    <small>.xlsx 工作簿，默认冻结表头</small>
+                  </button>
+                </div>
+              </div>
               <label class="page-size-control">
                 每页
                 <select v-model.number="pageSize" @change="changePageSize">
@@ -509,18 +1023,33 @@ onBeforeUnmount(() => {
                 <div class="boot-spinner small"></div>
                 正在查询…
               </div>
-              <table v-if="queryResult">
+              <table v-if="queryResult" :style="{ width: tableWidth }">
+                <colgroup>
+                  <col
+                    v-for="item in visibleColumns"
+                    :key="`col-${item.column.name}`"
+                    :style="{ width: `${COLUMN_WIDTH}px` }"
+                  />
+                </colgroup>
                 <thead>
                   <tr>
-                    <th v-for="column in queryResult.columns" :key="column.name">
+                    <th
+                      v-for="(item, visibleIndex) in visibleColumns"
+                      :key="item.column.name"
+                      :class="{
+                        frozen: isFrozenColumn(visibleIndex),
+                        'frozen-edge': isFrozenEdge(visibleIndex),
+                      }"
+                      :style="columnCellStyle(visibleIndex)"
+                    >
                       <button
                         type="button"
                         class="column-sort"
-                        :title="column.type"
-                        @click="toggleSort(column.name)"
+                        :title="`${item.column.name} · ${item.column.type}`"
+                        @click="toggleSort(item.column.name)"
                       >
-                        <strong>{{ column.name }}</strong>
-                        <em>{{ sortMark(column.name) }}</em>
+                        <strong>{{ item.column.name }}</strong>
+                        <em>{{ sortMark(item.column.name) }}</em>
                       </button>
                     </th>
                   </tr>
@@ -528,19 +1057,56 @@ onBeforeUnmount(() => {
                 <tbody>
                   <tr v-for="(row, rowIndex) in queryResult.rows" :key="rowIndex">
                     <td
-                      v-for="(value, columnIndex) in row"
-                      :key="columnIndex"
-                      :class="{ null: value === null || value === undefined }"
+                      v-for="(item, visibleIndex) in visibleColumns"
+                      :key="item.column.name"
+                      :class="[
+                        cellWarningClass(item.column.name, row[item.index]),
+                        {
+                          null:
+                            row[item.index] === null ||
+                            row[item.index] === undefined,
+                          frozen: isFrozenColumn(visibleIndex),
+                          'frozen-edge': isFrozenEdge(visibleIndex),
+                        },
+                      ]"
+                      :style="columnCellStyle(visibleIndex)"
+                      :title="
+                        cellWarningTitle(item.column.name, row[item.index]) ||
+                        undefined
+                      "
                     >
-                      {{ formatCell(value) }}
+                      {{ formatCell(row[item.index]) }}
                     </td>
                   </tr>
                   <tr v-if="queryResult.rows.length === 0">
-                    <td :colspan="queryResult.columns.length" class="empty-cell">
+                    <td :colspan="visibleColumns.length" class="empty-cell">
                       没有符合条件的数据
                     </td>
                   </tr>
                 </tbody>
+                <tfoot v-if="summaryCells.length">
+                  <tr class="summary-row">
+                    <td
+                      v-for="(cell, visibleIndex) in summaryCells"
+                      :key="`summary-${visibleColumns[visibleIndex]?.column.name}`"
+                      :class="{
+                        frozen: isFrozenColumn(visibleIndex),
+                        'frozen-edge': isFrozenEdge(visibleIndex),
+                        'summary-label-cell': Boolean(cell.label),
+                        'summary-numeric': Boolean(cell.kind),
+                      }"
+                      :style="columnCellStyle(visibleIndex)"
+                      :title="cell.title || undefined"
+                    >
+                      <span v-if="cell.label" class="summary-label">{{ cell.label }}</span>
+                      <span v-if="cell.kind" class="summary-reading">
+                        <span class="summary-kind">{{ cell.kind }}</span>
+                        <strong>{{ cell.value }}</strong>
+                      </span>
+                      <span v-if="cell.count" class="summary-count">{{ cell.count }}</span>
+                    </td>
+                  </tr>
+                </tfoot>
               </table>
               <div v-else-if="!queryError" class="table-loading static">
                 <div class="boot-spinner small"></div>

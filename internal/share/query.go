@@ -44,10 +44,44 @@ type queryResponse struct {
 	DatasetID string              `json:"datasetId"`
 	Columns   []model.ShareColumn `json:"columns"`
 	Rows      [][]any             `json:"rows"`
+	Summary   []columnSummary     `json:"summary"`
 	Total     int64               `json:"total"`
 	Page      int                 `json:"page"`
 	PageSize  int                 `json:"pageSize"`
 	ElapsedMS int64               `json:"elapsedMs"`
+}
+
+type columnSummary struct {
+	Column       string `json:"column"`
+	Sum          any    `json:"sum"`
+	Avg          any    `json:"avg"`
+	Min          any    `json:"min"`
+	Max          any    `json:"max"`
+	Count        int64  `json:"count"`
+	NumericCount int64  `json:"numericCount"`
+}
+
+type summaryColumnPlan struct {
+	column  model.ShareColumn
+	numeric bool
+}
+
+type datasetQueryPlan struct {
+	aggregateSQL   string
+	aggregateArgs  []any
+	dataSQL        string
+	dataArgs       []any
+	normalized     queryRequest
+	pageSize       int
+	summaryColumns []summaryColumnPlan
+}
+
+type queryScope struct {
+	normalized queryRequest
+	columns    map[string]model.ShareColumn
+	tableAlias string
+	where      string
+	args       []any
 }
 
 func (m *Manager) queryDataset(
@@ -96,15 +130,56 @@ func (m *Manager) queryDataset(
 	}
 
 	started := time.Now()
-	countSQL, countArgs, dataSQL, dataArgs, normalized, totalLimit, err := buildDatasetQuery(dataset, request)
+	plan, err := buildDatasetQuery(dataset, request)
 	if err != nil {
 		return queryResponse{}, fmt.Errorf("%w: %v", errInvalidQuery, err)
 	}
 	var total int64
-	if err := db.QueryRowContext(ctx, countSQL, countArgs...).Scan(&total); err != nil {
+	summaryCount := len(plan.summaryColumns)
+	sums := make([]sql.NullFloat64, summaryCount)
+	averages := make([]sql.NullFloat64, summaryCount)
+	minimums := make([]sql.NullFloat64, summaryCount)
+	maximums := make([]sql.NullFloat64, summaryCount)
+	counts := make([]int64, summaryCount)
+	numericCounts := make([]int64, summaryCount)
+	destinations := []any{&total}
+	for index, column := range plan.summaryColumns {
+		destinations = append(destinations, &counts[index])
+		if !column.numeric {
+			continue
+		}
+		destinations = append(
+			destinations,
+			&sums[index],
+			&averages[index],
+			&minimums[index],
+			&maximums[index],
+			&numericCounts[index],
+		)
+	}
+	if err := db.QueryRowContext(
+		ctx,
+		plan.aggregateSQL,
+		plan.aggregateArgs...,
+	).Scan(destinations...); err != nil {
 		return queryResponse{}, fmt.Errorf("统计分享数据: %w", err)
 	}
-	rows, err := db.QueryContext(ctx, dataSQL, dataArgs...)
+	summaries := make([]columnSummary, 0, summaryCount)
+	for index, column := range plan.summaryColumns {
+		summary := columnSummary{
+			Column: column.column.Name,
+			Count:  counts[index],
+		}
+		if column.numeric {
+			summary.Sum = nullableFloat(sums[index])
+			summary.Avg = nullableFloat(averages[index])
+			summary.Min = nullableFloat(minimums[index])
+			summary.Max = nullableFloat(maximums[index])
+			summary.NumericCount = numericCounts[index]
+		}
+		summaries = append(summaries, summary)
+	}
+	rows, err := db.QueryContext(ctx, plan.dataSQL, plan.dataArgs...)
 	if err != nil {
 		return queryResponse{}, fmt.Errorf("查询分享数据: %w", err)
 	}
@@ -113,14 +188,15 @@ func (m *Manager) queryDataset(
 	result := queryResponse{
 		DatasetID: dataset.ID,
 		Columns:   append([]model.ShareColumn{}, dataset.Columns...),
-		Rows:      make([][]any, 0, normalized.PageSize),
+		Rows:      make([][]any, 0, plan.normalized.PageSize),
+		Summary:   summaries,
 		Total:     total,
-		Page:      normalized.Page,
-		PageSize:  normalized.PageSize,
+		Page:      plan.normalized.Page,
+		PageSize:  plan.normalized.PageSize,
 	}
 	columnCount := len(result.Columns)
 	for rows.Next() {
-		if len(result.Rows) >= totalLimit {
+		if len(result.Rows) >= plan.pageSize {
 			break
 		}
 		values := make([]any, columnCount)
@@ -146,7 +222,78 @@ func (m *Manager) queryDataset(
 func buildDatasetQuery(
 	dataset model.ShareDataset,
 	request queryRequest,
-) (string, []any, string, []any, queryRequest, int, error) {
+) (datasetQueryPlan, error) {
+	scope, err := prepareQueryScope(dataset, request)
+	if err != nil {
+		return datasetQueryPlan{}, err
+	}
+	quotedColumns := make([]string, 0, len(dataset.Columns))
+	for _, column := range dataset.Columns {
+		quotedColumns = append(
+			quotedColumns,
+			scope.tableAlias+"."+quoteIdentifier(column.Name),
+		)
+	}
+	columnList := strings.Join(quotedColumns, ", ")
+	aggregateParts := []string{"COUNT(*)"}
+	summaryColumns := make([]summaryColumnPlan, 0, len(dataset.Columns))
+	for _, column := range dataset.Columns {
+		expression := scope.tableAlias + "." + quoteIdentifier(column.Name)
+		plan := summaryColumnPlan{
+			column:  column,
+			numeric: numericType(column.Type) || rateLikeColumn(column.Name),
+		}
+		summaryColumns = append(summaryColumns, plan)
+		aggregateParts = append(aggregateParts, "COUNT("+expression+")")
+		if !plan.numeric {
+			continue
+		}
+		numericExpression := expression
+		if !numericType(column.Type) {
+			numericExpression = "TRY_CAST(REPLACE(REPLACE(CAST(" +
+				expression +
+				" AS VARCHAR), ',', ''), '%', '') AS DOUBLE)"
+		}
+		aggregateParts = append(
+			aggregateParts,
+			"CAST(SUM("+numericExpression+") AS DOUBLE)",
+			"CAST(AVG("+numericExpression+") AS DOUBLE)",
+			"CAST(MIN("+numericExpression+") AS DOUBLE)",
+			"CAST(MAX("+numericExpression+") AS DOUBLE)",
+			"COUNT("+numericExpression+")",
+		)
+	}
+	aggregateSQL := "SELECT " + strings.Join(aggregateParts, ", ") +
+		" FROM " + scope.tableAlias + scope.where
+
+	orderBy, err := scope.orderBySQL()
+	if err != nil {
+		return datasetQueryPlan{}, err
+	}
+	normalized := scope.normalized
+	offset := (normalized.Page - 1) * normalized.PageSize
+	dataSQL := "SELECT " + columnList + " FROM " + scope.tableAlias +
+		scope.where + orderBy + " LIMIT ? OFFSET ?"
+	dataArgs := append(
+		append([]any{}, scope.args...),
+		normalized.PageSize,
+		offset,
+	)
+	return datasetQueryPlan{
+		aggregateSQL:   aggregateSQL,
+		aggregateArgs:  append([]any{}, scope.args...),
+		dataSQL:        dataSQL,
+		dataArgs:       dataArgs,
+		normalized:     normalized,
+		pageSize:       normalized.PageSize,
+		summaryColumns: summaryColumns,
+	}, nil
+}
+
+func prepareQueryScope(
+	dataset model.ShareDataset,
+	request queryRequest,
+) (queryScope, error) {
 	normalized := queryRequest{
 		Page:     request.Page,
 		PageSize: request.PageSize,
@@ -161,27 +308,25 @@ func buildDatasetQuery(
 		normalized.PageSize = defaultPageSize
 	}
 	if normalized.PageSize > maxPageSize {
-		return "", nil, "", nil, queryRequest{}, 0, fmt.Errorf("每页行数不能超过 %d", maxPageSize)
+		return queryScope{}, fmt.Errorf("每页行数不能超过 %d", maxPageSize)
 	}
 	if len([]rune(normalized.Search)) > maxSearchRunes {
-		return "", nil, "", nil, queryRequest{}, 0, fmt.Errorf("搜索文本不能超过 %d 个字符", maxSearchRunes)
+		return queryScope{}, fmt.Errorf("搜索文本不能超过 %d 个字符", maxSearchRunes)
 	}
 	if len(normalized.Filters) > maxFilters {
-		return "", nil, "", nil, queryRequest{}, 0, fmt.Errorf("筛选条件不能超过 %d 个", maxFilters)
+		return queryScope{}, fmt.Errorf("筛选条件不能超过 %d 个", maxFilters)
 	}
 	if len(normalized.Sort) > maxSorts {
-		return "", nil, "", nil, queryRequest{}, 0, fmt.Errorf("排序字段不能超过 %d 个", maxSorts)
+		return queryScope{}, fmt.Errorf("排序字段不能超过 %d 个", maxSorts)
 	}
 
 	columns := make(map[string]model.ShareColumn, len(dataset.Columns))
-	quotedColumns := make([]string, 0, len(dataset.Columns))
 	tableAlias := quoteIdentifier(dataset.ID)
 	for _, column := range dataset.Columns {
 		columns[column.Name] = column
-		quotedColumns = append(quotedColumns, tableAlias+"."+quoteIdentifier(column.Name))
 	}
-	if len(quotedColumns) == 0 {
-		return "", nil, "", nil, queryRequest{}, 0, errors.New("分享数据表没有可查询字段")
+	if len(columns) == 0 {
+		return queryScope{}, errors.New("分享数据表没有可查询字段")
 	}
 
 	conditions := make([]string, 0, len(normalized.Filters)+1)
@@ -198,7 +343,7 @@ func buildDatasetQuery(
 	for _, filter := range normalized.Filters {
 		column, ok := columns[filter.Column]
 		if !ok {
-			return "", nil, "", nil, queryRequest{}, 0, fmt.Errorf("未知筛选字段 %q", filter.Column)
+			return queryScope{}, fmt.Errorf("未知筛选字段 %q", filter.Column)
 		}
 		expression := tableAlias + "." + quoteIdentifier(column.Name)
 		operator := strings.ToLower(strings.TrimSpace(filter.Operator))
@@ -223,7 +368,7 @@ func buildDatasetQuery(
 			if numericType(column.Type) {
 				number, err := strconv.ParseFloat(strings.TrimSpace(filter.Value), 64)
 				if err != nil || math.IsNaN(number) || math.IsInf(number, 0) {
-					return "", nil, "", nil, queryRequest{}, 0, fmt.Errorf("字段 %s 需要数字筛选值", column.Name)
+					return queryScope{}, fmt.Errorf("字段 %s 需要数字筛选值", column.Name)
 				}
 				conditions = append(conditions, expression+" "+symbol+" ?")
 				args = append(args, number)
@@ -236,7 +381,7 @@ func buildDatasetQuery(
 		case "not_null":
 			conditions = append(conditions, expression+" IS NOT NULL")
 		default:
-			return "", nil, "", nil, queryRequest{}, 0, fmt.Errorf("不支持的筛选操作符 %q", filter.Operator)
+			return queryScope{}, fmt.Errorf("不支持的筛选操作符 %q", filter.Operator)
 		}
 	}
 
@@ -244,29 +389,35 @@ func buildDatasetQuery(
 	if len(conditions) > 0 {
 		where = " WHERE " + strings.Join(conditions, " AND ")
 	}
-	columnList := strings.Join(quotedColumns, ", ")
-	countSQL := "SELECT COUNT(*) FROM " + tableAlias + where
+	return queryScope{
+		normalized: normalized,
+		columns:    columns,
+		tableAlias: tableAlias,
+		where:      where,
+		args:       args,
+	}, nil
+}
 
-	orderBy := ""
-	if len(normalized.Sort) > 0 {
-		parts := make([]string, 0, len(normalized.Sort))
-		for _, sort := range normalized.Sort {
-			column, ok := columns[sort.Column]
-			if !ok {
-				return "", nil, "", nil, queryRequest{}, 0, fmt.Errorf("未知排序字段 %q", sort.Column)
-			}
-			direction := strings.ToLower(strings.TrimSpace(sort.Direction))
-			if direction != "asc" && direction != "desc" {
-				return "", nil, "", nil, queryRequest{}, 0, fmt.Errorf("不支持的排序方向 %q", sort.Direction)
-			}
-			parts = append(parts, tableAlias+"."+quoteIdentifier(column.Name)+" "+strings.ToUpper(direction))
-		}
-		orderBy = " ORDER BY " + strings.Join(parts, ", ")
+func (s queryScope) orderBySQL() (string, error) {
+	if len(s.normalized.Sort) == 0 {
+		return "", nil
 	}
-	offset := (normalized.Page - 1) * normalized.PageSize
-	dataSQL := "SELECT " + columnList + " FROM " + tableAlias + where + orderBy + " LIMIT ? OFFSET ?"
-	dataArgs := append(append([]any{}, args...), normalized.PageSize, offset)
-	return countSQL, args, dataSQL, dataArgs, normalized, normalized.PageSize, nil
+	parts := make([]string, 0, len(s.normalized.Sort))
+	for _, sort := range s.normalized.Sort {
+		column, ok := s.columns[sort.Column]
+		if !ok {
+			return "", fmt.Errorf("未知排序字段 %q", sort.Column)
+		}
+		direction := strings.ToLower(strings.TrimSpace(sort.Direction))
+		if direction != "asc" && direction != "desc" {
+			return "", fmt.Errorf("不支持的排序方向 %q", sort.Direction)
+		}
+		parts = append(
+			parts,
+			s.tableAlias+"."+quoteIdentifier(column.Name)+" "+strings.ToUpper(direction),
+		)
+	}
+	return " ORDER BY " + strings.Join(parts, ", "), nil
 }
 
 func escapeLike(value string) string {
@@ -281,6 +432,19 @@ func numericType(value string) bool {
 		"INT", "DECIMAL", "NUMERIC", "REAL", "FLOAT", "DOUBLE", "HUGEINT",
 	} {
 		if strings.Contains(upper, fragment) {
+			return true
+		}
+	}
+	return false
+}
+
+func rateLikeColumn(name string) bool {
+	lower := strings.ToLower(name)
+	for _, marker := range []string{
+		"率", "比例", "占比", "百分比", "平均", "均值",
+		"rate", "ratio", "percent", "avg", "average",
+	} {
+		if strings.Contains(lower, marker) {
 			return true
 		}
 	}
@@ -309,6 +473,13 @@ func normalizeJSONValue(value any) any {
 	default:
 		return typed
 	}
+}
+
+func nullableFloat(value sql.NullFloat64) any {
+	if !value.Valid {
+		return nil
+	}
+	return normalizeJSONValue(value.Float64)
 }
 
 var (

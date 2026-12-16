@@ -65,6 +65,7 @@ func (m *Manager) router() *gin.Engine {
 	api.GET("/meta", m.handleShareMeta)
 	api.GET("/datasets/:datasetId/schema", m.handleDatasetSchema)
 	api.POST("/datasets/:datasetId/query", m.handleDatasetQuery)
+	api.POST("/datasets/:datasetId/export", m.handleDatasetExport)
 	return engine
 }
 
