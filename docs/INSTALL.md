@@ -291,10 +291,20 @@ CLI 与桌面应用不能同时写入同一个 `workspace.duckdb`。运行 CLI �
 配置。加入 `--explain` 会检查 SQL 查询计划绑定；`--strict`
 会把 warning 作为失败返回。
 
-Agent 场景直接使用仓库内的
-[DuckDB SQL Analytics Skill](../skill/duckdb-sql-analytics/SKILL.md)，其中包含 SQL 分析模式、
-Studio 3.0 工作区与 CLI 调用协议。可将整个 skill 目录复制到
-`${CODEX_HOME:-$HOME/.codex}/skills/` 供 Codex 发现。
+Agent 场景直接使用仓库内的两套 Skill：
+
+- [DuckDB SQL Analytics Skill](../skill/duckdb-sql-analytics/SKILL.md)：SQL 分析模式、
+  R/Python 高级分析、Studio 3.0 工作区与 CLI 调用协议。
+- [Excel Config Extractor Skill](../skill/excel-config-extractor/SKILL.md)：复杂 Excel 结构探查、
+  声明式 YAML 提取、批量校验和结果输出；仅在用户明确要求特定复杂 Excel 收集或检查时
+  调用，普通规则表格仍使用 DuckDB/pandas/Polars。
+
+安装到 Codex：
+
+```bash
+mkdir -p "${CODEX_HOME:-$HOME/.codex}/skills"
+cp -R skill/. "${CODEX_HOME:-$HOME/.codex}/skills/"
+```
 
 Release 与手动触发的三平台包都包含：
 
@@ -302,6 +312,7 @@ Release 与手动触发的三平台包都包含：
 duckdb_report       # macOS 为 .app，Windows 为 .exe
 duckdb-report-cli   # macOS 为调用 app 内二进制的启动脚本
 skill/duckdb-sql-analytics/
+skill/excel-config-extractor/
 README.md
 docs/INSTALL.md
 LICENSE

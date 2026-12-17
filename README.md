@@ -108,20 +108,29 @@ query-pages.json     参数化查询页面
 - `frontend`：Vue 3 + TypeScript + Vite
 - `cmd/duckdb-report-cli`：独立命令行入口
 - `skill/duckdb-sql-analytics`：Agent 可安装的 DuckDB SQL 分析与 Studio 集成 Skill
+- `skill/excel-config-extractor`：仅在明确需要时调用的复杂 Excel 特定收集与检查 Skill
 
 桌面应用面向本地单用户使用。局域网分享只暴露隔离的只读分享库与白名单查询接口，不接受任意 SQL；启用访问密码也不能替代 HTTPS 对局域网链路的加密。
 
 ## Agent 协作
 
-仓库内置 [DuckDB SQL Analytics Skill](skill/duckdb-sql-analytics/SKILL.md)，用于 SQL 分析、
-参数化查询、Quarto 报告和 Studio CLI 协作。CLI、桌面应用和 Skill 共享同一套工作区契约；
-Agent 优先调用 `duckdb-report-cli`，创建或修改查询页、分享授权等桌面状态再交给应用界面。
+仓库内置两套 Agent Skill：
+
+- [DuckDB SQL Analytics Skill](skill/duckdb-sql-analytics/SKILL.md)：SQL-first 穿透分析、
+  数据校验、时间序列、R/Python 高级建模、参数化查询、Quarto 报告和 Studio CLI 协作。
+- [Excel Config Extractor Skill](skill/excel-config-extractor/SKILL.md)：复杂 Excel 只读探查、
+  YAML 定位规则、跨工作簿提取、行级比对、合计校验和可复跑 R 批处理。它是专项工具，
+  仅在用户明确提出复杂 Excel 特定收集或检查需求时调用；普通表格仍用 DuckDB/pandas/Polars。
+
+SQL 负责可信数据准备与结果底座，R/Python 在必要时承担复杂分析与模型验证。CLI、桌面
+应用和 Skill 共享同一套工作区契约；Agent 优先调用 `duckdb-report-cli`，创建或修改查询页、
+分享授权等桌面状态再交给应用界面。
 
 安装到 Codex：
 
 ```bash
 mkdir -p "${CODEX_HOME:-$HOME/.codex}/skills"
-cp -R skill/duckdb-sql-analytics "${CODEX_HOME:-$HOME/.codex}/skills/"
+cp -R skill/. "${CODEX_HOME:-$HOME/.codex}/skills/"
 ```
 
 ## 文档
