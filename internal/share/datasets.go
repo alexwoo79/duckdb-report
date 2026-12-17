@@ -331,6 +331,14 @@ func (m *Manager) refreshShare(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	queryPath := queryDatabasePath(targetDir)
+	if len(record.Queries) > 0 {
+		if err := replaceFile(snapshot, queryPath); err != nil {
+			return fmt.Errorf("更新查询页面数据快照: %w", err)
+		}
+	} else if err := os.Remove(queryPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("移除旧查询页面数据快照: %w", err)
+	}
 	updatedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	m.mu.Lock()
 	defer m.mu.Unlock()

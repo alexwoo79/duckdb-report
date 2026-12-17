@@ -187,6 +187,16 @@ func (s *Service) Snapshot(ctx context.Context, destination string) error {
 }
 
 func (s *Service) Query(ctx context.Context, query string, limit int) (model.QueryResult, error) {
+	return s.QueryWithNamed(ctx, query, limit, nil)
+}
+
+// QueryWithNamed executes SQL with DuckDB native named parameters.
+func (s *Service) QueryWithNamed(
+	ctx context.Context,
+	query string,
+	limit int,
+	params map[string]any,
+) (model.QueryResult, error) {
 	if strings.TrimSpace(query) == "" {
 		return model.QueryResult{}, errors.New("sql is empty")
 	}
@@ -197,12 +207,62 @@ func (s *Service) Query(ctx context.Context, query string, limit int) (model.Que
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	started := time.Now()
 	executable := query
 	if s.baseDir != "" {
 		executable = resolveSQLPaths(query, s.baseDir)
 	}
-	rows, err := s.db.QueryContext(ctx, executable)
+	return queryDB(ctx, s.db, executable, query, limit, namedSQLArgs(params))
+}
+
+// QueryReadOnlyFileWithNamed runs a read-only named-parameter query against an
+// isolated DuckDB snapshot file.
+func QueryReadOnlyFileWithNamed(
+	ctx context.Context,
+	path string,
+	query string,
+	limit int,
+	params map[string]any,
+) (model.QueryResult, error) {
+	if strings.TrimSpace(query) == "" {
+		return model.QueryResult{}, errors.New("sql is empty")
+	}
+	if limit <= 0 {
+		limit = 500
+	}
+	db, err := sql.Open("duckdb", path+"?access_mode=read_only")
+	if err != nil {
+		return model.QueryResult{}, fmt.Errorf("open snapshot: %w", err)
+	}
+	defer db.Close()
+	if err := db.PingContext(ctx); err != nil {
+		return model.QueryResult{}, fmt.Errorf("connect snapshot: %w", err)
+	}
+	return queryDB(ctx, db, query, query, limit, namedSQLArgs(params))
+}
+
+func namedSQLArgs(params map[string]any) []any {
+	keys := make([]string, 0, len(params))
+	for key := range params {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	args := make([]any, 0, len(keys))
+	for _, key := range keys {
+		args = append(args, sql.Named(key, params[key]))
+	}
+	return args
+}
+
+func queryDB(
+	ctx context.Context,
+	db *sql.DB,
+	executable,
+	original string,
+	limit int,
+	args []any,
+) (model.QueryResult, error) {
+	started := time.Now()
+	rows, err := db.QueryContext(ctx, executable, args...)
 	if err != nil {
 		return model.QueryResult{}, fmt.Errorf("execute sql: %w", err)
 	}
@@ -215,7 +275,7 @@ func (s *Service) Query(ctx context.Context, query string, limit int) (model.Que
 	result := model.QueryResult{
 		Columns:     columns,
 		Rows:        make([][]any, 0),
-		ExecutedSQL: query,
+		ExecutedSQL: original,
 	}
 	if len(columns) == 0 {
 		result.ElapsedMS = time.Since(started).Milliseconds()

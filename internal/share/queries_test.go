@@ -1,0 +1,287 @@
+package share
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/alexwoo79/duckdb-report/internal/model"
+)
+
+func TestSharedQueryUsesIsolatedSnapshotAndRefresh(t *testing.T) {
+	fixture := newShareFixture(t)
+	if err := fixture.store.SaveQueryPages([]model.QueryPage{
+		{
+			ID:   "qry_customers",
+			Name: "客户查询",
+			SQL: `
+				SELECT customer, amount
+				FROM orders
+				WHERE customer = $customer
+				ORDER BY id
+			`,
+			Parameters: []model.QueryPageParameter{
+				{
+					Key:      "customer",
+					Label:    "客户",
+					Type:     model.QueryParamText,
+					Required: true,
+				},
+			},
+			MaxRows: 100,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := fixture.manager.SaveShare(context.Background(), model.SaveShareRequest{
+		Name:     "穿透查询",
+		QueryIDs: []string{"qry_customers"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Queries) != 1 || saved.Queries[0].ID != "qry_customers" ||
+		len(saved.Datasets) != 0 {
+		t.Fatalf("saved query share = %#v", saved)
+	}
+	if _, err := fixture.database.Query(
+		context.Background(),
+		`INSERT INTO orders VALUES (5, 'Dana', 99.00, 'paid', '90%')`,
+		10,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := fixture.manager.runSharedQuery(
+		context.Background(),
+		saved.ID,
+		"qry_customers",
+		shareQueryRequest{Params: map[string]string{"customer": "Dana"}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RowCount != 0 {
+		t.Fatalf("shared query unexpectedly read live workspace rows: %#v", result.Rows)
+	}
+	if _, err := fixture.manager.runSharedQuery(
+		context.Background(),
+		saved.ID,
+		"qry_customers",
+		shareQueryRequest{},
+	); !errors.Is(err, errInvalidQuery) {
+		t.Fatalf("missing parameter error = %v, want invalid query", err)
+	}
+
+	refreshed, err := fixture.manager.RefreshShareData(context.Background(), saved.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refreshed.DataUpdatedAt == saved.DataUpdatedAt || len(refreshed.Queries) != 1 {
+		t.Fatalf("refreshed share = %#v", refreshed)
+	}
+	result, err = fixture.manager.runSharedQuery(
+		context.Background(),
+		saved.ID,
+		"qry_customers",
+		shareQueryRequest{Params: map[string]string{"customer": "Dana"}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RowCount != 1 || fmt.Sprint(result.Rows[0][0]) != "Dana" {
+		t.Fatalf("refreshed shared query = %#v", result)
+	}
+}
+
+func TestSharedQueryHTTPAPI(t *testing.T) {
+	fixture := newShareFixture(t)
+	if err := fixture.store.SaveQueryPages([]model.QueryPage{
+		{
+			ID:   "qry_orders",
+			Name: "订单查询",
+			SQL:  `SELECT id, customer FROM orders WHERE customer = $customer ORDER BY id`,
+			Parameters: []model.QueryPageParameter{
+				{
+					Key:      "customer",
+					Label:    "客户",
+					Type:     model.QueryParamText,
+					Required: true,
+				},
+			},
+			MaxRows: 50,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fixture.start(t)
+	saved, err := fixture.manager.SaveShare(context.Background(), model.SaveShareRequest{
+		Name:     "订单接口",
+		QueryIDs: []string{"qry_orders"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := fixture.manager.AddRecipient(model.AddShareRecipientRequest{
+		ShareID: saved.ID,
+		Name:    "API 用户",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := url.Parse(link.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := strings.TrimPrefix(parsed.Fragment, "t=")
+	base := "http://" + parsed.Host
+
+	metaRequest, err := http.NewRequest(
+		http.MethodGet,
+		base+"/api/v1/shares/"+saved.ID+"/meta",
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaRequest.Header.Set("Authorization", "Bearer "+token)
+	metaResponse, err := http.DefaultClient.Do(metaRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer metaResponse.Body.Close()
+	var meta shareMeta
+	if err := json.NewDecoder(metaResponse.Body).Decode(&meta); err != nil {
+		t.Fatal(err)
+	}
+	if len(meta.Queries) != 1 || meta.Queries[0].Name != "订单查询" ||
+		len(meta.Queries[0].Parameters) != 1 {
+		t.Fatalf("share query meta = %#v", meta.Queries)
+	}
+
+	body, err := json.Marshal(shareQueryRequest{
+		Params: map[string]string{"customer": "Alice"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequest(
+		http.MethodPost,
+		base+"/api/v1/shares/"+saved.ID+"/queries/qry_orders/run",
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Content-Type", "application/json")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("query API status = %d", response.StatusCode)
+	}
+	var result shareQueryResponse
+	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+		t.Fatal(err)
+	}
+	if result.RowCount != 1 || fmt.Sprint(result.Rows[0][1]) != "Alice" {
+		t.Fatalf("query API result = %#v", result)
+	}
+}
+
+func TestSharedQueryRejectsUnsafeSQL(t *testing.T) {
+	fixture := newShareFixture(t)
+	if err := fixture.store.SaveQueryPages([]model.QueryPage{
+		{ID: "qry_write", Name: "写入", SQL: "DELETE FROM orders", MaxRows: 50},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.manager.SaveShare(context.Background(), model.SaveShareRequest{
+		Name:     "危险查询",
+		QueryIDs: []string{"qry_write"},
+	}); err == nil {
+		t.Fatal("unsafe shared query must be rejected")
+	}
+}
+
+func TestSharedTableExport(t *testing.T) {
+	fixture := newShareFixture(t)
+	fixture.start(t)
+	saved, err := fixture.manager.SaveShare(context.Background(), model.SaveShareRequest{
+		Name: "导出测试",
+		Datasets: []model.ShareDatasetSelection{
+			{Schema: "main", Name: "orders"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := fixture.manager.AddRecipient(model.AddShareRecipientRequest{
+		ShareID: saved.ID,
+		Name:    "导出用户",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := url.Parse(link.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := strings.TrimPrefix(parsed.Fragment, "t=")
+	base := "http://" + parsed.Host
+
+	for _, format := range []string{"csv", "xlsx"} {
+		body, err := json.Marshal(tableExportRequest{
+			Format:  format,
+			Label:   "下钻结果",
+			Columns: []string{"名称", "金额"},
+			Rows: [][]any{
+				{"A", 123.45},
+				{"B", nil},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := http.NewRequest(
+			http.MethodPost,
+			base+"/api/v1/shares/"+saved.ID+"/exports/table",
+			bytes.NewReader(body),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header.Set("Content-Type", "application/json")
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, readErr := io.ReadAll(response.Body)
+		response.Body.Close()
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if response.StatusCode != http.StatusOK || len(data) == 0 {
+			t.Fatalf("%s export status=%d length=%d", format, response.StatusCode, len(data))
+		}
+		if format == "csv" {
+			content := strings.TrimPrefix(string(data), "\uFEFF")
+			if !strings.Contains(content, "名称,金额") || !strings.Contains(content, "A,123.45") {
+				t.Fatalf("CSV export = %q", content)
+			}
+		} else if !bytes.HasPrefix(data, []byte("PK")) {
+			t.Fatalf("XLSX export did not contain a ZIP header: %q", data[:min(len(data), 8)])
+		}
+	}
+}

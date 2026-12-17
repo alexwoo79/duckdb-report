@@ -1,0 +1,944 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { backend, errorMessage } from "../api";
+import { extractSQLParameters } from "../sqlParameters";
+import type {
+  FileRef,
+  QueryPage,
+  QueryPageParameter,
+  QueryPageParameterType,
+  QueryResult,
+  SQLCompletionFunction,
+  SQLCompletionTable,
+  SQLParserSuggestion,
+} from "../types";
+import AppIcon from "./AppIcon.vue";
+import ResultGrid from "./ResultGrid.vue";
+import SqlEditor from "./SqlEditor.vue";
+
+const props = defineProps<{
+  sqlFiles: FileRef[];
+  queryPages: QueryPage[];
+  tables: SQLCompletionTable[];
+  functions: SQLCompletionFunction[];
+  keywords: string[];
+}>();
+
+const emit = defineEmits<{
+  changed: [];
+}>();
+
+const sourceMode = ref<"inline" | "file">("inline");
+const effectiveSQL = ref("");
+const effectiveSQLFile = ref("");
+const loading = ref(false);
+const saving = ref(false);
+const running = ref(false);
+const error = ref("");
+const feedback = ref("");
+const result = ref<QueryResult | null>(null);
+const resultSource = ref("");
+const sqlEditorRef = ref<{ getValue(): string } | null>(null);
+const runValues = reactive<Record<string, string>>({});
+const parameterOptions = reactive<Record<string, string>>({});
+let sqlSyncTimer: number | undefined;
+
+function emptyPage(): QueryPage {
+  return {
+    id: "",
+    name: "",
+    description: "",
+    sqlFile: "",
+    sql: "",
+    parameters: [],
+    maxRows: 500,
+    createdAt: "",
+    updatedAt: "",
+  };
+}
+
+const form = reactive<QueryPage>(emptyPage());
+function parameterTypeLabel(type: QueryPageParameterType): string {
+  switch (type) {
+    case "textarea":
+      return "多行文本";
+    case "number":
+      return "数字";
+    case "date":
+      return "日期";
+    case "select":
+      return "下拉选项";
+    default:
+      return "单行文本";
+  }
+}
+
+function resetRunValues() {
+  for (const key of Object.keys(runValues)) delete runValues[key];
+  for (const parameter of form.parameters) {
+    runValues[parameter.key] = parameter.defaultValue ?? "";
+  }
+}
+
+function syncParametersFromSQL(sql: string) {
+  const names = extractSQLParameters(sql);
+  const existing = new Map(form.parameters.map((parameter) => [parameter.key, parameter]));
+  form.parameters = names.map((name) => {
+    const current = existing.get(name);
+    const parameter: QueryPageParameter = current
+      ? { ...current, options: [...(current.options ?? [])] }
+      : {
+          key: name,
+          label: name,
+          type: "text",
+          required: true,
+          defaultValue: "",
+          placeholder: "",
+        };
+    parameterOptions[name] = (parameter.options ?? []).join(", ");
+    if (!(name in runValues)) {
+      runValues[name] = parameter.defaultValue ?? "";
+    }
+    return parameter;
+  });
+  for (const key of Object.keys(runValues)) {
+    if (!names.includes(key)) delete runValues[key];
+  }
+}
+
+function applyPage(page: QueryPage) {
+  Object.assign(form, {
+    ...page,
+    parameters: page.parameters.map((parameter) => ({
+      ...parameter,
+      options: [...(parameter.options ?? [])],
+    })),
+  });
+  sourceMode.value = page.sqlFile ? "file" : "inline";
+  effectiveSQL.value = page.sql ?? "";
+  effectiveSQLFile.value = page.sqlFile ?? "";
+  for (const key of Object.keys(parameterOptions)) delete parameterOptions[key];
+  for (const parameter of form.parameters) {
+    parameterOptions[parameter.key] = (parameter.options ?? []).join(", ");
+  }
+  resetRunValues();
+  result.value = null;
+  error.value = "";
+  feedback.value = "";
+}
+
+function newPage() {
+  applyPage(emptyPage());
+  sourceMode.value = "inline";
+  form.name = "";
+}
+
+async function loadSQLFile(showError = true) {
+  const path = form.sqlFile.trim();
+  if (!path) {
+    effectiveSQL.value = "";
+    effectiveSQLFile.value = "";
+    return "";
+  }
+  try {
+    const file = await backend().ReadText(path);
+    effectiveSQL.value = file.content;
+    effectiveSQLFile.value = file.path;
+    syncParametersFromSQL(file.content);
+    return file.content;
+  } catch (caught) {
+    if (showError) error.value = errorMessage(caught);
+    return "";
+  }
+}
+
+async function selectSavedPage(id: string) {
+  if (!id) {
+    newPage();
+    return;
+  }
+  const page = props.queryPages.find((candidate) => candidate.id === id);
+  if (!page) return;
+  loading.value = true;
+  error.value = "";
+  feedback.value = "";
+  try {
+    applyPage(page);
+    if (page.sqlFile) {
+      await loadSQLFile();
+    } else {
+      effectiveSQL.value = page.sql;
+      syncParametersFromSQL(page.sql);
+    }
+  } finally {
+    loading.value = false;
+  }
+}
+
+function setSourceMode(mode: "inline" | "file") {
+  if (sourceMode.value === mode) return;
+  sourceMode.value = mode;
+  if (mode === "inline") {
+    form.sql = effectiveSQL.value || form.sql;
+    syncParametersFromSQL(form.sql);
+  } else if (form.sqlFile) {
+    void loadSQLFile();
+  } else {
+    effectiveSQL.value = form.sql;
+  }
+}
+
+function onSQLEditorInput(value: string) {
+  form.sql = value;
+  if (sourceMode.value !== "inline") return;
+  effectiveSQL.value = value;
+  effectiveSQLFile.value = "";
+  if (sqlSyncTimer) window.clearTimeout(sqlSyncTimer);
+  sqlSyncTimer = window.setTimeout(() => {
+    sqlSyncTimer = undefined;
+    syncParametersFromSQL(value);
+  }, 180);
+}
+
+function completeSQLParser(query: string): Promise<SQLParserSuggestion[]> {
+  return backend().SQLParserCompletions(query);
+}
+
+function completeSQLFiles(): Promise<string[]> {
+  return backend().ListSQLCompletionFiles();
+}
+
+function setParameterOptions(key: string, event: Event) {
+  const value = event.target instanceof HTMLInputElement ? event.target.value : "";
+  parameterOptions[key] = value;
+  const parameter = form.parameters.find((candidate) => candidate.key === key);
+  if (!parameter) return;
+  parameter.options = value
+    .split(/[,，\n]/)
+    .map((option) => option.trim())
+    .filter(Boolean);
+}
+
+function updateParameterDefault(parameter: QueryPageParameter, value: string) {
+  parameter.defaultValue = value;
+  if (!(parameter.key in runValues) || runValues[parameter.key] === "") {
+    runValues[parameter.key] = value;
+  }
+}
+
+function onParameterDefaultInput(parameter: QueryPageParameter, event: Event) {
+  const value = event.target instanceof HTMLInputElement ? event.target.value : "";
+  updateParameterDefault(parameter, value);
+}
+
+async function savePage(silent = false): Promise<boolean> {
+  if (saving.value) return false;
+  if (sourceMode.value === "inline") {
+    const latest = sqlEditorRef.value?.getValue();
+    if (latest !== undefined) form.sql = latest;
+  }
+  if (sqlSyncTimer) {
+    window.clearTimeout(sqlSyncTimer);
+    sqlSyncTimer = undefined;
+  }
+  saving.value = true;
+  error.value = "";
+  feedback.value = "";
+  try {
+    const payload: QueryPage = {
+      ...form,
+      sqlFile: sourceMode.value === "file" ? form.sqlFile.trim() : "",
+      sql: form.sql,
+      parameters: form.parameters.map((parameter) => ({
+        ...parameter,
+        label: parameter.label.trim() || parameter.key,
+        type: parameter.type,
+        required: parameter.required,
+        defaultValue: parameter.defaultValue ?? "",
+        placeholder: parameter.placeholder ?? "",
+        options: parameter.type === "select" ? [...(parameter.options ?? [])] : undefined,
+      })),
+      maxRows: Number(form.maxRows) || 500,
+    };
+    const saved = await backend().SaveQueryPage(payload);
+    const pendingValues = { ...runValues };
+    applyPage(saved);
+    Object.assign(runValues, pendingValues);
+    if (!silent) feedback.value = "查询页面已保存。";
+    emit("changed");
+    return true;
+  } catch (caught) {
+    error.value = errorMessage(caught);
+    return false;
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function deletePage() {
+  if (!form.id || !window.confirm(`删除查询页面“${form.name}”？`)) return;
+  error.value = "";
+  feedback.value = "";
+  try {
+    await backend().DeleteQueryPage(form.id);
+    newPage();
+    feedback.value = "查询页面已删除。";
+    emit("changed");
+  } catch (caught) {
+    error.value = errorMessage(caught);
+  }
+}
+
+async function runPage() {
+  if (running.value || saving.value) return;
+  running.value = true;
+  error.value = "";
+  feedback.value = "";
+  try {
+    if (sourceMode.value === "file") {
+      await loadSQLFile();
+    } else {
+      const latest = sqlEditorRef.value?.getValue();
+      if (latest !== undefined) form.sql = latest;
+      syncParametersFromSQL(form.sql);
+    }
+    if (!(await savePage(true))) return;
+    const values = Object.fromEntries(
+      form.parameters.map((parameter) => [
+        parameter.key,
+        runValues[parameter.key] ?? "",
+      ]),
+    );
+    const next = await backend().RunQueryPage({ id: form.id, params: values });
+    result.value = next;
+    resultSource.value = next.resolvedSqlFile;
+    feedback.value = `查询完成：${next.rowCount} 行 · ${next.elapsedMs} ms`;
+  } catch (caught) {
+    result.value = null;
+    error.value = errorMessage(caught);
+  } finally {
+    running.value = false;
+  }
+}
+
+watch(
+  () => props.queryPages,
+  (pages) => {
+    if (!form.id) return;
+    const latest = pages.find((page) => page.id === form.id);
+    if (latest && latest.updatedAt !== form.updatedAt) {
+      applyPage(latest);
+    }
+  },
+);
+
+onMounted(() => {
+  if (props.queryPages.length > 0) {
+    void selectSavedPage(props.queryPages[0].id);
+  } else {
+    newPage();
+  }
+});
+
+onBeforeUnmount(() => {
+  if (sqlSyncTimer) window.clearTimeout(sqlSyncTimer);
+});
+</script>
+
+<template>
+  <div class="query-pages-page">
+    <header class="page-head compact-head">
+      <div>
+        <span class="eyebrow">PARAMETERIZED QUERY</span>
+        <h1>参数化查询</h1>
+        <p>保存单条只读 SQL，按 $参数 自动生成输入项，作为可重复使用的下钻查询页面。</p>
+      </div>
+      <div class="page-actions">
+        <button type="button" class="ghost-button" @click="newPage">
+          <AppIcon name="plus" :size="15" /> 新建页面
+        </button>
+        <button type="button" class="primary-button" :disabled="saving" @click="savePage()">
+          <AppIcon name="save" :size="15" />
+          {{ saving ? "保存中…" : "保存页面" }}
+        </button>
+      </div>
+    </header>
+
+    <div class="query-pages-layout">
+      <aside class="query-page-list card">
+        <div class="query-panel-head">
+          <div>
+            <span class="eyebrow">SAVED</span>
+            <strong>查询页面</strong>
+          </div>
+          <span>{{ queryPages.length }}</span>
+        </div>
+        <div v-if="queryPages.length" class="query-page-list-items">
+          <button
+            v-for="page in queryPages"
+            :key="page.id"
+            type="button"
+            class="query-page-list-item"
+            :class="{ active: page.id === form.id }"
+            @click="selectSavedPage(page.id)"
+          >
+            <strong>{{ page.name }}</strong>
+            <small>{{ page.parameters.length }} 个参数 · {{ page.sqlFile ? "SQL 文件" : "内联 SQL" }}</small>
+          </button>
+        </div>
+        <div v-else class="query-empty">尚未保存查询页面。</div>
+      </aside>
+
+      <div class="query-pages-main">
+        <section class="card query-config-card">
+          <div class="query-panel-head">
+            <div>
+              <span class="eyebrow">DEFINITION</span>
+              <strong>页面与 SQL 配置</strong>
+            </div>
+            <button
+              v-if="form.id"
+              type="button"
+              class="text-button danger-text"
+              @click="deletePage"
+            >
+              <AppIcon name="trash" :size="13" /> 删除
+            </button>
+          </div>
+          <div class="query-form-grid">
+            <label>
+              <span>页面名称</span>
+              <input v-model="form.name" maxlength="80" placeholder="例如：合同来源穿透" />
+            </label>
+            <label>
+              <span>最大返回行数</span>
+              <input v-model.number="form.maxRows" type="number" min="1" max="5000" />
+            </label>
+          </div>
+          <label class="query-full-field">
+            <span>页面说明</span>
+            <textarea
+              v-model="form.description"
+              rows="2"
+              placeholder="说明这个查询页面用于核查什么"
+            ></textarea>
+          </label>
+          <div class="query-source-switch">
+            <button
+              type="button"
+              :class="{ active: sourceMode === 'inline' }"
+              @click="setSourceMode('inline')"
+            >
+              内联 SQL
+            </button>
+            <button
+              type="button"
+              :class="{ active: sourceMode === 'file' }"
+              @click="setSourceMode('file')"
+            >
+              引用 SQL 文件
+            </button>
+          </div>
+          <template v-if="sourceMode === 'file'">
+            <label class="query-full-field">
+              <span>SQL 文件（工作区内可选）</span>
+              <select v-model="form.sqlFile" @change="loadSQLFile()">
+                <option value="">请选择 .sql 文件</option>
+                <option v-for="file in sqlFiles" :key="file.path" :value="file.path">
+                  {{ file.path }}
+                </option>
+              </select>
+            </label>
+            <p class="query-note">
+              运行时始终读取该文件的最新内容；保存页面时会把当前内容作为只读校验和参数识别依据。
+            </p>
+          </template>
+          <div v-else class="query-full-field">
+            <span>内联 SQL（只读单条 SELECT / WITH 语句）</span>
+            <div class="query-sql-editor">
+              <SqlEditor
+                ref="sqlEditorRef"
+                :model-value="form.sql"
+                :tables="tables"
+                :functions="functions"
+                :keywords="keywords"
+                :busy="running"
+                :complete-parser="completeSQLParser"
+                :complete-files="completeSQLFiles"
+                @update:model-value="onSQLEditorInput"
+                @run="runPage"
+                @save="savePage()"
+              />
+            </div>
+          </div>
+          <p class="query-sql-preview">
+            当前有效 SQL：{{ effectiveSQLFile || (sourceMode === 'file' ? "尚未选择文件" : "内联内容") }}
+            · 识别到 {{ form.parameters.length }} 个参数
+          </p>
+        </section>
+
+        <section v-if="form.parameters.length" class="card query-parameter-card">
+          <div class="query-panel-head">
+            <div>
+              <span class="eyebrow">CONTROLS</span>
+              <strong>参数控件</strong>
+            </div>
+            <small>名称来自 SQL 中的 $参数</small>
+          </div>
+          <div class="query-parameter-rows">
+            <div v-for="parameter in form.parameters" :key="parameter.key" class="query-parameter-row">
+              <div class="query-parameter-key">
+                <span>SQL 参数</span>
+                <code>${{ parameter.key }}</code>
+              </div>
+              <label class="query-parameter-field">
+                <span>显示名称</span>
+                <input v-model="parameter.label" placeholder="显示名称" />
+              </label>
+              <label class="query-parameter-field">
+                <span>控件类型</span>
+                <select v-model="parameter.type">
+                  <option value="text">{{ parameterTypeLabel("text") }}</option>
+                  <option value="textarea">{{ parameterTypeLabel("textarea") }}</option>
+                  <option value="number">{{ parameterTypeLabel("number") }}</option>
+                  <option value="date">{{ parameterTypeLabel("date") }}</option>
+                  <option value="select">{{ parameterTypeLabel("select") }}</option>
+                </select>
+              </label>
+              <div class="query-parameter-field">
+                <span>约束</span>
+                <label class="query-required-toggle">
+                  <input v-model="parameter.required" type="checkbox" />
+                  <span>必填</span>
+                </label>
+              </div>
+              <label
+                class="query-parameter-field"
+                :class="{ 'query-parameter-wide': parameter.type !== 'select' }"
+              >
+                <span>默认值</span>
+                <input
+                  :value="parameter.defaultValue"
+                  placeholder="可选"
+                  @input="onParameterDefaultInput(parameter, $event)"
+                />
+              </label>
+              <label
+                class="query-parameter-field"
+                :class="{ 'query-parameter-wide': parameter.type !== 'select' }"
+              >
+                <span>输入提示</span>
+                <input v-model="parameter.placeholder" placeholder="可选" />
+              </label>
+              <label
+                v-if="parameter.type === 'select'"
+                class="query-parameter-field query-parameter-wide"
+              >
+                <span>下拉选项</span>
+                <input
+                  :value="parameterOptions[parameter.key] ?? ''"
+                  placeholder="用逗号分隔"
+                  @input="setParameterOptions(parameter.key, $event)"
+                />
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <section class="card query-run-card">
+          <div class="query-panel-head">
+            <div>
+              <span class="eyebrow">RUN</span>
+              <strong>参数输入与结果</strong>
+            </div>
+            <button
+              type="button"
+              class="primary-button"
+              :disabled="running || saving"
+              @click="runPage"
+            >
+              <AppIcon name="play" :size="14" />
+              {{ running ? "执行中…" : "执行查询" }}
+            </button>
+          </div>
+          <div v-if="form.parameters.length" class="query-run-inputs">
+            <label v-for="parameter in form.parameters" :key="parameter.key">
+              <span>{{ parameter.label || parameter.key }}</span>
+              <textarea
+                v-if="parameter.type === 'textarea'"
+                v-model="runValues[parameter.key]"
+                rows="2"
+                :placeholder="parameter.placeholder"
+              ></textarea>
+              <select
+                v-else-if="parameter.type === 'select'"
+                v-model="runValues[parameter.key]"
+              >
+                <option value="">请选择</option>
+                <option v-for="option in parameter.options ?? []" :key="option" :value="option">
+                  {{ option }}
+                </option>
+              </select>
+              <input
+                v-else
+                v-model="runValues[parameter.key]"
+                :type="parameter.type === 'number' ? 'number' : parameter.type === 'date' ? 'date' : 'text'"
+                :placeholder="parameter.placeholder"
+                @keydown.enter.prevent="runPage"
+              />
+            </label>
+          </div>
+          <p v-else class="query-note">当前 SQL 没有命名参数，可直接执行。</p>
+          <div v-if="error" class="query-message error">{{ error }}</div>
+          <div v-if="feedback" class="query-message success">{{ feedback }}</div>
+          <p v-if="resultSource" class="query-note">结果来源：{{ resultSource }}</p>
+          <div v-if="result" class="query-result-wrap">
+            <ResultGrid :result="result" />
+          </div>
+          <div v-else-if="!loading" class="query-empty query-result-empty">
+            输入参数并执行后，将在这里显示通用表格结果。
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.query-pages-page {
+  --query-control-height: 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100%;
+  min-height: 0;
+  padding: 20px 24px 28px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.query-pages-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  flex: 0 0 auto;
+  overflow: visible;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel);
+}
+
+.query-pages-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-width: 0;
+}
+
+.query-pages-layout > .query-page-list,
+.query-pages-main > .card {
+  min-width: 0;
+  padding: 16px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.query-pages-layout > .query-page-list {
+  border-radius: 13px 13px 0 0;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--panel-2) 62%, var(--panel));
+}
+
+.query-pages-main > .card:last-child {
+  border-radius: 0 0 13px 13px;
+}
+
+.query-pages-main > .card + .card {
+  border-top: 1px solid var(--border);
+}
+
+.query-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.query-panel-head > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.query-panel-head strong {
+  font-size: calc(13px * var(--ui-font-scale));
+}
+
+.query-panel-head small,
+.query-panel-head > span {
+  color: var(--subtle);
+  font-size: calc(9px * var(--ui-font-scale));
+}
+
+.query-page-list-items {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.query-page-list-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 420px;
+  padding: 10px 11px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+  text-align: left;
+  cursor: pointer;
+}
+
+.query-page-list-item.active {
+  border-color: color-mix(in srgb, var(--blue) 55%, var(--border));
+  background: color-mix(in srgb, var(--blue) 9%, var(--panel-2));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 18%, transparent);
+}
+
+.query-page-list-item strong,
+.query-page-list-item small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.query-page-list-item small {
+  color: var(--subtle);
+  font-size: calc(9px * var(--ui-font-scale));
+}
+
+.query-form-grid,
+.query-run-inputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px 12px;
+}
+
+.query-form-grid label,
+.query-full-field,
+.query-run-inputs label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--muted);
+  font-size: calc(9px * var(--ui-font-scale));
+}
+
+.query-full-field {
+  margin-top: 10px;
+}
+
+input,
+select {
+  height: var(--query-control-height);
+  min-width: 0;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text);
+  font: inherit;
+  font-size: calc(11px * var(--ui-font-scale));
+}
+
+textarea {
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text);
+  font: inherit;
+  font-size: calc(11px * var(--ui-font-scale));
+  resize: vertical;
+  line-height: 1.45;
+}
+
+.query-sql-editor {
+  height: 390px;
+  min-height: 260px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-deep) 72%, var(--panel));
+}
+
+.query-sql-editor :deep(.sql-editor-shell) {
+  height: 100%;
+}
+
+.query-source-switch {
+  display: inline-flex;
+  gap: 3px;
+  margin-top: 12px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel-2);
+}
+
+.query-source-switch button {
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.query-source-switch button.active {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--shadow) 25%, transparent);
+}
+
+.query-note,
+.query-sql-preview {
+  margin: 9px 0 0;
+  color: var(--subtle);
+  font-size: calc(9px * var(--ui-font-scale));
+}
+
+.query-parameter-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.query-parameter-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 12px;
+  align-items: end;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+
+.query-parameter-key,
+.query-parameter-field {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.query-parameter-key {
+  align-self: stretch;
+  justify-content: flex-end;
+}
+
+.query-parameter-key span,
+.query-parameter-field > span {
+  color: var(--subtle);
+  font-size: calc(8px * var(--ui-font-scale));
+  font-weight: 700;
+}
+
+.query-parameter-key code {
+  height: var(--query-control-height);
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--blue) 22%, var(--border));
+  border-radius: 8px;
+  color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 7%, var(--panel));
+  font-size: calc(10px * var(--ui-font-scale));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.query-parameter-wide {
+  grid-column: span 2;
+}
+
+.query-parameter-field input,
+.query-parameter-field select {
+  height: var(--query-control-height);
+  width: 100%;
+  max-width: 100%;
+}
+
+.query-required-toggle {
+  height: var(--query-control-height);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--muted);
+  background: var(--panel);
+  font-size: calc(9px * var(--ui-font-scale));
+}
+
+.query-required-toggle input {
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--blue);
+}
+
+.query-message {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  font-size: calc(10px * var(--ui-font-scale));
+}
+
+.query-message.error {
+  border: 1px solid color-mix(in srgb, var(--red) 35%, var(--border));
+  background: color-mix(in srgb, var(--red) 8%, transparent);
+  color: var(--red);
+}
+
+.query-message.success {
+  border: 1px solid color-mix(in srgb, var(--teal) 35%, var(--border));
+  background: var(--teal-soft);
+  color: var(--teal);
+}
+
+.query-result-wrap {
+  margin-top: 12px;
+  overflow: auto;
+}
+
+.query-empty {
+  padding: 20px 12px;
+  color: var(--subtle);
+  text-align: center;
+  font-size: calc(10px * var(--ui-font-scale));
+}
+
+.query-result-empty {
+  margin-top: 10px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+}
+
+@media (max-width: 720px) {
+  .query-parameter-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+</style>

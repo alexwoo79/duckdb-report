@@ -165,6 +165,7 @@ type Bootstrap struct {
 	Tables      []TableRef    `json:"tables"`
 	Sources     []Source      `json:"sources"`
 	Runs        []RunInfo     `json:"runs"`
+	QueryPages  []QueryPage   `json:"queryPages"`
 	Environment Environment   `json:"environment"`
 	Settings    SettingsInfo  `json:"settings"`
 }

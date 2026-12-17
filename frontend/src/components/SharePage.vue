@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { backend, errorMessage } from "../api";
 import type {
   RunInfo,
+  QueryPage,
   Share,
   ShareDatasetCandidate,
   ShareRecipient,
@@ -13,6 +14,7 @@ import AppIcon from "./AppIcon.vue";
 
 const props = defineProps<{
   runs: RunInfo[];
+  queryPages: QueryPage[];
   activeRunId: string;
   refreshRuns: () => Promise<void>;
 }>();
@@ -43,6 +45,7 @@ const passwordEnabled = ref(false);
 const password = ref("");
 const candidates = ref<ShareDatasetCandidate[]>([]);
 const selectedKeys = ref<string[]>([]);
+const selectedQueryIds = ref<string[]>([]);
 const inspectedRunId = ref("");
 const sourceReportRenderedAt = ref("");
 const sourceDataSnapshotAt = ref("");
@@ -146,6 +149,7 @@ async function newShare() {
   runId.value = preferred;
   candidates.value = [];
   selectedKeys.value = [];
+  selectedQueryIds.value = [];
   inspectedRunId.value = "";
   sourceReportRenderedAt.value = "";
   sourceDataSnapshotAt.value = "";
@@ -167,6 +171,7 @@ async function editShare(share: Share) {
   passwordEnabled.value = share.passwordProtected;
   password.value = "";
   candidates.value = [];
+  selectedQueryIds.value = share.queries.map((query) => query.id);
   sourceReportRenderedAt.value = "";
   sourceDataSnapshotAt.value = "";
   lastLink.value = null;
@@ -300,8 +305,8 @@ async function saveShare() {
     const datasets = candidates.value
       .filter((dataset) => selectedKeys.value.includes(datasetKey(dataset)))
       .map((dataset) => ({ schema: dataset.schema, name: dataset.name }));
-    if (!runId.value && datasets.length === 0) {
-      throw new Error("请选择报告，或至少勾选一个数据表。");
+    if (!runId.value && datasets.length === 0 && selectedQueryIds.value.length === 0) {
+      throw new Error("请选择报告、查询页面或至少勾选一个数据表。");
     }
     const saved = await backend().SaveShare({
       id: editingId.value,
@@ -310,6 +315,7 @@ async function saveShare() {
       passwordEnabled: passwordEnabled.value,
       password: passwordEnabled.value ? password.value : "",
       datasets,
+      queryIds: selectedQueryIds.value,
     });
     editingId.value = saved.id;
     shareName.value = saved.name;
@@ -318,7 +324,7 @@ async function saveShare() {
     passwordEnabled.value = saved.passwordProtected;
     password.value = "";
     await loadState();
-    feedback.value = `“${saved.name}”已保存，${saved.reportFile ? "含报告" : "仅数据表"}，包含 ${saved.datasets.length} 个数据表${
+    feedback.value = `“${saved.name}”已保存，${saved.reportFile ? "含报告" : "无报告"}，包含 ${saved.datasets.length} 个数据表、${saved.queries.length} 个查询页面${
       saved.passwordProtected ? "，已启用访问密码" : ""
     }。`;
   } catch (caught) {
@@ -937,8 +943,9 @@ onBeforeUnmount(() => {
               <span>
                 <strong>{{ share.name }}</strong>
                 <small>
-                  {{ share.reportFile ? "含报告" : "仅数据表" }} ·
+                  {{ share.reportFile ? "含报告" : "无报告" }} ·
                   {{ share.datasets.length }} 个数据表 ·
+                  <template v-if="share.queries.length">{{ share.queries.length }} 个查询页面 · </template>
                   {{ share.recipients.length }} 位接收人 ·
                   {{ share.passwordProtected ? "已设密码" : "无密码" }} ·
                   {{ share.disabled ? "已停止" : "运行中" }}
@@ -1037,6 +1044,23 @@ onBeforeUnmount(() => {
               {{ runId ? "当前工作库中没有可分享的数据表；仍可只分享 HTML 报告。" : "当前工作库中没有可分享的数据表。" }}
             </div>
 
+            <div class="share-dataset-head">
+              <span>查询页面（可选）</span>
+              <small>{{ selectedQueryIds.length }} / {{ queryPages.length }} 已选择</small>
+            </div>
+            <div v-if="queryPages.length" class="share-dataset-list">
+              <label v-for="page in queryPages" :key="page.id" class="share-dataset-item">
+                <input v-model="selectedQueryIds" type="checkbox" :value="page.id" />
+                <span>
+                  <strong>{{ page.name }}</strong>
+                  <small>{{ page.parameters.length }} 个参数 · 最大 {{ page.maxRows }} 行</small>
+                </span>
+              </label>
+            </div>
+            <div v-else class="share-empty">
+              尚未配置参数化查询页面；可在“查询”页面中创建。
+            </div>
+
             <div class="share-actions-row">
               <button
                 type="button"
@@ -1045,7 +1069,7 @@ onBeforeUnmount(() => {
                   busy === 'save' ||
                   busy === 'inspect' ||
                   passwordValidationMessage !== '' ||
-                  (!runId && selectedKeys.length === 0)
+                  (!runId && selectedKeys.length === 0 && selectedQueryIds.length === 0)
                 "
                 @click="saveShare"
               >

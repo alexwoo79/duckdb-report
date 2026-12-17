@@ -344,6 +344,140 @@ button:disabled {
   padding: 14px 20px 16px;
 }
 
+.query-stage {
+  height: 100%;
+  overflow: auto;
+  padding: 14px 20px 16px;
+}
+
+.shared-query-panel {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.shared-query-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.shared-query-head span {
+  color: var(--accent);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+}
+
+.shared-query-head h2 {
+  margin: 4px 0 0;
+  font-size: 18px;
+}
+
+.shared-query-head p {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.shared-query-head button {
+  height: 36px;
+  padding: 0 15px;
+  border: 0;
+  border-radius: 8px;
+  color: white;
+  background: var(--accent);
+  font-weight: 700;
+}
+
+.shared-query-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.shared-query-fields label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.shared-query-fields em {
+  color: var(--danger);
+  font-style: normal;
+}
+
+.shared-query-fields input,
+.shared-query-fields select,
+.shared-query-fields textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--panel-soft);
+  font-size: 12px;
+}
+
+.shared-query-fields textarea {
+  resize: vertical;
+}
+
+.shared-query-note,
+.shared-query-error {
+  margin: 14px 0 0;
+  font-size: 11px;
+}
+
+.shared-query-note {
+  color: var(--muted);
+}
+
+.shared-query-error {
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--danger) 30%, var(--border));
+  border-radius: 8px;
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.shared-query-result {
+  margin-top: 16px;
+}
+
+.shared-query-result-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-bottom: 8px;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.shared-query-table-shell .query-bar {
+  flex-wrap: wrap;
+}
+
+.shared-query-table-shell .filter-panel {
+  border-radius: 0;
+}
+
+.shared-query-table-shell .table-frame {
+  min-height: 280px;
+  max-height: min(620px, calc(100vh - 330px));
+  border-radius: 0 0 10px 10px;
+}
+
 .query-bar {
   position: relative;
   z-index: 8;

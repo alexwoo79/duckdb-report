@@ -1612,6 +1612,8 @@ p {
 
 .sql-editor-card {
   min-height: 0;
+  display: flex;
+  flex-direction: column;
   flex: 0 0 auto;
   transition: flex-basis 0.16s ease;
 }
@@ -1666,11 +1668,53 @@ p {
 }
 
 .sql-editor-shell {
-  height: calc(100% - 35px);
+  height: auto;
   min-height: 0;
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   background: color-mix(in srgb, var(--bg-deep) 72%, var(--panel));
+}
+
+.sql-parameter-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--blue) 5%, var(--panel));
+}
+
+.sql-parameter-bar-label {
+  color: var(--blue);
+  font-size: calc(9px * var(--ui-font-scale));
+  font-weight: 700;
+}
+
+.sql-parameter-bar label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: calc(9px * var(--ui-font-scale));
+}
+
+.sql-parameter-bar code {
+  color: var(--blue);
+  font-family: var(--mono);
+}
+
+.sql-parameter-bar input {
+  width: min(260px, 24vw);
+  min-width: 120px;
+  height: 27px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: calc(9px * var(--ui-font-scale));
 }
 
 .sql-code-mirror {
@@ -3303,6 +3347,40 @@ p {
   background: color-mix(in srgb, var(--panel) 90%, var(--bg));
 }
 
+.inspector-restore-tab {
+  position: absolute;
+  z-index: 35;
+  top: 50%;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 7px;
+  border: 1px solid var(--border);
+  border-right: 0;
+  border-radius: 9px 0 0 9px;
+  color: var(--muted);
+  background: var(--panel);
+  box-shadow: var(--shadow-card);
+  font-size: calc(9px * var(--ui-font-scale));
+  font-weight: 700;
+  transform: translateY(-50%);
+  cursor: pointer;
+}
+
+.inspector-restore-tab span {
+  writing-mode: vertical-rl;
+  letter-spacing: 0.08em;
+}
+
+.inspector-restore-tab:hover,
+.inspector-restore-tab:focus-visible {
+  border-color: color-mix(in srgb, var(--orange) 45%, var(--border));
+  color: var(--orange);
+  background: var(--orange-soft);
+}
+
 .inspector-head {
   padding: 18px 15px 12px;
 }
@@ -3998,6 +4076,10 @@ kbd {
   }
 
   .inspector {
+    display: none;
+  }
+
+  .inspector-restore-tab {
     display: none;
   }
 

@@ -360,9 +360,16 @@ func (m *Manager) SaveShare(ctx context.Context, request model.SaveShareRequest)
 		return model.Share{}, fmt.Errorf("分享名称不能超过 %d 个字符", maxShareNameRunes)
 	}
 	runID := strings.TrimSpace(request.RunID)
-	if runID == "" && len(request.Datasets) == 0 {
+	hasQueries := false
+	for _, queryID := range request.QueryIDs {
+		if strings.TrimSpace(queryID) != "" {
+			hasQueries = true
+			break
+		}
+	}
+	if runID == "" && len(request.Datasets) == 0 && !hasQueries {
 		m.mu.Unlock()
-		return model.Share{}, errors.New("请选择报告或至少一个数据表")
+		return model.Share{}, errors.New("请选择报告、查询页面或至少一个数据表")
 	}
 	id := strings.TrimSpace(request.ID)
 	creating := id == ""
@@ -401,6 +408,10 @@ func (m *Manager) SaveShare(ctx context.Context, request model.SaveShareRequest)
 			return model.Share{}, err
 		}
 	}
+	selectedQueries, err := m.loadSelectedShareQueries(store, request.QueryIDs)
+	if err != nil {
+		return model.Share{}, err
+	}
 
 	var reportFile string
 	var reportRenderedAt string
@@ -415,14 +426,15 @@ func (m *Manager) SaveShare(ctx context.Context, request model.SaveShareRequest)
 		}
 		reportRenderedAt = fileModifiedAt(filepath.Join(runDir, reportFile))
 	}
-	if len(request.Datasets) > 0 && database == nil {
+	if (len(request.Datasets) > 0 || len(selectedQueries) > 0) && database == nil {
 		return model.Share{}, errors.New("DuckDB 服务不可用")
 	}
 
 	m.dataMu.Lock()
 	temporarySnapshot := ""
-	if len(request.Datasets) > 0 {
-		targetDir := m.shareDataDir(id)
+	targetDir := m.shareDataDir(id)
+	needsSnapshot := len(request.Datasets) > 0 || len(selectedQueries) > 0
+	if needsSnapshot {
 		if err := os.MkdirAll(targetDir, 0o700); err != nil {
 			m.dataMu.Unlock()
 			return model.Share{}, fmt.Errorf("创建分享数据目录: %w", err)
@@ -440,6 +452,19 @@ func (m *Manager) SaveShare(ctx context.Context, request model.SaveShareRequest)
 		}
 	}
 	datasets, _, err := m.materializeLocked(ctx, id, temporarySnapshot, request.Datasets)
+	if err == nil {
+		queryPath := queryDatabasePath(targetDir)
+		if len(selectedQueries) > 0 {
+			if replaceErr := replaceFile(temporarySnapshot, queryPath); replaceErr != nil {
+				err = fmt.Errorf("保存查询页面数据快照: %w", replaceErr)
+			} else {
+				temporarySnapshot = ""
+			}
+		} else if removeErr := os.Remove(queryPath); removeErr != nil &&
+			!errors.Is(removeErr, os.ErrNotExist) {
+			err = fmt.Errorf("移除旧查询页面数据快照: %w", removeErr)
+		}
+	}
 	if temporarySnapshot != "" {
 		_ = os.Remove(temporarySnapshot)
 	}
@@ -458,6 +483,7 @@ func (m *Manager) SaveShare(ctx context.Context, request model.SaveShareRequest)
 	if exists {
 		previous = *record
 		previous.Datasets = append([]model.ShareDataset{}, record.Datasets...)
+		previous.Queries = append([]persistedShareQuery{}, record.Queries...)
 		previous.Grants = append([]persistedGrant{}, record.Grants...)
 	}
 	if !exists {
@@ -476,6 +502,7 @@ func (m *Manager) SaveShare(ctx context.Context, request model.SaveShareRequest)
 	record.ReportRenderedAt = reportRenderedAt
 	record.PasswordHash = passwordHash
 	record.Datasets = datasets
+	record.Queries = selectedQueries
 	record.UpdatedAt = now
 	record.DataUpdatedAt = now
 	m.shares[id] = record

@@ -34,6 +34,14 @@ type ShareDataset struct {
 	Columns []ShareColumn `json:"columns"`
 }
 
+type ShareQuery struct {
+	ID          string               `json:"id"`
+	Name        string               `json:"name"`
+	Description string               `json:"description"`
+	Parameters  []QueryPageParameter `json:"parameters"`
+	MaxRows     int                  `json:"maxRows"`
+}
+
 type ShareRecipient struct {
 	ID           string   `json:"id"`
 	Name         string   `json:"name"`
@@ -54,6 +62,7 @@ type Share struct {
 	Disabled          bool             `json:"disabled"`
 	PasswordProtected bool             `json:"passwordProtected"`
 	Datasets          []ShareDataset   `json:"datasets"`
+	Queries           []ShareQuery     `json:"queries"`
 	Recipients        []ShareRecipient `json:"recipients"`
 	CreatedAt         string           `json:"createdAt"`
 	UpdatedAt         string           `json:"updatedAt"`
@@ -91,6 +100,7 @@ type SaveShareRequest struct {
 	PasswordEnabled bool                    `json:"passwordEnabled"`
 	Password        string                  `json:"password,omitempty"`
 	Datasets        []ShareDatasetSelection `json:"datasets"`
+	QueryIDs        []string                `json:"queryIds"`
 }
 
 type AddShareRecipientRequest struct {

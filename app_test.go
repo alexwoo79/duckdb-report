@@ -318,7 +318,8 @@ func TestSaveSettingsSwitchesWorkspace(t *testing.T) {
 		bootstrap.Databases == nil ||
 		bootstrap.Tables == nil ||
 		bootstrap.Sources == nil ||
-		bootstrap.Runs == nil {
+		bootstrap.Runs == nil ||
+		bootstrap.QueryPages == nil {
 		t.Fatalf("empty workspace collections must be non-nil: %#v", bootstrap)
 	}
 	if _, err := app.database.Query(t.Context(), "SELECT 1", 1); err != nil {

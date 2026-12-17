@@ -44,11 +44,15 @@ import type {
   WorkflowStep,
 } from "./types";
 import appIcon from "./assets/images/app-icon.svg";
+import { extractSQLParameters } from "./sqlParameters";
 
 const SqlEditor = defineAsyncComponent(() => import("./components/SqlEditor.vue"));
 const QmdEditor = defineAsyncComponent(() => import("./components/QmdEditor.vue"));
 const TableEditorPage = defineAsyncComponent(
   () => import("./components/TableEditorPage.vue"),
+);
+const QueryPagesPage = defineAsyncComponent(
+  () => import("./components/QueryPagesPage.vue"),
 );
 const SharePage = defineAsyncComponent(
   () => import("./components/SharePage.vue"),
@@ -116,6 +120,8 @@ const sqlContent = ref("");
 const loadedSQLContent = ref("");
 const sqlExternalChanged = ref(false);
 const sqlResult = ref<QueryResult | null>(null);
+const sqlParameterNames = ref<string[]>([]);
+const sqlParameterValues = ref<Record<string, string>>({});
 const sqlFilter = ref("");
 const selectedTemplate = ref("");
 const reportContent = ref("");
@@ -527,6 +533,7 @@ const brandPrimary = computed(
 const activeDocumentLabel = computed(() => {
   if (activeView.value === "report") return selectedTemplate.value || "临时报告";
   if (activeView.value === "sql") return selectedSQL.value || "临时 SQL";
+  if (activeView.value === "query") return "参数化查询";
   if (activeView.value === "share") return "局域网分享";
   if (activeView.value === "data" && activeTable.value) {
     return `${activeTable.value.catalog}.${activeTable.value.schema}.${activeTable.value.name}`;
@@ -1606,7 +1613,15 @@ async function runSQL(showNotification = true, queryOverride?: string) {
   sqlBusy.value = true;
   const started = performance.now();
   try {
-    sqlResult.value = await backend().RunSQL(content, 500, selectedSQL.value);
+    const params = Object.fromEntries(
+      sqlParameterNames.value.map((name) => [
+        name,
+        sqlParameterValues.value[name] ?? "",
+      ]),
+    );
+    sqlResult.value = sqlParameterNames.value.length
+      ? await backend().RunSQLWithParams(content, 500, selectedSQL.value, params)
+      : await backend().RunSQL(content, 500, selectedSQL.value);
     pushLog(
       "success",
       `SQL 完成 · ${sqlResult.value.rowCount} 行 · ${Math.round(performance.now() - started)} ms`,
@@ -1627,6 +1642,17 @@ async function runSQL(showNotification = true, queryOverride?: string) {
     }
   }
 }
+
+function syncSQLParameters(value: string) {
+  const names = extractSQLParameters(value);
+  sqlParameterNames.value = names;
+  const current = sqlParameterValues.value;
+  sqlParameterValues.value = Object.fromEntries(
+    names.map((name) => [name, current[name] ?? ""]),
+  );
+}
+
+watch(sqlContent, syncSQLParameters, { immediate: true });
 
 function runSQLFromEditor(query: string) {
   void runSQL(true, query);
@@ -2161,13 +2187,15 @@ onBeforeUnmount(() => {
         <strong>{{
           activeView === "data"
             ? "表编辑"
-            : activeView === "sql"
-              ? "SQL 分析"
-              : activeView === "settings"
-                ? "设置"
-                : activeView === "share"
-                  ? "局域网分享"
-                  : "报告生成"
+            : activeView === "query"
+              ? "参数化查询"
+              : activeView === "sql"
+                ? "SQL 分析"
+                : activeView === "settings"
+                  ? "设置"
+                  : activeView === "share"
+                    ? "局域网分享"
+                    : "报告生成"
         }}</strong>
       </div>
       <div class="titlebar-actions">
@@ -2179,12 +2207,14 @@ onBeforeUnmount(() => {
           <AppIcon :name="theme === 'dark' ? 'sun' : 'moon'" />
         </button>
         <button
+          v-if="activeView !== 'settings' && activeView !== 'share'"
           class="icon-button"
           :class="{ active: inspectorOpen }"
-          title="显示检查器"
+          :title="inspectorOpen ? '收起右侧检查器' : '展开右侧检查器'"
+          :aria-label="inspectorOpen ? '收起右侧检查器' : '展开右侧检查器'"
           @click="inspectorOpen = !inspectorOpen"
         >
-          <AppIcon name="settings" />
+          <AppIcon name="panel-right" />
         </button>
       </div>
     </header>
@@ -2222,6 +2252,7 @@ onBeforeUnmount(() => {
             { id: 'data', icon: 'table', label: '数据' },
             { id: 'sql', icon: 'terminal', label: 'SQL' },
             { id: 'report', icon: 'report', label: '报告' },
+            { id: 'query', icon: 'search', label: '查询' },
             { id: 'share', icon: 'share', label: '分享' },
           ]"
           :key="item.id"
@@ -2521,6 +2552,16 @@ onBeforeUnmount(() => {
           @select-table="activeTable = $event"
         />
 
+        <QueryPagesPage
+          v-else-if="activeView === 'query'"
+          :sql-files="sqlFiles"
+          :query-pages="state?.queryPages ?? []"
+          :tables="sqlCompletionTables"
+          :functions="sqlCompletionFunctions"
+          :keywords="sqlCompletionKeywords"
+          @changed="refreshState()"
+        />
+
         <section v-else-if="activeView === 'workflow'" class="view-panel">
           <div class="page-head">
             <div>
@@ -2727,6 +2768,17 @@ onBeforeUnmount(() => {
                     收起
                   </button>
                 </div>
+              </div>
+              <div v-if="sqlParameterNames.length" class="sql-parameter-bar">
+                <span class="sql-parameter-bar-label">SQL 参数</span>
+                <label v-for="name in sqlParameterNames" :key="name">
+                  <code>${{ name }}</code>
+                  <input
+                    v-model="sqlParameterValues[name]"
+                    :placeholder="`输入 ${name}`"
+                    @keydown.enter.prevent="runSQL()"
+                  />
+                </label>
               </div>
               <SqlEditor
                 ref="sqlEditorRef"
@@ -2948,6 +3000,7 @@ onBeforeUnmount(() => {
         <section v-else-if="activeView === 'share'" class="view-panel share-view">
           <SharePage
             :runs="runs"
+            :query-pages="state?.queryPages ?? []"
             :active-run-id="activeRunID"
             :refresh-runs="refreshRuns"
           />
@@ -3265,6 +3318,22 @@ onBeforeUnmount(() => {
           </div>
         </section>
       </main>
+
+      <button
+        v-if="
+          !inspectorOpen &&
+          activeView !== 'settings' &&
+          activeView !== 'share'
+        "
+        type="button"
+        class="inspector-restore-tab"
+        title="展开工作区检查器"
+        aria-label="展开工作区检查器"
+        @click="inspectorOpen = true"
+      >
+        <AppIcon name="panel-right" :size="15" />
+        <span>检查器</span>
+      </button>
 
       <aside
         v-if="inspectorOpen && activeView !== 'settings' && activeView !== 'share'"

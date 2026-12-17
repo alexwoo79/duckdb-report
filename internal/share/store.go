@@ -29,19 +29,29 @@ type serviceSettings struct {
 }
 
 type persistedShare struct {
-	ID               string               `json:"id"`
-	Name             string               `json:"name"`
-	RunID            string               `json:"runId"`
-	ReportFile       string               `json:"reportFile"`
-	ReportRenderedAt string               `json:"reportRenderedAt,omitempty"`
-	Disabled         bool                 `json:"disabled,omitempty"`
-	PasswordHash     string               `json:"passwordHash,omitempty"`
-	PasswordRevision string               `json:"passwordRevision,omitempty"`
-	Datasets         []model.ShareDataset `json:"datasets"`
-	Grants           []persistedGrant     `json:"grants"`
-	CreatedAt        string               `json:"createdAt"`
-	UpdatedAt        string               `json:"updatedAt"`
-	DataUpdatedAt    string               `json:"dataUpdatedAt"`
+	ID               string                `json:"id"`
+	Name             string                `json:"name"`
+	RunID            string                `json:"runId"`
+	ReportFile       string                `json:"reportFile"`
+	ReportRenderedAt string                `json:"reportRenderedAt,omitempty"`
+	Disabled         bool                  `json:"disabled,omitempty"`
+	PasswordHash     string                `json:"passwordHash,omitempty"`
+	PasswordRevision string                `json:"passwordRevision,omitempty"`
+	Datasets         []model.ShareDataset  `json:"datasets"`
+	Queries          []persistedShareQuery `json:"queries,omitempty"`
+	Grants           []persistedGrant      `json:"grants"`
+	CreatedAt        string                `json:"createdAt"`
+	UpdatedAt        string                `json:"updatedAt"`
+	DataUpdatedAt    string                `json:"dataUpdatedAt"`
+}
+
+type persistedShareQuery struct {
+	ID          string                     `json:"id"`
+	Name        string                     `json:"name"`
+	Description string                     `json:"description"`
+	SQL         string                     `json:"sql"`
+	Parameters  []model.QueryPageParameter `json:"parameters"`
+	MaxRows     int                        `json:"maxRows"`
 }
 
 type persistedGrant struct {
@@ -96,6 +106,9 @@ func (m *Manager) loadStateLocked() error {
 func normalizeShareRecord(record *persistedShare) {
 	if record.Datasets == nil {
 		record.Datasets = []model.ShareDataset{}
+	}
+	if record.Queries == nil {
+		record.Queries = []persistedShareQuery{}
 	}
 	if record.Grants == nil {
 		record.Grants = []persistedGrant{}
@@ -165,6 +178,17 @@ func (m *Manager) shareViewLocked(record *persistedShare) model.Share {
 			Columns: columns,
 		})
 	}
+	queries := make([]model.ShareQuery, 0, len(record.Queries))
+	for _, query := range record.Queries {
+		parameters := append([]model.QueryPageParameter{}, query.Parameters...)
+		queries = append(queries, model.ShareQuery{
+			ID:          query.ID,
+			Name:        query.Name,
+			Description: query.Description,
+			Parameters:  parameters,
+			MaxRows:     query.MaxRows,
+		})
+	}
 	return model.Share{
 		ID:                record.ID,
 		Name:              record.Name,
@@ -174,6 +198,7 @@ func (m *Manager) shareViewLocked(record *persistedShare) model.Share {
 		Disabled:          record.Disabled,
 		PasswordProtected: strings.TrimSpace(record.PasswordHash) != "",
 		Datasets:          datasets,
+		Queries:           queries,
 		Recipients:        recipients,
 		CreatedAt:         record.CreatedAt,
 		UpdatedAt:         record.UpdatedAt,
@@ -232,6 +257,7 @@ func (m *Manager) cloneShareLocked(id string) (*persistedShare, bool) {
 	}
 	cloned := *record
 	cloned.Datasets = append([]model.ShareDataset{}, record.Datasets...)
+	cloned.Queries = append([]persistedShareQuery{}, record.Queries...)
 	cloned.Grants = append([]persistedGrant{}, record.Grants...)
 	return &cloned, true
 }

@@ -29,6 +29,10 @@ defineProps<{
       <path d="M4 5v7c0 1.7 3.6 3 8 3s8-1.3 8-3V5" />
       <path d="M4 12v7c0 1.7 3.6 3 8 3s8-1.3 8-3v-7" />
     </template>
+    <template v-else-if="name === 'panel-right'">
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M15 4v16" />
+    </template>
     <template v-else-if="name === 'terminal'">
       <rect x="3" y="4" width="18" height="16" rx="3" />
       <path d="m7 9 3 3-3 3M13 15h4" />

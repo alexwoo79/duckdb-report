@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import SharedQueryTable from "./SharedQueryTable.vue";
 
 interface ShareColumn {
   name: string;
@@ -13,11 +14,40 @@ interface ShareDataset {
   columns: ShareColumn[];
 }
 
+interface ShareQueryParameter {
+  key: string;
+  label: string;
+  type: "text" | "textarea" | "number" | "date" | "select";
+  required: boolean;
+  defaultValue: string;
+  placeholder: string;
+  options?: string[];
+}
+
+interface ShareQuery {
+  id: string;
+  name: string;
+  description: string;
+  parameters: ShareQueryParameter[];
+  maxRows: number;
+}
+
 interface ShareMeta {
   name: string;
   reportFile: string;
   dataUpdatedAt: string;
   datasets: ShareDataset[];
+  queries: ShareQuery[];
+}
+
+interface QueryPageResult {
+  queryId: string;
+  columns: string[];
+  rows: unknown[][];
+  rowCount: number;
+  truncated: boolean;
+  elapsedMs: number;
+  parameters: string[];
 }
 
 interface QueryResult {
@@ -100,11 +130,16 @@ const passwordBusy = ref(false);
 const passwordInput = ref<HTMLInputElement | null>(null);
 const pendingToken = ref("");
 const meta = ref<ShareMeta | null>(null);
-const activeTab = ref<"report" | "data">("report");
+const activeTab = ref<"report" | "data" | "query">("report");
 const activeDatasetIndex = ref(0);
+const activeQueryIndex = ref(0);
 const queryResult = ref<QueryResult | null>(null);
 const queryBusy = ref(false);
 const queryError = ref("");
+const queryPageValues = ref<Record<string, string>>({});
+const queryPageResult = ref<QueryPageResult | null>(null);
+const queryPageBusy = ref(false);
+const queryPageError = ref("");
 const search = ref("");
 const sortColumn = ref("");
 const sortDirection = ref<"" | "asc" | "desc">("");
@@ -132,6 +167,9 @@ const datasetColumnWidths = new Map<string, Record<string, number>>();
 
 const activeDataset = computed<ShareDataset | null>(
   () => meta.value?.datasets[activeDatasetIndex.value] ?? null,
+);
+const activeQuery = computed<ShareQuery | null>(
+  () => meta.value?.queries?.[activeQueryIndex.value] ?? null,
 );
 const totalPages = computed(() => {
   const total = queryResult.value?.total ?? 0;
@@ -593,18 +631,30 @@ async function loadMeta() {
   );
   const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
   const requestedDataset = hash.get("dataset") ?? "";
+  const requestedQuery = hash.get("query") ?? "";
   const requestedIndex = meta.value.datasets.findIndex(
     (dataset) => dataset.id === requestedDataset,
+  );
+  const requestedQueryIndex = (meta.value.queries ?? []).findIndex(
+    (query) => query.id === requestedQuery,
   );
   if (requestedIndex >= 0) {
     activeDatasetIndex.value = requestedIndex;
     activeTab.value = "data";
+  } else if (requestedQueryIndex >= 0) {
+    activeQueryIndex.value = requestedQueryIndex;
+    activeTab.value = "query";
+    resetQueryPageInputs(meta.value.queries[requestedQueryIndex]);
   } else if (meta.value.reportFile) {
     activeDatasetIndex.value = 0;
     activeTab.value = "report";
   } else if (meta.value.datasets.length) {
     activeDatasetIndex.value = 0;
     activeTab.value = "data";
+  } else if ((meta.value.queries ?? []).length) {
+    activeQueryIndex.value = 0;
+    activeTab.value = "query";
+    resetQueryPageInputs(meta.value.queries[0]);
   }
   resetTablePresentation(activeDataset.value);
 }
@@ -736,6 +786,59 @@ async function runQuery() {
   } finally {
     if (sequence === querySequence) queryBusy.value = false;
   }
+}
+
+function resetQueryPageInputs(query: ShareQuery) {
+  queryPageValues.value = Object.fromEntries(
+    query.parameters.map((parameter) => [
+      parameter.key,
+      parameter.defaultValue ?? "",
+    ]),
+  );
+  queryPageResult.value = null;
+  queryPageError.value = "";
+}
+
+function openQuery(index: number) {
+  const query = meta.value?.queries[index];
+  if (!query) return;
+  const changed = index !== activeQueryIndex.value;
+  activeTab.value = "query";
+  activeQueryIndex.value = index;
+  setViewHash(`query=${encodeURIComponent(query.id)}`);
+  if (changed) resetQueryPageInputs(query);
+}
+
+async function runQueryPage() {
+  const query = activeQuery.value;
+  if (!query || queryPageBusy.value) return;
+  queryPageBusy.value = true;
+  queryPageError.value = "";
+  try {
+    queryPageResult.value = await requestJSON<QueryPageResult>(
+      `/api/v1/shares/${encodeURIComponent(shareId)}/queries/${encodeURIComponent(query.id)}/run`,
+      {
+        method: "POST",
+        body: JSON.stringify({ params: queryPageValues.value }),
+      },
+    );
+  } catch (caught) {
+    if (caught instanceof SessionError) {
+      phase.value = "auth-error";
+      bootError.value = caught.message;
+      return;
+    }
+    queryPageResult.value = null;
+    queryPageError.value =
+      caught instanceof Error ? caught.message : "查询失败，请稍后重试。";
+  } finally {
+    queryPageBusy.value = false;
+  }
+}
+
+function handleQuerySessionError(message: string) {
+  phase.value = "auth-error";
+  bootError.value = message;
 }
 
 function setViewHash(value: string) {
@@ -1088,6 +1191,15 @@ onBeforeUnmount(() => {
             @click="openDataset(index)"
           >
             {{ dataset.label }}
+          </button>
+          <button
+            v-for="(query, index) in meta.queries ?? []"
+            :key="`query-${query.id}`"
+            type="button"
+            :class="{ active: activeTab === 'query' && activeQueryIndex === index }"
+            @click="openQuery(index)"
+          >
+            {{ query.name }}
           </button>
         </nav>
       </header>
@@ -1474,6 +1586,71 @@ onBeforeUnmount(() => {
               </div>
             </footer>
           </template>
+        </section>
+
+        <section v-show="activeTab === 'query'" class="query-stage">
+          <div v-if="!activeQuery" class="data-empty">该分享未授权任何参数化查询页面。</div>
+          <div v-else class="shared-query-panel">
+            <div class="shared-query-head">
+              <div>
+                <span>PARAMETERIZED QUERY</span>
+                <h2>{{ activeQuery.name }}</h2>
+                <p v-if="activeQuery.description">{{ activeQuery.description }}</p>
+              </div>
+              <button type="button" :disabled="queryPageBusy" @click="runQueryPage">
+                {{ queryPageBusy ? "正在查询…" : "执行查询" }}
+              </button>
+            </div>
+            <div
+              v-if="activeQuery.parameters.length"
+              class="shared-query-fields"
+            >
+              <label v-for="parameter in activeQuery.parameters" :key="parameter.key">
+                <span>
+                  {{ parameter.label }}
+                  <em v-if="parameter.required">*</em>
+                </span>
+                <textarea
+                  v-if="parameter.type === 'textarea'"
+                  v-model="queryPageValues[parameter.key]"
+                  rows="2"
+                  :placeholder="parameter.placeholder"
+                ></textarea>
+                <select
+                  v-else-if="parameter.type === 'select'"
+                  v-model="queryPageValues[parameter.key]"
+                >
+                  <option value="">请选择</option>
+                  <option v-for="option in parameter.options ?? []" :key="option" :value="option">
+                    {{ option }}
+                  </option>
+                </select>
+                <input
+                  v-else
+                  v-model="queryPageValues[parameter.key]"
+                  :type="parameter.type === 'number' ? 'number' : parameter.type === 'date' ? 'date' : 'text'"
+                  :placeholder="parameter.placeholder"
+                />
+              </label>
+            </div>
+            <p v-else class="shared-query-note">该查询无需输入参数。</p>
+            <p v-if="queryPageError" class="shared-query-error">{{ queryPageError }}</p>
+            <div v-if="queryPageResult" class="shared-query-result">
+              <div class="shared-query-result-meta">
+                <span>{{ queryPageResult.rowCount.toLocaleString() }} 行</span>
+                <span>{{ queryPageResult.elapsedMs }} ms</span>
+                <span v-if="queryPageResult.truncated">结果已按页面配置截断</span>
+              </div>
+              <SharedQueryTable
+                :result="queryPageResult"
+                :share-id="shareId"
+                :share-name="meta.name"
+                :label="activeQuery?.name ?? ''"
+                :busy="queryPageBusy"
+                @session-error="handleQuerySessionError"
+              />
+            </div>
+          </div>
         </section>
       </main>
     </template>

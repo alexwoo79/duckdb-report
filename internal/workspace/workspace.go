@@ -36,6 +36,7 @@ type Store struct {
 	Workflows       string
 	SourcesFile     string
 	WorkflowFile    string
+	QueryPagesFile  string
 	IncludeExamples bool
 }
 
@@ -80,6 +81,7 @@ func newStore(root string, exampleFS fs.FS, seedData bool) (*Store, error) {
 		Workflows:       filepath.Join(absolute, "workflows"),
 		SourcesFile:     filepath.Join(absolute, "sources.json"),
 		WorkflowFile:    filepath.Join(absolute, "workflows", "current.json"),
+		QueryPagesFile:  filepath.Join(absolute, "query-pages.json"),
 		IncludeExamples: seedData,
 	}
 	if err := os.MkdirAll(absolute, 0o755); err != nil {
@@ -238,6 +240,49 @@ func (s *Store) RemoveSource(source model.Source) error {
 
 func (s *Store) ClearSources() error {
 	return s.SaveSources(nil)
+}
+
+func (s *Store) LoadQueryPages() ([]model.QueryPage, error) {
+	data, err := os.ReadFile(s.QueryPagesFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return []model.QueryPage{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read query pages: %w", err)
+	}
+	var pages []model.QueryPage
+	if err := json.Unmarshal(data, &pages); err != nil {
+		return nil, fmt.Errorf("decode query pages: %w", err)
+	}
+	if pages == nil {
+		pages = []model.QueryPage{}
+	}
+	for index := range pages {
+		if pages[index].Parameters == nil {
+			pages[index].Parameters = []model.QueryPageParameter{}
+		}
+	}
+	return pages, nil
+}
+
+func (s *Store) SaveQueryPages(pages []model.QueryPage) error {
+	if pages == nil {
+		pages = []model.QueryPage{}
+	}
+	sort.SliceStable(pages, func(i, j int) bool {
+		if pages[i].UpdatedAt != pages[j].UpdatedAt {
+			return pages[i].UpdatedAt > pages[j].UpdatedAt
+		}
+		return strings.ToLower(pages[i].Name) < strings.ToLower(pages[j].Name)
+	})
+	data, err := json.MarshalIndent(pages, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode query pages: %w", err)
+	}
+	if err := os.WriteFile(s.QueryPagesFile, append(data, '\n'), 0o644); err != nil {
+		return fmt.Errorf("write query pages: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) ResolveExisting(value string) (string, error) {

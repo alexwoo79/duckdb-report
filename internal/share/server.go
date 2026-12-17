@@ -44,6 +44,7 @@ type shareMeta struct {
 	ReportFile    string               `json:"reportFile"`
 	DataUpdatedAt string               `json:"dataUpdatedAt"`
 	Datasets      []model.ShareDataset `json:"datasets"`
+	Queries       []model.ShareQuery   `json:"queries"`
 }
 
 func (m *Manager) router() *gin.Engine {
@@ -72,6 +73,8 @@ func (m *Manager) router() *gin.Engine {
 	api.GET("/datasets/:datasetId/schema", m.handleDatasetSchema)
 	api.POST("/datasets/:datasetId/query", m.handleDatasetQuery)
 	api.POST("/datasets/:datasetId/export", m.handleDatasetExport)
+	api.POST("/queries/:queryId/run", m.handleQueryRun)
+	api.POST("/exports/table", m.handleTableExport)
 	return engine
 }
 
@@ -350,11 +353,22 @@ func (m *Manager) handleShareMeta(c *gin.Context) {
 			Columns: append([]model.ShareColumn{}, dataset.Columns...),
 		})
 	}
+	queries := make([]model.ShareQuery, 0, len(record.Queries))
+	for _, query := range record.Queries {
+		queries = append(queries, model.ShareQuery{
+			ID:          query.ID,
+			Name:        query.Name,
+			Description: query.Description,
+			Parameters:  append([]model.QueryPageParameter{}, query.Parameters...),
+			MaxRows:     query.MaxRows,
+		})
+	}
 	meta := shareMeta{
 		Name:          record.Name,
 		ReportFile:    record.ReportFile,
 		DataUpdatedAt: record.DataUpdatedAt,
 		Datasets:      datasets,
+		Queries:       queries,
 	}
 	m.mu.Unlock()
 	c.JSON(http.StatusOK, meta)
@@ -410,6 +424,36 @@ func (m *Manager) handleDatasetQuery(c *gin.Context) {
 		c.JSON(http.StatusGatewayTimeout, gin.H{"error": "查询超时，请缩小筛选范围后重试"})
 	default:
 		slog.Error("shared dataset query failed", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询失败，请稍后重试"})
+	}
+}
+
+func (m *Manager) handleQueryRun(c *gin.Context) {
+	identity := c.MustGet(accessContextKey).(accessIdentity)
+	queryID := strings.TrimSpace(c.Param("queryId"))
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
+	var request shareQueryRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "查询参数格式无效"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), queryTimeout)
+	defer cancel()
+	result, err := m.runSharedQuery(ctx, identity.ShareID, queryID, request)
+	if err == nil {
+		c.JSON(http.StatusOK, result)
+		return
+	}
+	switch {
+	case errors.Is(err, errShareNotFound), errors.Is(err, errDatasetNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": "查询页面不存在"})
+	case errors.Is(err, errInvalidQuery):
+		message := strings.TrimPrefix(err.Error(), errInvalidQuery.Error()+": ")
+		c.JSON(http.StatusBadRequest, gin.H{"error": message})
+	case errors.Is(err, context.DeadlineExceeded):
+		c.JSON(http.StatusGatewayTimeout, gin.H{"error": "查询超时，请调整参数后重试"})
+	default:
+		slog.Error("shared query page failed", "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询失败，请稍后重试"})
 	}
 }

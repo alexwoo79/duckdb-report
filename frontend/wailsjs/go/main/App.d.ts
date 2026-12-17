@@ -12,6 +12,8 @@ export function CheckForUpdates():Promise<model.UpdateInfo>;
 
 export function DeleteInactiveShareRecipients(arg1:string):Promise<number>;
 
+export function DeleteQueryPage(arg1:string):Promise<void>;
+
 export function DeleteShare(arg1:string):Promise<void>;
 
 export function DeleteShareRecipient(arg1:string,arg2:string):Promise<void>;
@@ -82,7 +84,11 @@ export function RevokeShareRecipient(arg1:model.RevokeShareRecipientRequest):Pro
 
 export function RotateShareRecipientToken(arg1:string,arg2:string):Promise<model.ShareRecipientLink>;
 
+export function RunQueryPage(arg1:model.QueryPageRunRequest):Promise<model.QueryPageRunResult>;
+
 export function RunSQL(arg1:string,arg2:number,arg3:string):Promise<model.QueryResult>;
+
+export function RunSQLWithParams(arg1:string,arg2:number,arg3:string,arg4:Record<string, string>):Promise<model.QueryResult>;
 
 export function RunWorkflow(arg1:model.WorkflowRequest):Promise<model.WorkflowResult>;
 
@@ -91,6 +97,8 @@ export function SQLParserCompletions(arg1:string):Promise<Array<model.SQLParserS
 export function SaveOutput(arg1:string,arg2:string):Promise<string>;
 
 export function SaveQMDAs(arg1:string):Promise<model.FileContent>;
+
+export function SaveQueryPage(arg1:model.QueryPage):Promise<model.QueryPage>;
 
 export function SaveSQLAs(arg1:string):Promise<model.FileContent>;
 

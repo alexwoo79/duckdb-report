@@ -1,6 +1,13 @@
 export type PresetType = "datasource" | "sqlset" | "report" | "output";
 export type StepKind = "import" | "sql" | "render" | "export";
-export type ViewName = "workflow" | "data" | "sql" | "report" | "share" | "settings";
+export type ViewName =
+  | "workflow"
+  | "data"
+  | "query"
+  | "sql"
+  | "report"
+  | "share"
+  | "settings";
 
 export interface Preset {
   id: string;
@@ -160,6 +167,40 @@ export interface RunInfo {
   modifiedAt: number;
 }
 
+export type QueryPageParameterType =
+  | "text"
+  | "textarea"
+  | "number"
+  | "date"
+  | "select";
+
+export interface QueryPageParameter {
+  key: string;
+  label: string;
+  type: QueryPageParameterType;
+  required: boolean;
+  defaultValue: string;
+  placeholder: string;
+  options?: string[];
+}
+
+export interface QueryPage {
+  id: string;
+  name: string;
+  description: string;
+  sqlFile: string;
+  sql: string;
+  parameters: QueryPageParameter[];
+  maxRows: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface QueryPageRunResult extends QueryResult {
+  queryPageId: string;
+  resolvedSqlFile: string;
+}
+
 export interface Bootstrap {
   workspace: string;
   database: string;
@@ -171,6 +212,7 @@ export interface Bootstrap {
   tables: TableRef[];
   sources: DataSource[];
   runs: RunInfo[];
+  queryPages: QueryPage[];
   environment: Environment;
   settings: SettingsInfo;
 }
@@ -368,6 +410,14 @@ export interface ShareDataset {
   columns: ShareColumn[];
 }
 
+export interface ShareQuery {
+  id: string;
+  name: string;
+  description: string;
+  parameters: QueryPageParameter[];
+  maxRows: number;
+}
+
 export interface ShareRecipient {
   id: string;
   name: string;
@@ -388,6 +438,7 @@ export interface Share {
   disabled: boolean;
   passwordProtected: boolean;
   datasets: ShareDataset[];
+  queries: ShareQuery[];
   recipients: ShareRecipient[];
   createdAt: string;
   updatedAt: string;
@@ -443,7 +494,19 @@ export interface Backend {
   DeleteSource(source: DataSource): Promise<DataCatalog>;
   ResetUserData(): Promise<DataCatalog>;
   ListRuns(): Promise<RunInfo[]>;
+  SaveQueryPage(page: QueryPage): Promise<QueryPage>;
+  DeleteQueryPage(id: string): Promise<void>;
+  RunQueryPage(request: {
+    id: string;
+    params: Record<string, string>;
+  }): Promise<QueryPageRunResult>;
   RunSQL(query: string, limit: number, basePath: string): Promise<QueryResult>;
+  RunSQLWithParams(
+    query: string,
+    limit: number,
+    basePath: string,
+    params: Record<string, string>,
+  ): Promise<QueryResult>;
   WriteTableRow(request: TableWriteRequest): Promise<TableWriteResult>;
   LoadTableEditorInfo(table: TableRef): Promise<TableEditorInfo>;
   PreviewTableStructure(
@@ -496,6 +559,7 @@ export interface Backend {
     passwordEnabled: boolean;
     password: string;
     datasets: ShareDatasetSelection[];
+    queryIds: string[];
   }): Promise<Share>;
   RefreshShareData(shareId: string): Promise<Share>;
   DeleteShare(shareId: string): Promise<void>;

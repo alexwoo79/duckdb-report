@@ -22,6 +22,10 @@ export function DeleteInactiveShareRecipients(arg1) {
   return window['go']['main']['App']['DeleteInactiveShareRecipients'](arg1);
 }
 
+export function DeleteQueryPage(arg1) {
+  return window['go']['main']['App']['DeleteQueryPage'](arg1);
+}
+
 export function DeleteShare(arg1) {
   return window['go']['main']['App']['DeleteShare'](arg1);
 }
@@ -162,8 +166,16 @@ export function RotateShareRecipientToken(arg1, arg2) {
   return window['go']['main']['App']['RotateShareRecipientToken'](arg1, arg2);
 }
 
+export function RunQueryPage(arg1) {
+  return window['go']['main']['App']['RunQueryPage'](arg1);
+}
+
 export function RunSQL(arg1, arg2, arg3) {
   return window['go']['main']['App']['RunSQL'](arg1, arg2, arg3);
+}
+
+export function RunSQLWithParams(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['RunSQLWithParams'](arg1, arg2, arg3, arg4);
 }
 
 export function RunWorkflow(arg1) {
@@ -180,6 +192,10 @@ export function SaveOutput(arg1, arg2) {
 
 export function SaveQMDAs(arg1) {
   return window['go']['main']['App']['SaveQMDAs'](arg1);
+}
+
+export function SaveQueryPage(arg1) {
+  return window['go']['main']['App']['SaveQueryPage'](arg1);
 }
 
 export function SaveSQLAs(arg1) {

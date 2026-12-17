@@ -223,6 +223,10 @@ func (a *App) Bootstrap() (model.Bootstrap, error) {
 	if err != nil {
 		return model.Bootstrap{}, err
 	}
+	queryPages, err := a.store.LoadQueryPages()
+	if err != nil {
+		return model.Bootstrap{}, err
+	}
 	if tables == nil {
 		tables = []model.TableRef{}
 	}
@@ -245,6 +249,9 @@ func (a *App) Bootstrap() (model.Bootstrap, error) {
 	if runs == nil {
 		runs = []model.RunInfo{}
 	}
+	if queryPages == nil {
+		queryPages = []model.QueryPage{}
+	}
 	return model.Bootstrap{
 		Workspace:   a.store.Root,
 		Database:    a.store.Database,
@@ -256,6 +263,7 @@ func (a *App) Bootstrap() (model.Bootstrap, error) {
 		Tables:      tables,
 		Sources:     sources,
 		Runs:        runs,
+		QueryPages:  queryPages,
 		Environment: a.renderer.Environments(a.operationContext()),
 		Settings:    a.settingsInfoLocked(),
 	}, nil
@@ -567,6 +575,28 @@ func (a *App) ResetUserData() (model.DataCatalog, error) {
 }
 
 func (a *App) RunSQL(query string, limit int, basePath string) (model.QueryResult, error) {
+	return a.runSQL(query, limit, basePath, nil)
+}
+
+func (a *App) RunSQLWithParams(
+	query string,
+	limit int,
+	basePath string,
+	params map[string]string,
+) (model.QueryResult, error) {
+	values := make(map[string]any, len(params))
+	for key, value := range params {
+		values[key] = value
+	}
+	return a.runSQL(query, limit, basePath, values)
+}
+
+func (a *App) runSQL(
+	query string,
+	limit int,
+	basePath string,
+	params map[string]any,
+) (model.QueryResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.initErr != nil {
@@ -586,7 +616,7 @@ func (a *App) RunSQL(query string, limit int, basePath string) (model.QueryResul
 	}
 	ctx, cancel := context.WithTimeout(a.operationContext(), 3*time.Minute)
 	defer cancel()
-	return a.database.Query(ctx, expanded, limit)
+	return a.database.QueryWithNamed(ctx, expanded, limit, params)
 }
 
 func (a *App) WriteTableRow(
