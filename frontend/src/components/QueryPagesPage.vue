@@ -346,7 +346,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="query-pages-page">
+  <div class="query-pages-page view-panel">
     <header class="page-head compact-head">
       <div>
         <span class="eyebrow">PARAMETERIZED QUERY</span>
@@ -612,10 +612,8 @@ onBeforeUnmount(() => {
   gap: 12px;
   height: 100%;
   min-height: 0;
-  padding: 20px 24px 28px;
   overflow-x: hidden;
   overflow-y: auto;
-  scrollbar-gutter: stable;
 }
 
 .query-pages-layout {

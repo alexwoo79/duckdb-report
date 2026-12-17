@@ -1336,8 +1336,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .share-page {
-  width: min(1520px, 100%);
-  margin: 0 auto;
+  width: 100%;
+  min-width: 0;
 }
 
 .share-page-head {

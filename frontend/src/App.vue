@@ -111,9 +111,7 @@ const sources = computed(() => state.value?.sources ?? []);
 const runs = computed(() => state.value?.runs ?? []);
 const presets = computed(() => workflow.value?.presets ?? []);
 const runtimeParams = computed(() => workflow.value?.runtime ?? {});
-const logsVisible = computed(
-  () => logsOpen.value && activeView.value !== "share",
-);
+const logsVisible = computed(() => logsOpen.value);
 
 const selectedSQL = ref("");
 const sqlContent = ref("");
@@ -530,6 +528,43 @@ const latestRun = computed(() => runs.value[0] ?? null);
 const brandPrimary = computed(
   () => state.value?.settings.displayName || "DuckDB Report Studio",
 );
+const analysisFlowSteps: Array<{
+  number: string;
+  view: ViewName;
+  title: string;
+  description: string;
+}> = [
+  {
+    number: "01",
+    view: "data",
+    title: "导入与检查数据",
+    description: "导入 CSV / Excel 或连接数据库，在表编辑器中检查字段、结构与数据。",
+  },
+  {
+    number: "02",
+    view: "sql",
+    title: "SQL 分析",
+    description: "运行只读查询并沉淀结果表，逐步核查数据口径与质量问题。",
+  },
+  {
+    number: "03",
+    view: "report",
+    title: "生成报告",
+    description: "在 QMD 中编排分析内容，渲染可复用的 HTML 或 PDF 报告。",
+  },
+  {
+    number: "04",
+    view: "query",
+    title: "参数化查询",
+    description: "保存只读 SELECT / WITH 页面，按参数重复执行下钻查询。",
+  },
+  {
+    number: "05",
+    view: "share",
+    title: "局域网分享",
+    description: "发布报告、数据表和参数化查询，管理接收人与访问链接。",
+  },
+];
 const activeDocumentLabel = computed(() => {
   if (activeView.value === "report") return selectedTemplate.value || "临时报告";
   if (activeView.value === "sql") return selectedSQL.value || "临时 SQL";
@@ -2207,7 +2242,6 @@ onBeforeUnmount(() => {
           <AppIcon :name="theme === 'dark' ? 'sun' : 'moon'" />
         </button>
         <button
-          v-if="activeView !== 'settings' && activeView !== 'share'"
           class="icon-button"
           :class="{ active: inspectorOpen }"
           :title="inspectorOpen ? '收起右侧检查器' : '展开右侧检查器'"
@@ -2241,9 +2275,7 @@ onBeforeUnmount(() => {
       :style="{ '--sidebar-width': `${sidebarWidth}px` }"
       :class="{
         'logs-visible': logsVisible,
-        'settings-mode': activeView === 'settings',
-        'share-mode': activeView === 'share',
-        'inspector-hidden': !inspectorOpen || activeView === 'settings' || activeView === 'share',
+        'inspector-hidden': !inspectorOpen,
       }"
     >
       <nav class="activity-rail">
@@ -2266,7 +2298,6 @@ onBeforeUnmount(() => {
         </button>
         <div class="rail-spacer"></div>
         <button
-          v-if="activeView !== 'share'"
           class="rail-button"
           title="运行日志"
           @click="logsOpen = !logsOpen"
@@ -2299,7 +2330,7 @@ onBeforeUnmount(() => {
         </button>
       </nav>
 
-      <aside v-if="activeView !== 'share'" class="sidebar">
+      <aside class="sidebar">
         <div class="sidebar-heading">
           <div>
             <span class="eyebrow">EXPLORER</span>
@@ -2500,20 +2531,23 @@ onBeforeUnmount(() => {
 
         <section class="side-section analysis-flow-section">
           <div class="section-title">
-            <span>分析路径</span>
+            <span>工作路径</span>
           </div>
           <ol class="analysis-flow">
-            <li>
-              <span>01</span>
-              <div><strong>打开 SQL</strong><small>选择或新建源文件，确认输入表与结果表。</small></div>
-            </li>
-            <li>
-              <span>02</span>
-              <div><strong>手工运行</strong><small>逐段检查数据、质量问题和物化结果表。</small></div>
-            </li>
-            <li>
-              <span>03</span>
-              <div><strong>生成报告</strong><small>在 QMD 中编写分析代码，渲染 HTML 或 PDF。</small></div>
+            <li v-for="step in analysisFlowSteps" :key="step.view">
+              <button
+                type="button"
+                class="analysis-flow-item"
+                :class="{ active: activeView === step.view }"
+                :aria-current="activeView === step.view ? 'page' : undefined"
+                @click="activeView = step.view"
+              >
+                <span>{{ step.number }}</span>
+                <div>
+                  <strong>{{ step.title }}</strong>
+                  <small>{{ step.description }}</small>
+                </div>
+              </button>
             </li>
           </ol>
         </section>
@@ -2525,7 +2559,6 @@ onBeforeUnmount(() => {
       </aside>
 
       <div
-        v-if="activeView !== 'share'"
         class="sidebar-resizer"
         role="separator"
         aria-label="调整数据与分析资产栏宽度"
@@ -3320,11 +3353,7 @@ onBeforeUnmount(() => {
       </main>
 
       <button
-        v-if="
-          !inspectorOpen &&
-          activeView !== 'settings' &&
-          activeView !== 'share'
-        "
+        v-if="!inspectorOpen"
         type="button"
         class="inspector-restore-tab"
         title="展开工作区检查器"
@@ -3335,10 +3364,7 @@ onBeforeUnmount(() => {
         <span>检查器</span>
       </button>
 
-      <aside
-        v-if="inspectorOpen && activeView !== 'settings' && activeView !== 'share'"
-        class="inspector"
-      >
+      <aside v-if="inspectorOpen" class="inspector">
         <div class="inspector-head">
           <div>
             <span class="eyebrow">INSPECTOR</span>
@@ -3438,11 +3464,33 @@ onBeforeUnmount(() => {
           <button class="shortcut-row" @click="chooseDataFile">
             <AppIcon name="database" :size="15" /><span>导入数据 / 连接数据库</span><kbd>⌘ O</kbd>
           </button>
-          <button class="shortcut-row" @click="activeView = 'sql'">
+          <button
+            class="shortcut-row"
+            :class="{ active: activeView === 'sql' }"
+            @click="activeView = 'sql'"
+          >
             <AppIcon name="terminal" :size="15" /><span>打开 SQL 编辑器</span><kbd>⌘ 2</kbd>
           </button>
-          <button class="shortcut-row" @click="activeView = 'report'">
+          <button
+            class="shortcut-row"
+            :class="{ active: activeView === 'report' }"
+            @click="activeView = 'report'"
+          >
             <AppIcon name="report" :size="15" /><span>生成报告</span>
+          </button>
+          <button
+            class="shortcut-row"
+            :class="{ active: activeView === 'query' }"
+            @click="activeView = 'query'"
+          >
+            <AppIcon name="search" :size="15" /><span>打开参数化查询</span>
+          </button>
+          <button
+            class="shortcut-row"
+            :class="{ active: activeView === 'share' }"
+            @click="activeView = 'share'"
+          >
+            <AppIcon name="share" :size="15" /><span>管理局域网分享</span>
           </button>
         </section>
       </aside>
