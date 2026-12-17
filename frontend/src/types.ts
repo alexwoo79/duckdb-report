@@ -355,6 +355,8 @@ export interface ShareDatasetCandidate {
 export interface ShareSourceInfo {
   runId: string;
   reportFile: string;
+  reportRenderedAt: string;
+  dataSnapshotAt: string;
   datasets: ShareDatasetCandidate[];
 }
 
@@ -382,6 +384,7 @@ export interface Share {
   name: string;
   runId: string;
   reportFile: string;
+  reportRenderedAt: string;
   disabled: boolean;
   passwordProtected: boolean;
   datasets: ShareDataset[];

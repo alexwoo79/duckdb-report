@@ -312,6 +312,86 @@ func TestSaveShareMaterializesOnlySelectedDatasets(t *testing.T) {
 	}
 }
 
+func TestReportShareUsesLiveWorkspaceDatasets(t *testing.T) {
+	fixture := newShareFixture(t)
+	if _, err := fixture.database.Query(
+		context.Background(),
+		`
+			CREATE TABLE latest_metrics (id INTEGER, metric VARCHAR);
+			INSERT INTO latest_metrics VALUES (1, 'fresh'), (2, 'current');
+		`,
+		100,
+	); err != nil {
+		t.Fatal(err)
+	}
+	runDir, err := fixture.store.RunDir(fixture.runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := sql.Open("duckdb", readOnlyDSN(filepath.Join(runDir, "analysis.duckdb")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshotTables int
+	if err := snapshot.QueryRow(
+		`SELECT count(*) FROM information_schema.tables WHERE table_name = 'latest_metrics'`,
+	).Scan(&snapshotTables); err != nil {
+		snapshot.Close()
+		t.Fatal(err)
+	}
+	snapshot.Close()
+	if snapshotTables != 0 {
+		t.Fatal("fixture report snapshot unexpectedly contains the table created afterward")
+	}
+
+	info, err := fixture.manager.InspectShareSource(context.Background(), fixture.runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundLatest := false
+	for _, candidate := range info.Datasets {
+		if candidate.Name == "latest_metrics" {
+			foundLatest = len(candidate.Columns) == 2
+		}
+	}
+	if !foundLatest {
+		t.Fatalf("latest workspace table was not offered when a report is selected: %#v", info.Datasets)
+	}
+	if _, err := time.Parse(time.RFC3339, info.ReportRenderedAt); err != nil {
+		t.Fatalf("reportRenderedAt = %q: %v", info.ReportRenderedAt, err)
+	}
+	if _, err := time.Parse(time.RFC3339, info.DataSnapshotAt); err != nil {
+		t.Fatalf("dataSnapshotAt = %q: %v", info.DataSnapshotAt, err)
+	}
+
+	saved, err := fixture.manager.SaveShare(context.Background(), model.SaveShareRequest{
+		Name:  "报告与最新数据",
+		RunID: fixture.runID,
+		Datasets: []model.ShareDatasetSelection{
+			{Schema: "main", Name: "latest_metrics"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.ReportFile != "report.html" || saved.ReportRenderedAt == "" ||
+		saved.DataUpdatedAt == "" || len(saved.Datasets) != 1 {
+		t.Fatalf("saved share = %#v", saved)
+	}
+	result, err := fixture.manager.queryDataset(
+		context.Background(),
+		saved.ID,
+		saved.Datasets[0].ID,
+		queryRequest{Page: 1, PageSize: 50},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Total != 2 {
+		t.Fatalf("saved report share data total = %d, want 2", result.Total)
+	}
+}
+
 func TestDataOnlyShareWithoutReport(t *testing.T) {
 	fixture := newShareFixture(t)
 	fixture.start(t)
@@ -949,7 +1029,10 @@ func TestRefreshShareDataUsesLiveWorkspaceSnapshot(t *testing.T) {
 	}
 	if _, err := fixture.database.Query(
 		context.Background(),
-		`INSERT INTO orders VALUES (5, 'Dana', 99.00, 'paid', '90%')`,
+		`
+			INSERT INTO orders VALUES (5, 'Dana', 99.00, 'paid', '90%');
+			CREATE TABLE added_after_publish AS SELECT 1 AS id;
+		`,
 		10,
 	); err != nil {
 		t.Fatal(err)
@@ -960,6 +1043,9 @@ func TestRefreshShareDataUsesLiveWorkspaceSnapshot(t *testing.T) {
 	}
 	if refreshed.DataUpdatedAt == saved.DataUpdatedAt {
 		t.Fatal("refresh did not update DataUpdatedAt")
+	}
+	if len(refreshed.Datasets) != 1 || refreshed.Datasets[0].Name != "orders" {
+		t.Fatalf("refresh changed authorized datasets: %#v", refreshed.Datasets)
 	}
 	result, err := fixture.manager.queryDataset(
 		context.Background(),

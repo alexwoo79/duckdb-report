@@ -403,7 +403,7 @@ func (m *Manager) SaveShare(ctx context.Context, request model.SaveShareRequest)
 	}
 
 	var reportFile string
-	var snapshot string
+	var reportRenderedAt string
 	if runID != "" {
 		runDir, err := store.RunDir(runID)
 		if err != nil {
@@ -413,17 +413,15 @@ func (m *Manager) SaveShare(ctx context.Context, request model.SaveShareRequest)
 		if err != nil {
 			return model.Share{}, err
 		}
-		snapshot = filepath.Join(runDir, "analysis.duckdb")
-		if _, err := os.Stat(snapshot); err != nil {
-			return model.Share{}, fmt.Errorf("报告快照不可用，请先重新渲染 HTML 报告：%w", err)
-		}
-	} else if database == nil {
+		reportRenderedAt = fileModifiedAt(filepath.Join(runDir, reportFile))
+	}
+	if len(request.Datasets) > 0 && database == nil {
 		return model.Share{}, errors.New("DuckDB 服务不可用")
 	}
 
 	m.dataMu.Lock()
 	temporarySnapshot := ""
-	if runID == "" {
+	if len(request.Datasets) > 0 {
 		targetDir := m.shareDataDir(id)
 		if err := os.MkdirAll(targetDir, 0o700); err != nil {
 			m.dataMu.Unlock()
@@ -440,9 +438,8 @@ func (m *Manager) SaveShare(ctx context.Context, request model.SaveShareRequest)
 			m.dataMu.Unlock()
 			return model.Share{}, fmt.Errorf("创建当前工作库快照: %w", err)
 		}
-		snapshot = temporarySnapshot
 	}
-	datasets, _, err := m.materializeLocked(ctx, id, snapshot, request.Datasets)
+	datasets, _, err := m.materializeLocked(ctx, id, temporarySnapshot, request.Datasets)
 	if temporarySnapshot != "" {
 		_ = os.Remove(temporarySnapshot)
 	}
@@ -476,6 +473,7 @@ func (m *Manager) SaveShare(ctx context.Context, request model.SaveShareRequest)
 	record.Name = name
 	record.RunID = runID
 	record.ReportFile = reportFile
+	record.ReportRenderedAt = reportRenderedAt
 	record.PasswordHash = passwordHash
 	record.Datasets = datasets
 	record.UpdatedAt = now

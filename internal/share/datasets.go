@@ -32,54 +32,61 @@ func (m *Manager) InspectShareSource(ctx context.Context, runID string) (model.S
 	if err != nil {
 		return model.ShareSourceInfo{}, err
 	}
-	snapshot := filepath.Join(runDir, "analysis.duckdb")
-	if _, err := os.Stat(snapshot); err != nil {
-		return model.ShareSourceInfo{}, fmt.Errorf("报告快照不可用，请先重新渲染 HTML 报告：%w", err)
-	}
-	datasets, err := inspectSnapshot(ctx, snapshot)
+	datasets, dataSnapshotAt, err := m.inspectWorkspaceShareSource(ctx)
 	if err != nil {
 		return model.ShareSourceInfo{}, err
 	}
 	return model.ShareSourceInfo{
-		RunID:      strings.TrimSpace(runID),
-		ReportFile: reportFile,
-		Datasets:   datasets,
+		RunID:            strings.TrimSpace(runID),
+		ReportFile:       reportFile,
+		ReportRenderedAt: fileModifiedAt(filepath.Join(runDir, reportFile)),
+		DataSnapshotAt:   dataSnapshotAt,
+		Datasets:         datasets,
 	}, nil
 }
 
 func (m *Manager) InspectWorkspaceShareSource(ctx context.Context) (model.ShareSourceInfo, error) {
+	datasets, dataSnapshotAt, err := m.inspectWorkspaceShareSource(ctx)
+	if err != nil {
+		return model.ShareSourceInfo{}, err
+	}
+	return model.ShareSourceInfo{
+		DataSnapshotAt: dataSnapshotAt,
+		Datasets:       datasets,
+	}, nil
+}
+
+func (m *Manager) inspectWorkspaceShareSource(ctx context.Context) ([]model.ShareDatasetCandidate, string, error) {
 	m.mu.Lock()
 	if m.initErr != nil {
 		err := m.initErr
 		m.mu.Unlock()
-		return model.ShareSourceInfo{}, err
+		return nil, "", err
 	}
 	database := m.database
 	dataRoot := m.dataRoot
 	m.mu.Unlock()
 	if database == nil {
-		return model.ShareSourceInfo{}, errors.New("DuckDB 服务不可用")
+		return nil, "", errors.New("DuckDB 服务不可用")
 	}
 	if err := os.MkdirAll(dataRoot, 0o700); err != nil {
-		return model.ShareSourceInfo{}, fmt.Errorf("创建分享数据目录: %w", err)
+		return nil, "", fmt.Errorf("创建分享数据目录: %w", err)
 	}
 	suffix, err := newIdentifier("")
 	if err != nil {
-		return model.ShareSourceInfo{}, err
+		return nil, "", err
 	}
 	snapshot := filepath.Join(dataRoot, "inspect-"+suffix+".duckdb")
 	defer os.Remove(snapshot)
 	if err := database.Snapshot(ctx, snapshot); err != nil {
 		_ = os.Remove(snapshot)
-		return model.ShareSourceInfo{}, fmt.Errorf("创建当前工作库快照: %w", err)
+		return nil, "", fmt.Errorf("创建当前工作库快照: %w", err)
 	}
 	datasets, err := inspectSnapshot(ctx, snapshot)
 	if err != nil {
-		return model.ShareSourceInfo{}, err
+		return nil, "", err
 	}
-	return model.ShareSourceInfo{
-		Datasets: datasets,
-	}, nil
+	return datasets, time.Now().UTC().Format(time.RFC3339), nil
 }
 
 func reportFileInRun(runDir string) (string, error) {
@@ -93,14 +100,22 @@ func reportFileInRun(runDir string) (string, error) {
 	return filepath.Base(matches[0]), nil
 }
 
+func fileModifiedAt(path string) string {
+	info, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	return info.ModTime().UTC().Format(time.RFC3339)
+}
+
 func inspectSnapshot(ctx context.Context, path string) ([]model.ShareDatasetCandidate, error) {
 	db, err := sql.Open("duckdb", readOnlyDSN(path))
 	if err != nil {
-		return nil, fmt.Errorf("打开报告快照: %w", err)
+		return nil, fmt.Errorf("打开数据快照: %w", err)
 	}
 	defer db.Close()
 	if err := db.PingContext(ctx); err != nil {
-		return nil, fmt.Errorf("连接报告快照: %w", err)
+		return nil, fmt.Errorf("连接数据快照: %w", err)
 	}
 	rows, err := db.QueryContext(ctx, `
 		SELECT
@@ -180,6 +195,18 @@ func (m *Manager) materializeLocked(
 	sourcePath string,
 	selections []model.ShareDatasetSelection,
 ) ([]model.ShareDataset, string, error) {
+	targetDir := m.shareDataDir(shareID)
+	target := shareDatabasePath(targetDir)
+	resolved := make([]model.ShareDataset, 0, len(selections))
+	if len(selections) == 0 {
+		if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, "", fmt.Errorf("移除旧分享数据: %w", err)
+		}
+		return resolved, "", nil
+	}
+	if strings.TrimSpace(sourcePath) == "" {
+		return nil, "", errors.New("数据快照不可用")
+	}
 	candidates, err := inspectSnapshot(ctx, sourcePath)
 	if err != nil {
 		return nil, "", err
@@ -189,12 +216,11 @@ func (m *Manager) materializeLocked(
 		candidateIndex[candidate.Schema+"\x00"+candidate.Name] = candidate
 	}
 	seen := make(map[string]struct{}, len(selections))
-	resolved := make([]model.ShareDataset, 0, len(selections))
 	for _, selection := range selections {
 		key := selection.Schema + "\x00" + selection.Name
 		candidate, ok := candidateIndex[key]
 		if !ok {
-			return nil, "", fmt.Errorf("报告快照中不存在数据表 %s.%s", selection.Schema, selection.Name)
+			return nil, "", fmt.Errorf("当前工作库快照中不存在数据表 %s.%s", selection.Schema, selection.Name)
 		}
 		id := datasetIdentifier(candidate.Schema, candidate.Name)
 		if _, exists := seen[id]; exists {
@@ -213,14 +239,6 @@ func (m *Manager) materializeLocked(
 		})
 	}
 
-	targetDir := m.shareDataDir(shareID)
-	target := shareDatabasePath(targetDir)
-	if len(resolved) == 0 {
-		if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, "", fmt.Errorf("移除旧分享数据: %w", err)
-		}
-		return resolved, "", nil
-	}
 	if err := os.MkdirAll(targetDir, 0o700); err != nil {
 		return nil, "", fmt.Errorf("创建分享数据目录: %w", err)
 	}
@@ -322,6 +340,7 @@ func (m *Manager) refreshShare(ctx context.Context, id string) error {
 	}
 	current.Datasets = datasets
 	current.DataUpdatedAt = updatedAt
+	current.ReportRenderedAt = m.shareReportRenderedAt(current)
 	current.UpdatedAt = updatedAt
 	if err := m.persistLocked(); err != nil {
 		return err

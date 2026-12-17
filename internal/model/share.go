@@ -19,9 +19,11 @@ type ShareDatasetCandidate struct {
 }
 
 type ShareSourceInfo struct {
-	RunID      string                  `json:"runId"`
-	ReportFile string                  `json:"reportFile"`
-	Datasets   []ShareDatasetCandidate `json:"datasets"`
+	RunID            string                  `json:"runId"`
+	ReportFile       string                  `json:"reportFile"`
+	ReportRenderedAt string                  `json:"reportRenderedAt"`
+	DataSnapshotAt   string                  `json:"dataSnapshotAt"`
+	Datasets         []ShareDatasetCandidate `json:"datasets"`
 }
 
 type ShareDataset struct {
@@ -48,6 +50,7 @@ type Share struct {
 	Name              string           `json:"name"`
 	RunID             string           `json:"runId"`
 	ReportFile        string           `json:"reportFile"`
+	ReportRenderedAt  string           `json:"reportRenderedAt"`
 	Disabled          bool             `json:"disabled"`
 	PasswordProtected bool             `json:"passwordProtected"`
 	Datasets          []ShareDataset   `json:"datasets"`

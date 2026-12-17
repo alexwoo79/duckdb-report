@@ -769,6 +769,7 @@ export namespace model {
 	    name: string;
 	    runId: string;
 	    reportFile: string;
+	    reportRenderedAt: string;
 	    disabled: boolean;
 	    passwordProtected: boolean;
 	    datasets: ShareDataset[];
@@ -787,6 +788,7 @@ export namespace model {
 	        this.name = source["name"];
 	        this.runId = source["runId"];
 	        this.reportFile = source["reportFile"];
+	        this.reportRenderedAt = source["reportRenderedAt"];
 	        this.disabled = source["disabled"];
 	        this.passwordProtected = source["passwordProtected"];
 	        this.datasets = this.convertValues(source["datasets"], ShareDataset);
@@ -909,6 +911,8 @@ export namespace model {
 	export class ShareSourceInfo {
 	    runId: string;
 	    reportFile: string;
+	    reportRenderedAt: string;
+	    dataSnapshotAt: string;
 	    datasets: ShareDatasetCandidate[];
 	
 	    static createFrom(source: any = {}) {
@@ -919,6 +923,8 @@ export namespace model {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.runId = source["runId"];
 	        this.reportFile = source["reportFile"];
+	        this.reportRenderedAt = source["reportRenderedAt"];
+	        this.dataSnapshotAt = source["dataSnapshotAt"];
 	        this.datasets = this.convertValues(source["datasets"], ShareDatasetCandidate);
 	    }
 	

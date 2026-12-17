@@ -33,6 +33,7 @@ type persistedShare struct {
 	Name             string               `json:"name"`
 	RunID            string               `json:"runId"`
 	ReportFile       string               `json:"reportFile"`
+	ReportRenderedAt string               `json:"reportRenderedAt,omitempty"`
 	Disabled         bool                 `json:"disabled,omitempty"`
 	PasswordHash     string               `json:"passwordHash,omitempty"`
 	PasswordRevision string               `json:"passwordRevision,omitempty"`
@@ -169,6 +170,7 @@ func (m *Manager) shareViewLocked(record *persistedShare) model.Share {
 		Name:              record.Name,
 		RunID:             record.RunID,
 		ReportFile:        record.ReportFile,
+		ReportRenderedAt:  m.shareReportRenderedAt(record),
 		Disabled:          record.Disabled,
 		PasswordProtected: strings.TrimSpace(record.PasswordHash) != "",
 		Datasets:          datasets,
@@ -177,6 +179,24 @@ func (m *Manager) shareViewLocked(record *persistedShare) model.Share {
 		UpdatedAt:         record.UpdatedAt,
 		DataUpdatedAt:     record.DataUpdatedAt,
 	}
+}
+
+func (m *Manager) shareReportRenderedAt(record *persistedShare) string {
+	if m.store != nil && strings.TrimSpace(record.RunID) != "" {
+		runDir, err := m.store.RunDir(strings.TrimSpace(record.RunID))
+		if err == nil {
+			reportFile := strings.TrimSpace(record.ReportFile)
+			if reportFile == "" {
+				reportFile, _ = reportFileInRun(runDir)
+			}
+			if reportFile != "" {
+				if renderedAt := fileModifiedAt(filepath.Join(runDir, reportFile)); renderedAt != "" {
+					return renderedAt
+				}
+			}
+		}
+	}
+	return strings.TrimSpace(record.ReportRenderedAt)
 }
 
 func grantStatus(grant persistedGrant, now time.Time) string {

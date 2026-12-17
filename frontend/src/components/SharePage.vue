@@ -44,6 +44,8 @@ const password = ref("");
 const candidates = ref<ShareDatasetCandidate[]>([]);
 const selectedKeys = ref<string[]>([]);
 const inspectedRunId = ref("");
+const sourceReportRenderedAt = ref("");
+const sourceDataSnapshotAt = ref("");
 
 const recipientName = ref("");
 const recipientExpires = ref("");
@@ -145,6 +147,8 @@ async function newShare() {
   candidates.value = [];
   selectedKeys.value = [];
   inspectedRunId.value = "";
+  sourceReportRenderedAt.value = "";
+  sourceDataSnapshotAt.value = "";
   lastLink.value = null;
   recipientNotice.value = null;
   pendingRecipientAction.value = null;
@@ -163,6 +167,8 @@ async function editShare(share: Share) {
   passwordEnabled.value = share.passwordProtected;
   password.value = "";
   candidates.value = [];
+  sourceReportRenderedAt.value = "";
+  sourceDataSnapshotAt.value = "";
   lastLink.value = null;
   recipientNotice.value = null;
   pendingRecipientAction.value = null;
@@ -191,6 +197,8 @@ async function inspectRun(preselect?: string[]) {
   const targetRun = runId.value;
   candidates.value = [];
   inspectedRunId.value = "";
+  sourceReportRenderedAt.value = "";
+  sourceDataSnapshotAt.value = "";
   busy.value = "inspect";
   error.value = "";
   try {
@@ -200,6 +208,8 @@ async function inspectRun(preselect?: string[]) {
     if (sequence !== inspectSequence || runId.value !== targetRun) return;
     candidates.value = info.datasets;
     inspectedRunId.value = targetRun || "workspace";
+    sourceReportRenderedAt.value = info.reportRenderedAt || "";
+    sourceDataSnapshotAt.value = info.dataSnapshotAt || "";
     const available = new Set(info.datasets.map(datasetKey));
     if (preselect) {
       selectedKeys.value = preselect.filter((key) => available.has(key));
@@ -208,7 +218,7 @@ async function inspectRun(preselect?: string[]) {
     }
     if (info.datasets.length === 0) {
       error.value = targetRun
-        ? "该报告快照中没有可分享的数据表，仍可只分享 HTML 报告。"
+        ? "当前工作库中没有可分享的数据表，仍可只分享 HTML 报告。"
         : "当前工作库中没有可分享的数据表。";
     }
   } catch (caught) {
@@ -303,10 +313,12 @@ async function saveShare() {
     });
     editingId.value = saved.id;
     shareName.value = saved.name;
+    sourceReportRenderedAt.value = saved.reportRenderedAt || "";
+    sourceDataSnapshotAt.value = saved.dataUpdatedAt || "";
     passwordEnabled.value = saved.passwordProtected;
     password.value = "";
     await loadState();
-    feedback.value = `“${saved.name}”已保存，包含 ${saved.datasets.length} 个数据表${
+    feedback.value = `“${saved.name}”已保存，${saved.reportFile ? "含报告" : "仅数据表"}，包含 ${saved.datasets.length} 个数据表${
       saved.passwordProtected ? "，已启用访问密码" : ""
     }。`;
   } catch (caught) {
@@ -324,6 +336,7 @@ async function refreshData() {
   feedback.value = "";
   try {
     const refreshed = await backend().RefreshShareData(share.id);
+    sourceDataSnapshotAt.value = refreshed.dataUpdatedAt || sourceDataSnapshotAt.value;
     await loadState();
     feedback.value = `已从当前工作库刷新 ${refreshed.datasets.length} 个数据表，报告 HTML 保持不变。`;
   } catch (caught) {
@@ -924,7 +937,9 @@ onBeforeUnmount(() => {
               <span>
                 <strong>{{ share.name }}</strong>
                 <small>
-                  {{ share.datasets.length }} 个数据表 · {{ share.recipients.length }} 位接收人 ·
+                  {{ share.reportFile ? "含报告" : "仅数据表" }} ·
+                  {{ share.datasets.length }} 个数据表 ·
+                  {{ share.recipients.length }} 位接收人 ·
                   {{ share.passwordProtected ? "已设密码" : "无密码" }} ·
                   {{ share.disabled ? "已停止" : "运行中" }}
                 </small>
@@ -992,6 +1007,17 @@ onBeforeUnmount(() => {
             <p v-if="!runId" class="share-hint">
               未选择报告时，将从当前工作库创建独立数据快照，只分享所选数据表，不包含报告 HTML。
             </p>
+            <p v-else class="share-hint">
+              所选报告只决定分享的 HTML；下方数据表始终来自当前工作库快照。
+            </p>
+            <div v-if="runId || sourceDataSnapshotAt || busy === 'inspect'" class="share-source-times">
+              <span v-if="runId">
+                报告渲染：{{ sourceReportRenderedAt ? formatDate(sourceReportRenderedAt) : "读取中…" }}
+              </span>
+              <span>
+                工作库数据快照：{{ sourceDataSnapshotAt ? formatDate(sourceDataSnapshotAt) : "读取中…" }}
+              </span>
+            </div>
 
             <div class="share-dataset-head">
               <span>授权数据表</span>
@@ -1008,7 +1034,7 @@ onBeforeUnmount(() => {
               </label>
             </div>
             <div v-else-if="inspectedRunId" class="share-empty">
-              报告快照中没有数据表；仍可只分享 HTML 报告。
+              {{ runId ? "当前工作库中没有可分享的数据表；仍可只分享 HTML 报告。" : "当前工作库中没有可分享的数据表。" }}
             </div>
 
             <div class="share-actions-row">
@@ -1068,12 +1094,14 @@ onBeforeUnmount(() => {
               </template>
             </div>
             <p v-if="currentShare" class="share-hint">
+              已保存数据快照：{{ currentShare.dataUpdatedAt ? formatDate(currentShare.dataUpdatedAt) : "未知" }}。
               <template v-if="currentShare.runId">
                 当前 HTML 来自报告运行记录；刷新数据会从工作库生成新快照，仅替换可查询数据，不重新渲染报告。
               </template>
               <template v-else>
                 当前为纯数据表分享；刷新数据会从工作库重新生成独立快照。
               </template>
+              新建表需勾选并点击“更新分享设置”后才会授权。
             </p>
           </section>
 
@@ -1626,6 +1654,20 @@ onBeforeUnmount(() => {
 
 .share-inline-warning {
   color: var(--orange);
+}
+
+.share-source-times {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 9px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--subtle);
+  font-size: calc(9px * var(--ui-font-scale));
+  line-height: 1.5;
 }
 
 .share-actions-row {

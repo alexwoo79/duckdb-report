@@ -78,6 +78,10 @@ export function InspectWorkspaceShareSource() {
   return window['go']['main']['App']['InspectWorkspaceShareSource']();
 }
 
+export function ListRuns() {
+  return window['go']['main']['App']['ListRuns']();
+}
+
 export function ListSQLCompletionFiles() {
   return window['go']['main']['App']['ListSQLCompletionFiles']();
 }

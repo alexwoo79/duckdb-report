@@ -40,6 +40,8 @@ export function InspectShareSource(arg1:string):Promise<model.ShareSourceInfo>;
 
 export function InspectWorkspaceShareSource():Promise<model.ShareSourceInfo>;
 
+export function ListRuns():Promise<Array<model.RunInfo>>;
+
 export function ListSQLCompletionFiles():Promise<Array<string>>;
 
 export function ListSheets(arg1:string):Promise<Array<string>>;
