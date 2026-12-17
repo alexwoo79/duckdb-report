@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { backend, errorMessage } from "../api";
 import type {
   RunInfo,
@@ -14,10 +14,12 @@ import AppIcon from "./AppIcon.vue";
 const props = defineProps<{
   runs: RunInfo[];
   activeRunId: string;
+  refreshRuns: () => Promise<void>;
 }>();
 
 const state = ref<ShareState | null>(null);
 const loading = ref(true);
+const refreshingPage = ref(false);
 const busy = ref<
   | ""
   | "service"
@@ -56,6 +58,8 @@ const deleteConfirmOpen = ref(false);
 const bulkDeleteConfirmOpen = ref(false);
 
 let stopShareEvents: (() => void) | undefined;
+let inspectSequence = 0;
+let pendingRunSourceRefresh = false;
 
 const htmlRuns = computed(() =>
   props.runs.filter((run) => Boolean(run.htmlPath)),
@@ -183,16 +187,17 @@ async function selectShareById(id: string) {
 }
 
 async function inspectRun(preselect?: string[]) {
+  const sequence = ++inspectSequence;
+  const targetRun = runId.value;
   candidates.value = [];
   inspectedRunId.value = "";
   busy.value = "inspect";
   error.value = "";
   try {
-    const targetRun = runId.value;
     const info = targetRun
       ? await backend().InspectShareSource(targetRun)
       : await backend().InspectWorkspaceShareSource();
-    if (runId.value !== targetRun) return;
+    if (sequence !== inspectSequence || runId.value !== targetRun) return;
     candidates.value = info.datasets;
     inspectedRunId.value = targetRun || "workspace";
     const available = new Set(info.datasets.map(datasetKey));
@@ -207,9 +212,10 @@ async function inspectRun(preselect?: string[]) {
         : "当前工作库中没有可分享的数据表。";
     }
   } catch (caught) {
+    if (sequence !== inspectSequence || runId.value !== targetRun) return;
     error.value = errorMessage(caught);
   } finally {
-    busy.value = "";
+    if (sequence === inspectSequence && busy.value === "inspect") busy.value = "";
   }
 }
 
@@ -217,6 +223,23 @@ async function onRunChange() {
   selectedKeys.value = [];
   inspectedRunId.value = "";
   await inspectRun([]);
+}
+
+async function refreshSharePage() {
+  if (refreshingPage.value) return;
+  refreshingPage.value = true;
+  pendingRunSourceRefresh = false;
+  error.value = "";
+  feedback.value = "";
+  try {
+    await props.refreshRuns();
+    await loadState();
+    await inspectRun();
+  } catch (caught) {
+    error.value = errorMessage(caught);
+  } finally {
+    refreshingPage.value = false;
+  }
 }
 
 async function startService() {
@@ -708,6 +731,24 @@ function recipientStatus(recipient: ShareRecipient): string {
   return "有效";
 }
 
+watch(
+  () => props.runs,
+  () => {
+    if (refreshingPage.value) return;
+    if (busy.value) {
+      pendingRunSourceRefresh = true;
+      return;
+    }
+    void inspectRun();
+  },
+);
+
+watch(busy, (next) => {
+  if (next || !pendingRunSourceRefresh || refreshingPage.value) return;
+  pendingRunSourceRefresh = false;
+  void inspectRun();
+});
+
 onMounted(async () => {
   stopShareEvents = window.runtime?.EventsOn<ShareState>(
     "share:stateChanged",
@@ -739,8 +780,14 @@ onBeforeUnmount(() => {
         <span class="share-status" :class="{ running }">
           {{ running ? "服务运行中" : "服务未启动" }}
         </span>
-        <button type="button" class="ghost-button" :disabled="serviceBusy" @click="loadState()">
-          <AppIcon name="refresh" :size="14" /> 刷新状态
+        <button
+          type="button"
+          class="ghost-button"
+          :disabled="serviceBusy || refreshingPage"
+          @click="refreshSharePage"
+        >
+          <AppIcon name="refresh" :size="14" />
+          {{ refreshingPage ? "正在刷新…" : "刷新状态" }}
         </button>
       </div>
     </header>

@@ -422,12 +422,16 @@ func (s *Store) ListRuns() ([]model.RunInfo, error) {
 		if err != nil {
 			continue
 		}
-		run := model.RunInfo{ID: entry.Name(), Name: entry.Name(), ModifiedAt: info.ModTime().Unix()}
+		modifiedAt := info.ModTime()
+		run := model.RunInfo{ID: entry.Name(), Name: entry.Name()}
 		for _, extension := range []string{".html", ".pdf"} {
 			matches, _ := filepath.Glob(filepath.Join(dir, "report*"+extension))
 			sort.Strings(matches)
 			if len(matches) == 0 {
 				continue
+			}
+			if fileInfo, err := os.Stat(matches[0]); err == nil && fileInfo.ModTime().After(modifiedAt) {
+				modifiedAt = fileInfo.ModTime()
 			}
 			path := s.Relative(matches[0])
 			if extension == ".html" {
@@ -436,6 +440,10 @@ func (s *Store) ListRuns() ([]model.RunInfo, error) {
 				run.PDFPath = path
 			}
 		}
+		if fileInfo, err := os.Stat(filepath.Join(dir, "analysis.duckdb")); err == nil && fileInfo.ModTime().After(modifiedAt) {
+			modifiedAt = fileInfo.ModTime()
+		}
+		run.ModifiedAt = modifiedAt.Unix()
 		result = append(result, run)
 	}
 	sort.Slice(result, func(i, j int) bool {

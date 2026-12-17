@@ -25,13 +25,14 @@ type FileWatcher struct {
 	root         string
 	sqlRoot      string
 	templateRoot string
+	runsRoot     string
 	watcher      *fsnotify.Watcher
 	events       chan model.WorkspaceFileEvent
 	done         chan struct{}
 	closeOnce    sync.Once
 }
 
-func NewFileWatcher(root, sqlRoot, templateRoot string) (*FileWatcher, error) {
+func NewFileWatcher(root, sqlRoot, templateRoot, runsRoot string) (*FileWatcher, error) {
 	native, err := fsnotify.NewWatcher()
 	if err != nil {
 		return nil, fmt.Errorf("create workspace file watcher: %w", err)
@@ -40,6 +41,7 @@ func NewFileWatcher(root, sqlRoot, templateRoot string) (*FileWatcher, error) {
 		root:         filepath.Clean(root),
 		sqlRoot:      filepath.Clean(sqlRoot),
 		templateRoot: filepath.Clean(templateRoot),
+		runsRoot:     filepath.Clean(runsRoot),
 		watcher:      native,
 		events:       make(chan model.WorkspaceFileEvent, 64),
 		done:         make(chan struct{}),
@@ -48,7 +50,7 @@ func NewFileWatcher(root, sqlRoot, templateRoot string) (*FileWatcher, error) {
 		native.Close()
 		return nil, fmt.Errorf("watch workspace root: %w", err)
 	}
-	for _, directory := range []string{watcher.sqlRoot, watcher.templateRoot} {
+	for _, directory := range []string{watcher.sqlRoot, watcher.templateRoot, watcher.runsRoot} {
 		if err := watcher.addDirectoryTree(directory); err != nil {
 			native.Close()
 			return nil, err
@@ -87,10 +89,13 @@ func (w *FileWatcher) run() {
 			}
 			if event.Op&fsnotify.Create != 0 {
 				if info, err := os.Stat(event.Name); err == nil && info.IsDir() {
-					if w.isManagedDirectory(event.Name) {
-						_ = w.addDirectoryTree(event.Name)
+					if !w.isManagedDirectory(event.Name) {
+						continue
 					}
-					continue
+					_ = w.addDirectoryTree(event.Name)
+					if _, _, ok := w.classify(event.Name); !ok {
+						continue
+					}
 				}
 			}
 			if _, _, ok := w.classify(event.Name); !ok {
@@ -165,7 +170,9 @@ func (w *FileWatcher) addDirectoryTree(directory string) error {
 }
 
 func (w *FileWatcher) isManagedDirectory(path string) bool {
-	return pathWithin(w.sqlRoot, path) || pathWithin(w.templateRoot, path)
+	return pathWithin(w.sqlRoot, path) ||
+		pathWithin(w.templateRoot, path) ||
+		pathWithin(w.runsRoot, path)
 }
 
 func (w *FileWatcher) classify(path string) (string, string, bool) {
@@ -175,6 +182,20 @@ func (w *FileWatcher) classify(path string) (string, string, bool) {
 		return filepath.ToSlash(relativePath(w.root, clean)), "sql", true
 	case pathWithin(w.templateRoot, clean) && strings.EqualFold(filepath.Ext(clean), ".qmd"):
 		return filepath.ToSlash(relativePath(w.root, clean)), "template", true
+	case pathWithin(w.runsRoot, clean) && clean != filepath.Clean(w.runsRoot):
+		relative := filepath.ToSlash(relativePath(w.root, clean))
+		if filepath.Dir(clean) == filepath.Clean(w.runsRoot) {
+			return relative, "report", true
+		}
+		base := strings.ToLower(filepath.Base(clean))
+		extension := strings.ToLower(filepath.Ext(base))
+		switch {
+		case base == "analysis.duckdb" || base == "analysis.duckdb.wal":
+			return relative, "snapshot", true
+		case strings.HasPrefix(base, "report") && (extension == ".html" || extension == ".pdf"):
+			return relative, "report", true
+		}
+		return "", "", false
 	default:
 		return "", "", false
 	}

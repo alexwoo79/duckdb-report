@@ -35,7 +35,7 @@ export interface FileRef {
 
 export interface WorkspaceFileEvent {
   path: string;
-  kind: "sql" | "template";
+  kind: "sql" | "template" | "report" | "snapshot";
   operation: "change" | "remove";
 }
 
@@ -439,6 +439,7 @@ export interface Backend {
   LoadDataCatalog(): Promise<DataCatalog>;
   DeleteSource(source: DataSource): Promise<DataCatalog>;
   ResetUserData(): Promise<DataCatalog>;
+  ListRuns(): Promise<RunInfo[]>;
   RunSQL(query: string, limit: number, basePath: string): Promise<QueryResult>;
   WriteTableRow(request: TableWriteRequest): Promise<TableWriteResult>;
   LoadTableEditorInfo(table: TableRef): Promise<TableEditorInfo>;

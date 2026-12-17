@@ -96,6 +96,9 @@ const theme = ref<"dark" | "light">("dark");
 const toast = ref<{ text: string; kind: "info" | "error" | "success" } | null>(null);
 let toastTimer: number | undefined;
 let updatePollTimer: number | undefined;
+let runRefreshTimer: number | undefined;
+let runRefreshPromise: Promise<void> | null = null;
+let runRefreshPending = false;
 
 const sqlFiles = computed(() => state.value?.sqlFiles ?? []);
 const templates = computed(() => state.value?.templates ?? []);
@@ -1048,6 +1051,38 @@ async function refreshState(preserveWorkflow = true) {
   }
 }
 
+async function refreshRuns(): Promise<void> {
+  if (!state.value) return;
+  if (runRefreshPromise) {
+    runRefreshPending = true;
+    return runRefreshPromise;
+  }
+  const task = (async () => {
+    do {
+      runRefreshPending = false;
+      const next = await backend().ListRuns();
+      if (state.value) state.value.runs = next ?? [];
+    } while (runRefreshPending);
+  })();
+  runRefreshPromise = task;
+  try {
+    await task;
+  } finally {
+    if (runRefreshPromise === task) runRefreshPromise = null;
+  }
+}
+
+function scheduleRunListRefresh() {
+  if (reportBusy.value || workflowBusy.value) return;
+  if (runRefreshTimer) window.clearTimeout(runRefreshTimer);
+  runRefreshTimer = window.setTimeout(() => {
+    runRefreshTimer = undefined;
+    void refreshRuns().catch((error) => {
+      pushLog("error", `报告列表刷新失败：${errorMessage(error)}`);
+    });
+  }, 180);
+}
+
 async function loadSQLCompletions() {
   try {
     const catalog = await backend().LoadSQLCompletions();
@@ -1402,6 +1437,10 @@ async function selectTemplateFile(event: Event) {
 
 async function handleWorkspaceFileEvent(event: WorkspaceFileEvent) {
   if (!state.value || !event.path || !event.kind) return;
+  if (event.kind === "report" || event.kind === "snapshot") {
+    scheduleRunListRefresh();
+    return;
+  }
   const files =
     event.kind === "sql" ? state.value.sqlFiles : state.value.templates;
   if (event.operation === "remove") {
@@ -2101,6 +2140,7 @@ onBeforeUnmount(() => {
   stopUpdateProgressEvents?.();
   stopWorkspaceFileEvents?.();
   if (updatePollTimer) window.clearInterval(updatePollTimer);
+  if (runRefreshTimer) window.clearTimeout(runRefreshTimer);
   if (toastTimer) window.clearTimeout(toastTimer);
   window.removeEventListener("resize", handleWindowResize);
 });
@@ -2906,7 +2946,11 @@ onBeforeUnmount(() => {
         </section>
 
         <section v-else-if="activeView === 'share'" class="view-panel share-view">
-          <SharePage :runs="runs" :active-run-id="activeRunID" />
+          <SharePage
+            :runs="runs"
+            :active-run-id="activeRunID"
+            :refresh-runs="refreshRuns"
+          />
         </section>
 
         <section v-else class="view-panel settings-view">

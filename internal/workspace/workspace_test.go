@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/alexwoo79/duckdb-report/internal/workflow"
 )
@@ -212,6 +213,42 @@ func TestOpenDoesNotCreateWorkspaceScaffolding(t *testing.T) {
 	}
 	if _, err := os.Stat(store.WorkflowFile); err != nil {
 		t.Fatalf("explicit workflow save did not create its directory: %v", err)
+	}
+}
+
+func TestListRunsUsesLatestArtifactModificationTime(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	store, err := Open(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runDir := filepath.Join(store.Runs, "20261217-updated")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reportPath := filepath.Join(runDir, "report.html")
+	if err := os.WriteFile(reportPath, []byte("<h1>updated</h1>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Date(2026, time.December, 17, 8, 0, 0, 0, time.UTC)
+	newTime := oldTime.Add(30 * time.Minute)
+	if err := os.Chtimes(runDir, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(reportPath, newTime, newTime); err != nil {
+		t.Fatal(err)
+	}
+
+	runs, err := store.ListRuns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 {
+		t.Fatalf("runs = %#v, want one run", runs)
+	}
+	if runs[0].ModifiedAt != newTime.Unix() {
+		t.Fatalf("modifiedAt = %d, want latest artifact time %d", runs[0].ModifiedAt, newTime.Unix())
 	}
 }
 

@@ -157,7 +157,7 @@ func (a *App) startWorkspaceFileWatcher() {
 		return
 	}
 	a.stopWorkspaceFileWatcher()
-	watcher, err := workspace.NewFileWatcher(a.store.Root, a.store.SQL, a.store.Templates)
+	watcher, err := workspace.NewFileWatcher(a.store.Root, a.store.SQL, a.store.Templates, a.store.Runs)
 	if err != nil {
 		slog.Warn("start workspace file watcher", "error", err)
 		return
@@ -259,6 +259,22 @@ func (a *App) Bootstrap() (model.Bootstrap, error) {
 		Environment: a.renderer.Environments(a.operationContext()),
 		Settings:    a.settingsInfoLocked(),
 	}, nil
+}
+
+func (a *App) ListRuns() ([]model.RunInfo, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.initErr != nil {
+		return nil, a.initErr
+	}
+	runs, err := a.store.ListRuns()
+	if err != nil {
+		return nil, err
+	}
+	if runs == nil {
+		runs = []model.RunInfo{}
+	}
+	return runs, nil
 }
 
 func (a *App) LoadSQLCompletions() (model.SQLCompletionCatalog, error) {
