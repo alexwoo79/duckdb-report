@@ -102,6 +102,7 @@ func newRootCommand(exampleFS fs.FS) *cobra.Command {
 	command.AddCommand(
 		newStatusCommand(exampleFS, options),
 		newQueryCommand(exampleFS, options),
+		newQueryPageCommand(exampleFS, options),
 		newImportCommand(exampleFS, options),
 		newRenderCommand(exampleFS, options),
 		newDoctorCommand(exampleFS, options),

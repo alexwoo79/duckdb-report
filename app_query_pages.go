@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/alexwoo79/duckdb-report/internal/database"
 	"github.com/alexwoo79/duckdb-report/internal/model"
+	"github.com/alexwoo79/duckdb-report/internal/querypage"
 )
 
 var queryPageIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$`)
@@ -131,105 +131,13 @@ func (a *App) RunQueryPage(request model.QueryPageRunRequest) (model.QueryPageRu
 	if a.initErr != nil {
 		return model.QueryPageRunResult{}, a.initErr
 	}
-	id := strings.TrimSpace(request.ID)
-	pages, err := a.store.LoadQueryPages()
-	if err != nil {
-		return model.QueryPageRunResult{}, err
-	}
-	var page *model.QueryPage
-	for index := range pages {
-		if pages[index].ID == id {
-			page = &pages[index]
-			break
-		}
-	}
-	if page == nil {
-		return model.QueryPageRunResult{}, errors.New("查询页面不存在")
-	}
-	sqlText, resolvedFile, err := a.resolveQueryPageSQL(page.SQLFile, page.SQL)
-	if err != nil {
-		return model.QueryPageRunResult{}, err
-	}
-	if err := database.ValidateReadOnlySQL(sqlText); err != nil {
-		return model.QueryPageRunResult{}, err
-	}
-	names, err := database.ExtractSQLParameters(sqlText)
-	if err != nil {
-		return model.QueryPageRunResult{}, err
-	}
-	parameterIndex := make(map[string]model.QueryPageParameter, len(page.Parameters))
-	for _, parameter := range page.Parameters {
-		parameterIndex[parameter.Key] = parameter
-	}
-	args := make(map[string]any, len(names))
-	for _, name := range names {
-		parameter, ok := parameterIndex[name]
-		if !ok {
-			parameter = model.QueryPageParameter{
-				Key:      name,
-				Label:    name,
-				Type:     model.QueryParamText,
-				Required: true,
-			}
-		}
-		value := request.Params[name]
-		if strings.TrimSpace(value) == "" {
-			value = parameter.DefaultValue
-		}
-		if parameter.Required && strings.TrimSpace(value) == "" {
-			return model.QueryPageRunResult{}, fmt.Errorf("缺少必填参数：%s", parameter.Label)
-		}
-		converted, err := queryPageParameterValue(parameter, value)
-		if err != nil {
-			return model.QueryPageRunResult{}, err
-		}
-		args[name] = converted
-	}
-	limit := page.MaxRows
-	if limit <= 0 {
-		limit = 500
-	}
 	ctx, cancel := context.WithTimeout(a.operationContext(), 60*time.Second)
 	defer cancel()
-	result, err := a.database.QueryWithNamed(ctx, sqlText, limit, args)
-	if err != nil {
-		return model.QueryPageRunResult{}, fmt.Errorf("执行查询页面: %w", err)
-	}
-	return model.QueryPageRunResult{
-		QueryPageID:     page.ID,
-		ResolvedSQLFile: resolvedFile,
-		QueryResult:     result,
-	}, nil
+	return querypage.Run(ctx, a.store, a.database, request)
 }
 
 func (a *App) resolveQueryPageSQL(fileValue, inlineValue string) (string, string, error) {
-	fileValue = strings.TrimSpace(fileValue)
-	if fileValue != "" {
-		if filepath.IsAbs(fileValue) {
-			return "", "", errors.New("查询页面的 SQL 文件必须是工作区相对路径")
-		}
-		resolved, err := a.store.ResolveWorkspace(fileValue)
-		if err != nil {
-			return "", "", err
-		}
-		relative, err := filepath.Rel(a.store.Root, resolved)
-		if err != nil || relative == ".." ||
-			strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-			return "", "", errors.New("查询页面的 SQL 文件不能超出工作区")
-		}
-		if !strings.EqualFold(filepath.Ext(resolved), ".sql") {
-			return "", "", errors.New("查询页面只能引用 .sql 文件")
-		}
-		data, err := os.ReadFile(resolved)
-		if err != nil {
-			return "", "", fmt.Errorf("读取查询 SQL 文件: %w", err)
-		}
-		return string(data), filepath.ToSlash(relative), nil
-	}
-	if strings.TrimSpace(inlineValue) == "" {
-		return "", "", errors.New("请选择 SQL 文件或填写内联 SQL")
-	}
-	return inlineValue, "", nil
+	return querypage.ResolveSQL(a.store, fileValue, inlineValue)
 }
 
 func normalizeQueryPageParameters(
@@ -307,27 +215,4 @@ func normalizeQueryPageParameters(
 		result = append(result, parameter)
 	}
 	return result, nil
-}
-
-func queryPageParameterValue(parameter model.QueryPageParameter, value string) (any, error) {
-	if strings.TrimSpace(value) == "" && !parameter.Required {
-		return nil, nil
-	}
-	switch parameter.Type {
-	case model.QueryParamNumber:
-		number, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
-		if err != nil {
-			return nil, fmt.Errorf("参数 %s 必须是有效数字", parameter.Label)
-		}
-		return number, nil
-	case model.QueryParamSelect:
-		for _, option := range parameter.Options {
-			if option == value {
-				return value, nil
-			}
-		}
-		return nil, fmt.Errorf("参数 %s 的值不在下拉选项中", parameter.Label)
-	default:
-		return value, nil
-	}
 }

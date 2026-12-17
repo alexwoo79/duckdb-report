@@ -78,6 +78,7 @@ func newQueryCommand(exampleFS fs.FS, options *rootOptions) *cobra.Command {
 	var query string
 	var basePath string
 	var limit int
+	var parameterValues []string
 	command := &cobra.Command{
 		Use:   "query",
 		Short: "Run SQL against the workspace database",
@@ -94,6 +95,14 @@ func newQueryCommand(exampleFS fs.FS, options *rootOptions) *cobra.Command {
 			return nil
 		},
 		RunE: func(command *cobra.Command, _ []string) error {
+			parameters, err := parseKeyValues(parameterValues)
+			if err != nil {
+				return err
+			}
+			namedParameters := make(map[string]any, len(parameters))
+			for key, value := range parameters {
+				namedParameters[key] = value
+			}
 			ctx, cancel := context.WithTimeout(command.Context(), 3*time.Minute)
 			defer cancel()
 			return useRuntime(ctx, exampleFS, options, func(runtime *cliRuntime) error {
@@ -122,7 +131,12 @@ func newQueryCommand(exampleFS fs.FS, options *rootOptions) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				result, err := runtime.database.Query(ctx, expanded, limit)
+				result, err := runtime.database.QueryWithNamed(
+					ctx,
+					expanded,
+					limit,
+					namedParameters,
+				)
 				if err != nil {
 					return err
 				}
@@ -140,6 +154,12 @@ func newQueryCommand(exampleFS fs.FS, options *rootOptions) *cobra.Command {
 	command.Flags().StringVar(&query, "sql", "", "inline SQL to execute")
 	command.Flags().StringVar(&basePath, "base", "", "file used to resolve relative .read paths")
 	command.Flags().IntVar(&limit, "limit", 500, "maximum rows returned to stdout")
+	command.Flags().StringArrayVar(
+		&parameterValues,
+		"param",
+		nil,
+		"SQL named parameter in key=value form (repeatable)",
+	)
 	return command
 }
 

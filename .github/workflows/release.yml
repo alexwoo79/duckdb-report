@@ -36,12 +36,6 @@ jobs:
       GOTOOLCHAIN: go1.26.0
     steps:
       - uses: actions/checkout@v4
-      - name: Checkout companion skill
-        uses: actions/checkout@v4
-        with:
-          repository: alexwoo79/skills_plugins
-          ref: 6515f28514b288a1218068605dcde2744ac75e49
-          path: .skill-source
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -133,7 +127,7 @@ jobs:
             "$stage/duckdb_report.app"
           cp build/darwin/duckdb-report-cli "$stage/duckdb-report-cli"
           chmod +x "$stage/duckdb-report-cli"
-          cp -R .skill-source/codex-skills/duckdb-sql-analytics "$stage/skill/"
+          cp -R skill/duckdb-sql-analytics "$stage/skill/"
           cp LICENSE README.md "$stage/"
           mkdir -p "$stage/docs"
           cp docs/INSTALL.md "$stage/docs/"
@@ -147,7 +141,7 @@ jobs:
           $stage = "dist/stage/duckdb-report-windows-amd64"
           New-Item -ItemType Directory -Force -Path "$stage/skill", "$stage/docs" | Out-Null
           Copy-Item build/bin/duckdb_report.exe, build/bin/duckdb-report-cli.exe $stage
-          Copy-Item .skill-source/codex-skills/duckdb-sql-analytics `
+          Copy-Item skill/duckdb-sql-analytics `
             "$stage/skill/" -Recurse
           Copy-Item LICENSE, README.md $stage
           Copy-Item docs/INSTALL.md "$stage/docs/"
@@ -162,7 +156,7 @@ jobs:
           stage="dist/stage/duckdb-report-linux-amd64"
           mkdir -p "$stage/skill" "$stage/docs"
           cp build/bin/duckdb_report build/bin/duckdb-report-cli "$stage/"
-          cp -R .skill-source/codex-skills/duckdb-sql-analytics "$stage/skill/"
+          cp -R skill/duckdb-sql-analytics "$stage/skill/"
           cp LICENSE README.md "$stage/"
           cp docs/INSTALL.md "$stage/docs/"
           (cd dist/stage && zip -qr "../duckdb-report-${PACKAGE_VERSION}-linux-amd64.zip" duckdb-report-linux-amd64)

@@ -271,6 +271,11 @@ duckdb-report-cli --workspace /path/to/workspace status --json
 duckdb-report-cli --workspace /path/to/workspace doctor --json
 duckdb-report-cli --workspace /path/to/workspace query \
   --file examples/monthly_sales/sql/03_pivot.sql --json
+duckdb-report-cli --workspace /path/to/workspace query \
+  --sql 'SELECT $region AS region' --param region=华东 --json
+duckdb-report-cli --workspace /path/to/workspace query-page list --json
+duckdb-report-cli --workspace /path/to/workspace query-page run <id> \
+  --param start_date=2026-01-01 --json
 duckdb-report-cli --workspace /path/to/workspace render \
   --template examples/monthly_sales/reports/monthly_sales_python.qmd \
   --query "SELECT * FROM region_category_pivot" --format html --json
@@ -278,14 +283,18 @@ duckdb-report-cli --workspace /path/to/workspace render \
 
 CLI 与桌面应用不能同时写入同一个 `workspace.duckdb`。运行 CLI 前应关闭对应窗口。
 
+`query-page` 读取工作区 `query-pages.json` 中已保存的只读查询页，并复用桌面端的参数默认值、
+类型转换和结果限制。创建、编辑和删除页面仍在桌面界面中完成；`query --param` 适合一次性
+命名参数查询，SQL 中可使用显式类型转换，例如 `CAST($value AS INTEGER)`。
+
 `doctor` 会直接检查工作区内 SQL 的语法、QMD 报告资源与运行时依赖，不读取旧工作流
 配置。加入 `--explain` 会检查 SQL 查询计划绑定；`--strict`
 会把 warning 作为失败返回。
 
-Agent 场景建议配合
-[DuckDB SQL Analytics Skill](https://github.com/alexwoo79/skills_plugins/tree/main/codex-skills/duckdb-sql-analytics)。
-Skill 的入口、SQL 模式和 CLI 调用协议说明位于该仓库的 `SKILL.md` 与
-`references/duckdb-report-integration.md`。
+Agent 场景直接使用仓库内的
+[DuckDB SQL Analytics Skill](../skill/duckdb-sql-analytics/SKILL.md)，其中包含 SQL 分析模式、
+Studio 3.0 工作区与 CLI 调用协议。可将整个 skill 目录复制到
+`${CODEX_HOME:-$HOME/.codex}/skills/` 供 Codex 发现。
 
 Release 与手动触发的三平台包都包含：
 

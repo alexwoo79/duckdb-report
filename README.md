@@ -62,13 +62,19 @@ make build-cli  # 构建独立 CLI
 duckdb-report-cli --workspace /path/to/workspace status --json
 duckdb-report-cli --workspace /path/to/workspace query \
   --file example/sql/01_join.sql --limit 100 --json
+duckdb-report-cli --workspace /path/to/workspace query \
+  --sql 'SELECT $region AS region' --param region=华东 --json
+duckdb-report-cli --workspace /path/to/workspace query-page list --json
+duckdb-report-cli --workspace /path/to/workspace query-page run <id> \
+  --param start_date=2026-01-01 --json
 duckdb-report-cli --workspace /path/to/workspace doctor --json
 duckdb-report-cli --workspace /path/to/workspace render \
   --template example/reports/monthly_sales_python.qmd \
   --query "SELECT * FROM region_category_pivot" --format html --json
 ```
 
-主要命令为 `status`、`query`、`import`、`doctor`、`render` 和 `version`。
+主要命令为 `status`、`query`、`query-page`、`import`、`doctor`、`render` 和 `version`。
+参数化查询页的创建和编辑仍在桌面界面中完成；CLI 负责列出、查看并按参数执行已保存页面。
 
 ## 工作区
 
@@ -101,8 +107,22 @@ query-pages.json     参数化查询页面
 - `internal/workspace`：工作区、模板、文件监听与产物管理
 - `frontend`：Vue 3 + TypeScript + Vite
 - `cmd/duckdb-report-cli`：独立命令行入口
+- `skill/duckdb-sql-analytics`：Agent 可安装的 DuckDB SQL 分析与 Studio 集成 Skill
 
 桌面应用面向本地单用户使用。局域网分享只暴露隔离的只读分享库与白名单查询接口，不接受任意 SQL；启用访问密码也不能替代 HTTPS 对局域网链路的加密。
+
+## Agent 协作
+
+仓库内置 [DuckDB SQL Analytics Skill](skill/duckdb-sql-analytics/SKILL.md)，用于 SQL 分析、
+参数化查询、Quarto 报告和 Studio CLI 协作。CLI、桌面应用和 Skill 共享同一套工作区契约；
+Agent 优先调用 `duckdb-report-cli`，创建或修改查询页、分享授权等桌面状态再交给应用界面。
+
+安装到 Codex：
+
+```bash
+mkdir -p "${CODEX_HOME:-$HOME/.codex}/skills"
+cp -R skill/duckdb-sql-analytics "${CODEX_HOME:-$HOME/.codex}/skills/"
+```
 
 ## 文档
 
