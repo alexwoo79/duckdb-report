@@ -1,5 +1,17 @@
 # Changelog
 
+## v2.5.3 - 2026-12-17
+
+### Changed
+
+- Decouple report HTML from share data: selecting a report now shares only its HTML while selectable datasets and saved share snapshots always come from the current workspace database; `analysis.duckdb` remains only for report rendering and reproducibility.
+- Display report render time, current workspace snapshot time, and saved share snapshot time, and mark saved shares as containing a report or data only.
+- Keep new tables out of existing shares until explicitly selected and saved; refreshing data updates only currently authorized tables.
+
+### Fixed
+
+- Automatically refresh report lists, current share dataset candidates, and report artifacts when report files change, without restarting the app; the share page refresh button now also reloads report choices and the active data source.
+
 ## v2.5.2 - 2026-12-16
 
 ### Added
