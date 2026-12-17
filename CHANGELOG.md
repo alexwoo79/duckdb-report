@@ -1,5 +1,20 @@
 # Changelog
 
+## v2.6.0 - 2026-12-17
+
+### Added
+
+- Add DuckDB native named-parameter support (`$name`) with automatic parameter detection, editor input controls, and bound execution through `sql.Named`.
+- Add reusable parameterized query pages with optional workspace SQL files or inline SQL, configurable input labels/types/defaults/options, CodeMirror editing with syntax highlighting and completion, and generic tabular results.
+- Add query-page sharing with isolated read-only workspace snapshots, `POST /api/v1/shares/<shareId>/queries/<queryId>/run`, recipient parameter forms, and password/token protection.
+- Reuse the full shared table interface for query results, including search, filters, sorting, column visibility, frozen columns, summaries, resizable columns, pagination, and CSV/Excel export.
+
+### Changed
+
+- Combine saved query pages, configuration, parameter controls, and execution results into one continuous single-column panel with aligned 36px controls.
+- Move the query page between Report and Share in navigation and add a persistent edge control for restoring the collapsed inspector.
+- Document native parameterized SQL, query-page configuration, shared query execution, and generic table export.
+
 ## v2.5.3 - 2026-12-17
 
 ### Changed
