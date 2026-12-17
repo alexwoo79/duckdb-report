@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <strong>v3.0.0 · Mallard</strong><br>
+  <strong>v3.0.0 · Donald Duck（唐老鸭）</strong><br>
   首个正式版 · 2026-12-17
 </p>
 
