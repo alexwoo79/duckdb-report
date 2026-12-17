@@ -85,9 +85,7 @@ button:disabled {
 }
 
 .share-password-gate {
-  background:
-    radial-gradient(circle at 50% 28%, rgba(8, 127, 117, 0.12), transparent 36%),
-    var(--bg);
+  background: var(--bg);
 }
 
 .password-gate-card {
