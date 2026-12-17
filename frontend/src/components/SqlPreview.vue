@@ -110,7 +110,7 @@ onBeforeUnmount(() => {
 .sql-preview :deep(.cm-editor) {
   color: var(--text);
   background: transparent;
-  font: calc(10px * var(--ui-font-scale)) / 1.65 var(--mono);
+  font: calc(11px * var(--ui-font-scale)) / 1.65 var(--mono);
 }
 
 .sql-preview :deep(.cm-editor.cm-focused) {

@@ -3,6 +3,8 @@ build/windows/installer/tmp
 node_modules
 frontend/dist
 frontend/package.json.md5
+frontend/playwright-report
+frontend/test-results
 /report.html
 /dist
 *.log

@@ -531,7 +531,11 @@ function isSelectedTable(table: TableRef) {
         <h1>表数据工作台</h1>
       </div>
       <div class="page-actions">
-        <select v-model="selectedTableKey" class="select-control table-editor-picker">
+        <select
+          v-model="selectedTableKey"
+          class="select-control table-editor-picker"
+          aria-label="选择数据表"
+        >
           <option v-if="tables.length === 0" value="">无可编辑表</option>
           <option
             v-for="table in tables"
@@ -1152,7 +1156,7 @@ function isSelectedTable(table: TableRef) {
   border-radius: 999px;
   color: var(--subtle);
   background: var(--panel);
-  font: calc(8px * var(--ui-font-scale)) var(--mono);
+  font: calc(11px * var(--ui-font-scale)) var(--mono);
 }
 
 .table-editor-badges .key-badge {
@@ -1197,7 +1201,7 @@ function isSelectedTable(table: TableRef) {
   border-radius: 8px 8px 0 0;
   color: var(--subtle);
   background: transparent;
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   font-weight: 580;
   cursor: pointer;
 }
@@ -1265,7 +1269,7 @@ function isSelectedTable(table: TableRef) {
 
 .property-card > span {
   color: var(--subtle);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   font-weight: 650;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -1280,7 +1284,7 @@ function isSelectedTable(table: TableRef) {
 
 .property-card small {
   color: var(--subtle);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .editor-property-section {
@@ -1302,7 +1306,7 @@ function isSelectedTable(table: TableRef) {
 .editor-section-title > span:last-child {
   margin-left: auto;
   color: var(--subtle);
-  font: calc(8px * var(--ui-font-scale)) var(--mono);
+  font: calc(11px * var(--ui-font-scale)) var(--mono);
 }
 
 .property-table-scroll {
@@ -1314,7 +1318,7 @@ function isSelectedTable(table: TableRef) {
 .property-table {
   width: 100%;
   border-collapse: collapse;
-  font: calc(9px * var(--ui-font-scale)) var(--mono);
+  font: calc(11px * var(--ui-font-scale)) var(--mono);
 }
 
 .property-table th,
@@ -1330,7 +1334,7 @@ function isSelectedTable(table: TableRef) {
 .property-table th {
   color: var(--muted);
   background: var(--panel-3);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   font-weight: 620;
 }
 
@@ -1344,7 +1348,7 @@ function isSelectedTable(table: TableRef) {
   border-radius: 4px;
   color: var(--blue);
   background: var(--blue-soft);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .key-chip {
@@ -1364,7 +1368,7 @@ function isSelectedTable(table: TableRef) {
   border-radius: 8px;
   color: var(--muted);
   background: var(--panel-2);
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   line-height: 1.6;
 }
 
@@ -1391,7 +1395,7 @@ function isSelectedTable(table: TableRef) {
   max-width: 650px;
   margin: 5px 0 0;
   color: var(--subtle);
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   line-height: 1.55;
 }
 
@@ -1404,7 +1408,7 @@ function isSelectedTable(table: TableRef) {
   border-radius: 999px;
   color: var(--orange);
   background: var(--orange-soft);
-  font: calc(8px * var(--ui-font-scale)) var(--mono);
+  font: calc(11px * var(--ui-font-scale)) var(--mono);
 }
 
 .structure-blocked {
@@ -1426,7 +1430,7 @@ function isSelectedTable(table: TableRef) {
 
 .structure-blocked p {
   margin: 0;
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .structure-operation-card {
@@ -1461,11 +1465,11 @@ function isSelectedTable(table: TableRef) {
 
 .structure-operation-description strong {
   color: var(--text);
-  font-size: calc(10px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .structure-operation-description span {
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .structure-existing-keys {
@@ -1485,12 +1489,12 @@ function isSelectedTable(table: TableRef) {
 
 .structure-existing-keys-head h3 {
   margin: 2px 0 0;
-  font-size: calc(10px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .structure-existing-keys-head > span {
   color: var(--subtle);
-  font: calc(8px * var(--ui-font-scale)) var(--mono);
+  font: calc(11px * var(--ui-font-scale)) var(--mono);
 }
 
 .structure-key-list {
@@ -1513,12 +1517,12 @@ function isSelectedTable(table: TableRef) {
 
 .structure-key-list article > span {
   color: var(--teal);
-  font: calc(7px * var(--ui-font-scale)) var(--mono);
+  font: calc(9px * var(--ui-font-scale)) var(--mono);
 }
 
 .structure-key-list article strong {
   overflow: hidden;
-  font: calc(9px * var(--ui-font-scale)) var(--mono);
+  font: calc(11px * var(--ui-font-scale)) var(--mono);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1527,7 +1531,7 @@ function isSelectedTable(table: TableRef) {
   grid-column: 1 / -1;
   overflow: hidden;
   color: var(--subtle);
-  font-size: calc(7px * var(--ui-font-scale));
+  font-size: calc(9px * var(--ui-font-scale));
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1537,7 +1541,7 @@ function isSelectedTable(table: TableRef) {
   display: block;
   margin: 7px 0 0;
   color: var(--subtle);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   line-height: 1.5;
 }
 
@@ -1570,7 +1574,7 @@ function isSelectedTable(table: TableRef) {
 .structure-key-columns legend {
   padding: 0 5px;
   color: var(--muted);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   font-weight: 620;
 }
 
@@ -1615,14 +1619,14 @@ function isSelectedTable(table: TableRef) {
 
 .structure-key-columns strong {
   overflow: hidden;
-  font: calc(8px * var(--ui-font-scale)) var(--mono);
+  font: calc(11px * var(--ui-font-scale)) var(--mono);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .structure-key-columns code {
   color: var(--subtle);
-  font-size: calc(7px * var(--ui-font-scale));
+  font-size: calc(9px * var(--ui-font-scale));
 }
 
 .structure-form-actions {
@@ -1637,7 +1641,7 @@ function isSelectedTable(table: TableRef) {
 .structure-form-actions p {
   margin: 0;
   color: var(--subtle);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   line-height: 1.5;
 }
 
@@ -1664,7 +1668,7 @@ function isSelectedTable(table: TableRef) {
 
 .structure-preview-head > span {
   color: var(--subtle);
-  font: calc(8px * var(--ui-font-scale)) var(--mono);
+  font: calc(11px * var(--ui-font-scale)) var(--mono);
 }
 
 .structure-warnings {
@@ -1673,7 +1677,7 @@ function isSelectedTable(table: TableRef) {
   border-radius: 8px;
   color: var(--muted);
   background: var(--orange-soft);
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .structure-warnings strong {
@@ -1699,18 +1703,18 @@ function isSelectedTable(table: TableRef) {
 
 .structure-execute-row > span {
   color: var(--subtle);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .structure-confirm strong {
   color: var(--red);
-  font-size: calc(10px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .structure-confirm p {
   margin: 3px 0 0;
   color: var(--muted);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .structure-error {
@@ -1720,7 +1724,7 @@ function isSelectedTable(table: TableRef) {
   border-radius: 8px;
   color: var(--red);
   background: var(--red-soft);
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .structure-snapshot-note {
@@ -1736,13 +1740,13 @@ function isSelectedTable(table: TableRef) {
 }
 
 .structure-snapshot-note strong {
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .structure-snapshot-note p {
   margin: 2px 0 0;
   color: var(--subtle);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .data-panel {
@@ -1772,7 +1776,7 @@ function isSelectedTable(table: TableRef) {
 }
 
 .data-toolbar strong {
-  font: calc(10px * var(--ui-font-scale)) var(--mono);
+  font: calc(11px * var(--ui-font-scale)) var(--mono);
 }
 
 .data-toolbar-actions {
@@ -1791,7 +1795,7 @@ function isSelectedTable(table: TableRef) {
   border-radius: 7px;
   color: var(--subtle);
   background: var(--panel-2);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .data-row-limit select {
@@ -1801,12 +1805,12 @@ function isSelectedTable(table: TableRef) {
   outline: none;
   color: var(--text);
   background: var(--panel-2);
-  font: calc(8px * var(--ui-font-scale)) var(--mono);
+  font: calc(11px * var(--ui-font-scale)) var(--mono);
 }
 
 .save-note {
   color: var(--teal);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .row-edit-note {
@@ -1820,7 +1824,7 @@ function isSelectedTable(table: TableRef) {
   border-radius: 7px;
   color: var(--teal);
   background: var(--teal-soft);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .row-edit-note.blocked {
@@ -1866,7 +1870,7 @@ function isSelectedTable(table: TableRef) {
 
 .diagram-head > span {
   color: var(--subtle);
-  font: calc(8px * var(--ui-font-scale)) var(--mono);
+  font: calc(11px * var(--ui-font-scale)) var(--mono);
 }
 
 .diagram-empty,
@@ -1891,7 +1895,7 @@ function isSelectedTable(table: TableRef) {
 .table-editor-empty p {
   max-width: 430px;
   margin: 0;
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .table-editor-empty {
@@ -1941,12 +1945,12 @@ function isSelectedTable(table: TableRef) {
 
 .er-node-head span {
   color: var(--subtle);
-  font: calc(7px * var(--ui-font-scale)) var(--mono);
+  font: calc(9px * var(--ui-font-scale)) var(--mono);
 }
 
 .er-node-head strong {
   overflow: hidden;
-  font: calc(10px * var(--ui-font-scale)) var(--mono);
+  font: calc(11px * var(--ui-font-scale)) var(--mono);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1955,7 +1959,7 @@ function isSelectedTable(table: TableRef) {
   display: block;
   padding: 3px 0;
   color: var(--muted);
-  font: calc(8px * var(--ui-font-scale)) var(--mono);
+  font: calc(11px * var(--ui-font-scale)) var(--mono);
 }
 
 .er-connector {
@@ -1970,7 +1974,7 @@ function isSelectedTable(table: TableRef) {
 .er-connector small {
   max-width: 140px;
   overflow: hidden;
-  font: calc(7px * var(--ui-font-scale)) var(--mono);
+  font: calc(9px * var(--ui-font-scale)) var(--mono);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1983,7 +1987,7 @@ function isSelectedTable(table: TableRef) {
 
 .er-connector strong {
   color: var(--blue);
-  font: calc(8px * var(--ui-font-scale)) var(--mono);
+  font: calc(11px * var(--ui-font-scale)) var(--mono);
 }
 
 .table-editor-loading {
@@ -2006,7 +2010,7 @@ function isSelectedTable(table: TableRef) {
   border-radius: 8px;
   color: var(--red);
   background: var(--red-soft);
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 @media (max-width: 900px) {

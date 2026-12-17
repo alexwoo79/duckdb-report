@@ -70,6 +70,14 @@ interface StepState {
   duration: number;
 }
 
+const themeOptions = [
+  { id: "dark", label: "石墨", description: "低干扰，适合长时间分析" },
+  { id: "light", label: "明亮", description: "清晰通透，适合展示" },
+  { id: "abyss", label: "深海", description: "冷调深蓝，适合夜间分析" },
+  { id: "paper", label: "暖纸", description: "柔和暖色，适合文档阅读" },
+] as const;
+type ThemeName = (typeof themeOptions)[number]["id"];
+
 const loading = ref(true);
 const fatalError = ref("");
 const state = ref<Bootstrap | null>(null);
@@ -96,7 +104,10 @@ const workflowBusy = ref(false);
 const workflowTransferBusy = ref(false);
 const sqlBusy = ref(false);
 const reportBusy = ref(false);
-const theme = ref<"dark" | "light">("dark");
+const theme = ref<ThemeName>("dark");
+const activeThemeOption = computed(
+  () => themeOptions.find((option) => option.id === theme.value) ?? themeOptions[0],
+);
 const toast = ref<{ text: string; kind: "info" | "error" | "success" } | null>(null);
 let toastTimer: number | undefined;
 let updatePollTimer: number | undefined;
@@ -855,14 +866,19 @@ function pushLog(level: LogEntry["level"], text: string) {
   if (logs.value.length > 400) logs.value.splice(0, logs.value.length - 400);
 }
 
-function setTheme(next: "dark" | "light") {
+function isThemeName(value: string | null): value is ThemeName {
+  return themeOptions.some((option) => option.id === value);
+}
+
+function setTheme(next: ThemeName) {
   theme.value = next;
   localStorage.setItem("duckdb-report-theme", next);
   document.documentElement.dataset.theme = next;
 }
 
 function toggleTheme() {
-  setTheme(theme.value === "dark" ? "light" : "dark");
+  const index = themeOptions.findIndex((option) => option.id === theme.value);
+  setTheme(themeOptions[(index + 1) % themeOptions.length].id);
 }
 
 function loadStepStates() {
@@ -2171,7 +2187,13 @@ watch(
 onMounted(async () => {
   const savedTheme = localStorage.getItem("duckdb-report-theme");
   const preferredDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-  setTheme(savedTheme === "light" || savedTheme === "dark" ? savedTheme : preferredDark ? "dark" : "light");
+  setTheme(
+    isThemeName(savedTheme)
+      ? savedTheme
+      : preferredDark
+        ? "dark"
+        : "light",
+  );
   window.addEventListener("resize", handleWindowResize);
   stopUpdateProgressEvents = window.runtime?.EventsOn<UpdateProgress>(
     "update:progress",
@@ -2238,8 +2260,15 @@ onBeforeUnmount(() => {
           <span class="pulse"></span>
           DuckDB {{ state?.environment.duckdbVersion || "…" }}
         </div>
-        <button class="icon-button" title="切换主题" @click="toggleTheme">
-          <AppIcon :name="theme === 'dark' ? 'sun' : 'moon'" />
+        <button
+          class="icon-button"
+          :title="`切换主题 · 当前${activeThemeOption.label}`"
+          aria-label="切换主题"
+          @click="toggleTheme"
+        >
+          <AppIcon
+            :name="theme === 'dark' || theme === 'abyss' ? 'sun' : 'moon'"
+          />
         </button>
         <button
           class="icon-button"
@@ -2336,7 +2365,12 @@ onBeforeUnmount(() => {
             <span class="eyebrow">EXPLORER</span>
             <h2>数据与分析资产</h2>
           </div>
-          <button class="icon-button compact" title="刷新" @click="refreshState()">
+          <button
+            class="icon-button compact"
+            title="刷新"
+            aria-label="刷新工作区"
+            @click="refreshState()"
+          >
             <AppIcon name="refresh" :size="15" />
           </button>
         </div>
@@ -2763,7 +2797,12 @@ onBeforeUnmount(() => {
               <h1>SQL 分析</h1>
             </div>
             <div class="page-actions">
-              <select :value="selectedSQL" class="select-control" @change="selectSQLFile">
+              <select
+                :value="selectedSQL"
+                class="select-control"
+                aria-label="选择 SQL 文件"
+                @change="selectSQLFile"
+              >
                 <option value="">临时查询（未保存）</option>
                 <option v-for="file in sqlFiles" :key="file.path" :value="file.path">{{ file.name }}</option>
               </select>
@@ -2843,6 +2882,9 @@ onBeforeUnmount(() => {
               role="separator"
               aria-label="调整 SQL 编辑器与查询结果高度"
               aria-orientation="horizontal"
+              :aria-valuenow="Math.round(sqlEditorRatio)"
+              aria-valuemin="28"
+              aria-valuemax="76"
               tabindex="0"
               @pointerdown="beginSplitResize('sql', $event)"
               @keydown.up.prevent="nudgeSplit('sql', -4)"
@@ -2885,7 +2927,12 @@ onBeforeUnmount(() => {
               <h1>报告生成</h1>
             </div>
             <div class="page-actions">
-              <select :value="selectedTemplate" class="select-control wide" @change="selectTemplateFile">
+              <select
+                :value="selectedTemplate"
+                class="select-control wide"
+                aria-label="选择报告模板"
+                @change="selectTemplateFile"
+              >
                 <option value="">临时报告（未保存）</option>
                 <option v-for="file in templates" :key="file.path" :value="file.path">{{ file.path }}</option>
               </select>
@@ -2970,6 +3017,9 @@ onBeforeUnmount(() => {
               role="separator"
               aria-label="调整 QMD 与 HTML 预览宽度"
               aria-orientation="vertical"
+              :aria-valuenow="Math.round(reportEditorRatio)"
+              aria-valuemin="28"
+              aria-valuemax="72"
               tabindex="0"
               @pointerdown="beginSplitResize('report', $event)"
               @keydown.left.prevent="nudgeSplit('report', -3)"
@@ -3245,16 +3295,18 @@ onBeforeUnmount(() => {
                     <h2>界面主题</h2>
                   </div>
                 </div>
-                <div class="theme-options">
-                  <button :class="{ active: theme === 'dark' }" @click="setTheme('dark')">
-                    <span class="theme-preview dark"></span>
-                    <strong>深色</strong>
-                    <small>适合长时间分析</small>
-                  </button>
-                  <button :class="{ active: theme === 'light' }" @click="setTheme('light')">
-                    <span class="theme-preview light"></span>
-                    <strong>明亮</strong>
-                    <small>适合打印和展示</small>
+                <div class="theme-options" role="group" aria-label="界面主题">
+                  <button
+                    v-for="option in themeOptions"
+                    :key="option.id"
+                    type="button"
+                    :class="{ active: theme === option.id }"
+                    :aria-pressed="theme === option.id"
+                    @click="setTheme(option.id)"
+                  >
+                    <span class="theme-preview" :class="option.id"></span>
+                    <strong>{{ option.label }}</strong>
+                    <small>{{ option.description }}</small>
                   </button>
                 </div>
                 <div class="ui-font-size-setting">
@@ -3370,7 +3422,12 @@ onBeforeUnmount(() => {
             <span class="eyebrow">INSPECTOR</span>
             <h2>工作区状态</h2>
           </div>
-          <button class="icon-button compact" @click="inspectorOpen = false">
+          <button
+            class="icon-button compact"
+            title="收起右侧检查器"
+            aria-label="收起右侧检查器"
+            @click="inspectorOpen = false"
+          >
             <AppIcon name="chevron" :size="15" />
           </button>
         </div>

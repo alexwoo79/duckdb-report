@@ -18,6 +18,19 @@ go test ./...
 cd frontend && npm run build
 ```
 
+For UI changes, also run the browser-based visual and accessibility checks:
+
+```bash
+cd frontend
+npx playwright install chromium
+npm run test:ui
+```
+
+`npm run test:ui` compares the six primary views with the baselines in
+`frontend/tests/ui/__screenshots__` and runs axe accessibility checks against
+them. After an intentional visual change, regenerate the baselines with
+`npm run test:ui:update` and review the resulting images before committing.
+
 On Linux with WebKitGTK 4.1, use `go test -tags webkit2_41 ./...`; `make test` selects this tag automatically.
 
 Keep generated binaries, `frontend/dist`, DuckDB files, and report output out of commits. Explain workspace format changes and include a migration path when existing files are affected.

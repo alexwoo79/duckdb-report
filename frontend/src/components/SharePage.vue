@@ -1352,9 +1352,9 @@ onBeforeUnmount(() => {
 
 .share-page-body {
   display: grid;
-  grid-template-columns: minmax(310px, 380px) minmax(0, 1fr);
+  grid-template-columns: minmax(300px, 0.95fr) minmax(0, 1.05fr);
   align-items: start;
-  gap: 16px;
+  gap: 12px;
 }
 
 .share-side-column,
@@ -1367,8 +1367,11 @@ onBeforeUnmount(() => {
 
 .share-page .share-card {
   margin-bottom: 0;
-  padding: 17px;
-  border-radius: 13px;
+  padding: 13px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: var(--shadow-card);
 }
 
 .share-loading {
@@ -1426,13 +1429,13 @@ onBeforeUnmount(() => {
 
 .share-list-item small {
   color: var(--subtle);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .share-list-item em {
   flex: 0 0 auto;
   color: var(--muted);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   font-style: normal;
   font-weight: 700;
 }
@@ -1466,7 +1469,7 @@ onBeforeUnmount(() => {
 .share-title-actions .primary-button {
   height: 28px;
   padding: 0 10px;
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .share-item-state {
@@ -1474,7 +1477,7 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   color: var(--teal);
   background: var(--teal-soft);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   font-weight: 700;
 }
 
@@ -1503,7 +1506,7 @@ onBeforeUnmount(() => {
 
 .share-section-kicker {
   color: var(--subtle);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   font-weight: 750;
   letter-spacing: 0.12em;
 }
@@ -1513,7 +1516,7 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   color: var(--muted);
   background: var(--panel-3);
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   font-weight: 700;
 }
 
@@ -1537,7 +1540,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 6px;
   color: var(--muted);
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   font-weight: 700;
 }
 
@@ -1583,13 +1586,13 @@ onBeforeUnmount(() => {
 
 .share-password-toggle strong {
   color: var(--text);
-  font-size: calc(10px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .share-password-toggle small,
 .share-password-input small {
   color: var(--subtle);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   font-weight: 500;
   line-height: 1.45;
 }
@@ -1605,7 +1608,7 @@ onBeforeUnmount(() => {
 .share-password-save-note {
   margin: 8px 0 0;
   color: var(--subtle);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   line-height: 1.45;
 }
 
@@ -1655,13 +1658,13 @@ onBeforeUnmount(() => {
 
 .share-running-url span {
   color: var(--muted);
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .share-running-url code {
   overflow: hidden;
   color: var(--teal);
-  font-size: calc(10px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1672,7 +1675,7 @@ onBeforeUnmount(() => {
   display: block;
   margin: 10px 0 0;
   color: var(--subtle);
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   line-height: 1.55;
 }
 
@@ -1690,7 +1693,7 @@ onBeforeUnmount(() => {
   border-radius: 8px;
   background: var(--panel-2);
   color: var(--subtle);
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   line-height: 1.5;
 }
 
@@ -1710,7 +1713,7 @@ onBeforeUnmount(() => {
 
 .share-confirm-text {
   color: var(--red);
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   font-weight: 700;
   white-space: nowrap;
 }
@@ -1721,7 +1724,7 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   margin-top: 14px;
   color: var(--muted);
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   font-weight: 700;
 }
 
@@ -1776,7 +1779,7 @@ onBeforeUnmount(() => {
 .share-dataset-item small,
 .share-recipient-item small {
   color: var(--subtle);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .share-empty {
@@ -1786,7 +1789,7 @@ onBeforeUnmount(() => {
   border-radius: 9px;
   color: var(--subtle);
   text-align: center;
-  font-size: calc(10px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .share-link-box {
@@ -1805,19 +1808,19 @@ onBeforeUnmount(() => {
 }
 
 .share-link-box span {
-  font-size: calc(10px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   font-weight: 700;
 }
 
 .share-link-box small {
   color: var(--muted);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .share-link-box textarea {
   color: var(--text);
   font-family: var(--mono);
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   word-break: break-all;
 }
 
@@ -1833,7 +1836,7 @@ onBeforeUnmount(() => {
   border-radius: 8px;
   color: var(--teal);
   background: var(--teal-soft);
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   line-height: 1.45;
 }
 
@@ -1866,13 +1869,13 @@ onBeforeUnmount(() => {
 .share-recipient-actions .text-button {
   height: 26px;
   padding: 0 5px;
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   white-space: nowrap;
 }
 
 .recipient-confirm-text {
   color: var(--orange);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   white-space: nowrap;
 }
 
@@ -1892,7 +1895,7 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   color: var(--teal);
   background: var(--teal-soft);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   font-weight: 700;
 }
 
@@ -1911,7 +1914,7 @@ onBeforeUnmount(() => {
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: 9px;
-  font-size: calc(10px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   line-height: 1.5;
 }
 

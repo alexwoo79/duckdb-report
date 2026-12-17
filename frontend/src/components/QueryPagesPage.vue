@@ -678,7 +678,7 @@ onBeforeUnmount(() => {
 .query-panel-head small,
 .query-panel-head > span {
   color: var(--subtle);
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .query-page-list-items {
@@ -715,7 +715,7 @@ onBeforeUnmount(() => {
 
 .query-page-list-item small {
   color: var(--subtle);
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .query-form-grid,
@@ -732,7 +732,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 6px;
   color: var(--muted);
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .query-full-field {
@@ -807,7 +807,7 @@ textarea {
 .query-sql-preview {
   margin: 9px 0 0;
   color: var(--subtle);
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .query-parameter-rows {
@@ -844,7 +844,7 @@ textarea {
 .query-parameter-key span,
 .query-parameter-field > span {
   color: var(--subtle);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   font-weight: 700;
 }
 
@@ -858,7 +858,7 @@ textarea {
   border-radius: 8px;
   color: var(--blue);
   background: color-mix(in srgb, var(--blue) 7%, var(--panel));
-  font-size: calc(10px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -884,7 +884,7 @@ textarea {
   border-radius: 8px;
   color: var(--muted);
   background: var(--panel);
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .query-required-toggle input {
@@ -901,7 +901,7 @@ textarea {
   margin-top: 10px;
   padding: 9px 11px;
   border-radius: 8px;
-  font-size: calc(10px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .query-message.error {
@@ -925,7 +925,7 @@ textarea {
   padding: 20px 12px;
   color: var(--subtle);
   text-align: center;
-  font-size: calc(10px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .query-result-empty {

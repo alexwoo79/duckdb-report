@@ -638,6 +638,9 @@ onMounted(() => {
     ],
   });
   editor = new EditorView({ state, parent: host.value });
+  editor.scrollDOM.tabIndex = 0;
+  editor.scrollDOM.setAttribute("role", "region");
+  editor.scrollDOM.setAttribute("aria-label", "QMD 编辑器滚动区域");
   updateCursorState(state);
 });
 

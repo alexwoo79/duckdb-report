@@ -795,7 +795,7 @@ function close() {
   border-radius: 6px;
   color: var(--muted);
   background: transparent;
-  font-size: calc(10px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   font-weight: 580;
   cursor: pointer;
 }
@@ -825,7 +825,7 @@ function close() {
 
 .write-empty p {
   margin: 0;
-  font-size: calc(10px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .write-table-picker {
@@ -848,7 +848,7 @@ function close() {
   align-items: center;
   gap: 7px;
   color: var(--subtle);
-  font: calc(9px * var(--ui-font-scale)) var(--mono);
+  font: calc(11px * var(--ui-font-scale)) var(--mono);
 }
 
 .write-table-meta span {
@@ -886,7 +886,7 @@ function close() {
   max-width: 470px;
   margin: 0;
   color: var(--subtle);
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   line-height: 1.5;
   text-align: right;
 }
@@ -927,7 +927,7 @@ function close() {
 
 .write-field-meta strong {
   overflow: hidden;
-  font: calc(10px * var(--ui-font-scale)) var(--mono);
+  font: calc(11px * var(--ui-font-scale)) var(--mono);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -937,13 +937,13 @@ function close() {
   border-radius: 4px;
   color: var(--blue);
   background: var(--blue-soft);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .write-field-meta span {
   grid-column: 1 / -1;
   color: var(--subtle);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .write-field-control {
@@ -974,7 +974,7 @@ function close() {
   outline: none;
   color: var(--text);
   background: var(--panel-2);
-  font-size: calc(10px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .write-field-control input:focus,
@@ -1000,7 +1000,7 @@ function close() {
   border-radius: 5px;
   color: var(--subtle);
   background: transparent;
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   cursor: pointer;
 }
 
@@ -1015,14 +1015,14 @@ function close() {
   display: flex;
   align-items: center;
   color: var(--subtle);
-  font: calc(9px * var(--ui-font-scale)) var(--mono);
+  font: calc(11px * var(--ui-font-scale)) var(--mono);
 }
 
 .write-current-value {
   min-width: 0;
   overflow: hidden;
   color: var(--muted);
-  font: calc(9px * var(--ui-font-scale)) var(--mono);
+  font: calc(11px * var(--ui-font-scale)) var(--mono);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1032,7 +1032,7 @@ function close() {
   align-items: center;
   gap: 5px;
   color: var(--muted);
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
   white-space: nowrap;
 }
 
@@ -1065,18 +1065,18 @@ function close() {
   display: flex;
   align-items: center;
   color: var(--subtle);
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .write-safety-note {
   margin: 7px 0 0;
   color: var(--subtle);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .write-parameter-count {
   color: var(--subtle);
-  font: calc(8px * var(--ui-font-scale)) var(--mono);
+  font: calc(11px * var(--ui-font-scale)) var(--mono);
 }
 
 .write-error {
@@ -1086,7 +1086,7 @@ function close() {
   border-radius: 8px;
   color: var(--red);
   background: var(--red-soft);
-  font-size: calc(9px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .write-confirm {
@@ -1103,13 +1103,13 @@ function close() {
 
 .write-confirm strong {
   color: var(--orange);
-  font-size: calc(10px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .write-confirm p {
   margin: 3px 0 0;
   color: var(--muted);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .write-actions {
@@ -1124,7 +1124,7 @@ function close() {
 .write-actions > span {
   margin-right: auto;
   color: var(--subtle);
-  font-size: calc(8px * var(--ui-font-scale));
+  font-size: calc(11px * var(--ui-font-scale));
 }
 
 @media (max-width: 760px) {
