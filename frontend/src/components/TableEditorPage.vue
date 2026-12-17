@@ -1103,9 +1103,7 @@ function isSelectedTable(table: TableRef) {
   gap: 20px;
   padding: 13px 16px;
   border-bottom: 1px solid var(--border);
-  background:
-    linear-gradient(110deg, color-mix(in srgb, var(--blue-soft) 55%, transparent), transparent 48%),
-    var(--panel-2);
+  background: var(--panel-2);
 }
 
 .table-editor-name {
@@ -1648,9 +1646,7 @@ function isSelectedTable(table: TableRef) {
   padding: 12px;
   border: 1px solid color-mix(in srgb, var(--orange) 28%, var(--border));
   border-radius: 10px;
-  background:
-    linear-gradient(120deg, color-mix(in srgb, var(--orange-soft) 40%, transparent), transparent 42%),
-    var(--panel);
+  background: var(--panel);
 }
 
 .structure-preview-head {
@@ -1852,9 +1848,7 @@ function isSelectedTable(table: TableRef) {
 
 .diagram-panel {
   padding: 15px 16px 24px;
-  background:
-    radial-gradient(circle at 50% 0, color-mix(in srgb, var(--blue-soft) 50%, transparent), transparent 38%),
-    var(--panel);
+  background: var(--panel);
 }
 
 .diagram-head {
