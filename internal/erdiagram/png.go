@@ -18,7 +18,17 @@ import (
 	"golang.org/x/image/vector"
 )
 
-var defaultFontCandidates = []string{
+var defaultMonoFontCandidates = []string{
+	"/System/Library/Fonts/SFNSMono.ttf",
+	"/System/Library/Fonts/Menlo.ttc",
+	"/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+	"/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf",
+	"/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+	`C:\Windows\Fonts\CascadiaMono.ttf`,
+	`C:\Windows\Fonts\consola.ttf`,
+}
+
+var defaultFallbackFontCandidates = []string{
 	"/System/Library/Fonts/Hiragino Sans GB.ttc",
 	"/System/Library/Fonts/STHeiti Light.ttc",
 	"/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
@@ -32,15 +42,21 @@ var defaultFontCandidates = []string{
 	`C:\Windows\Fonts\arial.ttf`,
 }
 
+type pngFontFaceKey struct {
+	fallback bool
+	size     int
+}
+
 type pngRenderer struct {
-	layout Layout
-	theme  Theme
-	scale  float64
-	img    *image.RGBA
-	width  int
-	height int
-	font   *sfnt.Font
-	faces  map[int]xfont.Face
+	layout       Layout
+	theme        Theme
+	scale        float64
+	img          *image.RGBA
+	width        int
+	height       int
+	font         *sfnt.Font
+	fallbackFont *sfnt.Font
+	faces        map[pngFontFaceKey]xfont.Face
 }
 
 func PNG(layout Layout, scale float64, fontPath string) ([]byte, error) {
@@ -48,7 +64,7 @@ func PNG(layout Layout, scale float64, fontPath string) ([]byte, error) {
 		scale = 2
 	}
 	scale = math.Min(4, math.Max(0.5, scale))
-	font, err := loadDiagramFont(fontPath)
+	font, fallbackFont, err := loadDiagramFonts(fontPath)
 	if err != nil {
 		return nil, err
 	}
@@ -62,14 +78,15 @@ func PNG(layout Layout, scale float64, fontPath string) ([]byte, error) {
 		)
 	}
 	renderer := &pngRenderer{
-		layout: layout,
-		theme:  layout.Theme,
-		scale:  scale,
-		img:    image.NewRGBA(image.Rect(0, 0, width, height)),
-		width:  width,
-		height: height,
-		font:   font,
-		faces:  make(map[int]xfont.Face),
+		layout:       layout,
+		theme:        layout.Theme,
+		scale:        scale,
+		img:          image.NewRGBA(image.Rect(0, 0, width, height)),
+		width:        width,
+		height:       height,
+		font:         font,
+		fallbackFont: fallbackFont,
+		faces:        make(map[pngFontFaceKey]xfont.Face),
 	}
 	renderer.render()
 	var buffer bytes.Buffer
@@ -79,16 +96,36 @@ func PNG(layout Layout, scale float64, fontPath string) ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
-func loadDiagramFont(fontPath string) (*sfnt.Font, error) {
-	candidates := make([]string, 0, len(defaultFontCandidates)+1)
-	if strings.TrimSpace(fontPath) != "" {
-		candidates = append(candidates, strings.TrimSpace(fontPath))
-	} else {
-		if env := strings.TrimSpace(os.Getenv("DUCKDB_REPORT_ER_FONT")); env != "" {
-			candidates = append(candidates, env)
+func loadDiagramFonts(fontPath string) (*sfnt.Font, *sfnt.Font, error) {
+	if explicit := strings.TrimSpace(fontPath); explicit != "" {
+		font, err := loadFirstDiagramFont([]string{explicit})
+		if err != nil {
+			return nil, nil, fmt.Errorf(
+				"load er diagram font %q: unsupported or unreadable font",
+				explicit,
+			)
 		}
-		candidates = append(candidates, defaultFontCandidates...)
+		fallback, _ := loadFirstDiagramFont(defaultFallbackFontCandidates)
+		return font, fallback, nil
 	}
+
+	candidates := make([]string, 0, len(defaultMonoFontCandidates)+2)
+	if env := strings.TrimSpace(os.Getenv("DUCKDB_REPORT_ER_FONT")); env != "" {
+		candidates = append(candidates, env)
+	}
+	candidates = append(candidates, defaultMonoFontCandidates...)
+	candidates = append(candidates, defaultFallbackFontCandidates...)
+	font, err := loadFirstDiagramFont(candidates)
+	if err != nil {
+		return nil, nil, fmt.Errorf(
+			"no usable font found for PNG export; pass --font <path.ttf|ttc> or set DUCKDB_REPORT_ER_FONT",
+		)
+	}
+	fallback, _ := loadFirstDiagramFont(defaultFallbackFontCandidates)
+	return font, fallback, nil
+}
+
+func loadFirstDiagramFont(candidates []string) (*sfnt.Font, error) {
 	for _, candidate := range candidates {
 		info, err := os.Stat(candidate)
 		if err != nil || info.IsDir() {
@@ -107,12 +144,7 @@ func loadDiagramFont(fontPath string) (*sfnt.Font, error) {
 			return font, nil
 		}
 	}
-	if strings.TrimSpace(fontPath) != "" {
-		return nil, fmt.Errorf("load er diagram font %q: unsupported or unreadable font", fontPath)
-	}
-	return nil, fmt.Errorf(
-		"no usable font found for PNG export; pass --font <path.ttf|ttc> or set DUCKDB_REPORT_ER_FONT",
-	)
+	return nil, fmt.Errorf("no usable font found")
 }
 
 func (r *pngRenderer) toX(value float64) float64 {
@@ -123,13 +155,26 @@ func (r *pngRenderer) toY(value float64) float64 {
 	return (value - r.layout.MinY) * r.scale
 }
 
-func (r *pngRenderer) face(size float64) (xfont.Face, error) {
+func (r *pngRenderer) face(
+	size float64,
+	fallback bool,
+) (xfont.Face, error) {
 	pixelSize := size * r.scale
-	key := int(math.Round(pixelSize * 100))
+	key := pngFontFaceKey{
+		fallback: fallback,
+		size:     int(math.Round(pixelSize * 100)),
+	}
 	if face, ok := r.faces[key]; ok {
 		return face, nil
 	}
-	face, err := opentype.NewFace(r.font, &opentype.FaceOptions{
+	font := r.font
+	if fallback {
+		font = r.fallbackFont
+	}
+	if font == nil {
+		return nil, fmt.Errorf("er diagram fallback font is unavailable")
+	}
+	face, err := opentype.NewFace(font, &opentype.FaceOptions{
 		Size:    pixelSize,
 		DPI:     72,
 		Hinting: xfont.HintingNone,
@@ -406,11 +451,7 @@ func (r *pngRenderer) drawText(
 	if text == "" {
 		return
 	}
-	face, err := r.face(size)
-	if err != nil {
-		return
-	}
-	width := xfont.MeasureString(face, text).Ceil()
+	width := r.textWidth(text, size)
 	xPixels := r.toX(x)
 	switch anchor {
 	case "middle":
@@ -418,21 +459,54 @@ func (r *pngRenderer) drawText(
 	case "end":
 		xPixels -= float64(width)
 	}
-	drawer := xfont.Drawer{
-		Dst:  r.img,
-		Src:  image.NewUniform(premultiplyColor(value)),
-		Face: face,
-		Dot:  fixed.P(int(math.Round(xPixels)), int(math.Round(r.toY(y)))),
+	source := image.NewUniform(premultiplyColor(value))
+	pen := fixed.Int26_6(int(math.Round(xPixels * 64)))
+	baseline := fixed.I(int(math.Round(r.toY(y))))
+	for _, glyph := range text {
+		face, err := r.faceForRune(glyph, size)
+		if err != nil {
+			continue
+		}
+		part := string(glyph)
+		drawer := xfont.Drawer{
+			Dst:  r.img,
+			Src:  source,
+			Face: face,
+			Dot:  fixed.Point26_6{X: pen, Y: baseline},
+		}
+		drawer.DrawString(part)
+		pen += xfont.MeasureString(face, part)
 	}
-	drawer.DrawString(text)
 }
 
 func (r *pngRenderer) measureText(text string, size float64) float64 {
-	face, err := r.face(size)
-	if err != nil {
-		return estimateTextWidth(text, size) * r.scale
+	return float64(r.textWidth(text, size))
+}
+
+func (r *pngRenderer) textWidth(text string, size float64) int {
+	width := fixed.Int26_6(0)
+	for _, glyph := range text {
+		face, err := r.faceForRune(glyph, size)
+		if err != nil {
+			continue
+		}
+		width += xfont.MeasureString(face, string(glyph))
 	}
-	return float64(xfont.MeasureString(face, text).Ceil())
+	return width.Ceil()
+}
+
+func (r *pngRenderer) faceForRune(
+	glyph rune,
+	size float64,
+) (xfont.Face, error) {
+	if r.font != nil && r.fallbackFont != nil {
+		var buffer sfnt.Buffer
+		index, err := r.font.GlyphIndex(&buffer, glyph)
+		if err != nil || index == 0 {
+			return r.face(size, true)
+		}
+	}
+	return r.face(size, false)
 }
 
 func (r *pngRenderer) drawGroup(group Group) {

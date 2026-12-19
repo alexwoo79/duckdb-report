@@ -1212,32 +1212,6 @@ const worldBounds = computed(() => {
   };
 });
 
-const exportBounds = computed(() => {
-  if (groupBoxes.value.length > 0) {
-    const minX = Math.min(...groupBoxes.value.map((group) => group.left)) - 28;
-    const minY = Math.min(...groupBoxes.value.map((group) => group.top)) - 28;
-    const maxX =
-      Math.max(...groupBoxes.value.map((group) => group.left + group.width)) +
-      28 +
-      (hasSelfRelation.value ? SELF_LOOP_LABEL_SPACE : 0);
-    const maxY =
-      Math.max(...groupBoxes.value.map((group) => group.top + group.height)) +
-      28;
-    return {
-      minX,
-      minY,
-      width: Math.max(640, maxX - minX),
-      height: Math.max(480, maxY - minY),
-    };
-  }
-  return {
-    minX: 0,
-    minY: 0,
-    width: 800,
-    height: 600,
-  };
-});
-
 const worldCanvasSize = computed(() => ({
   width: Math.max(worldBounds.value.maxX + 480, 1600),
   height: Math.max(worldBounds.value.maxY + 420, 1100),
@@ -1948,6 +1922,9 @@ function truncateExportText(text: string, maxWidth: number, font: string) {
 function readExportPalette() {
   const shell = document.querySelector<HTMLElement>(".er-shell");
   const rootStyle = getComputedStyle(shell ?? document.documentElement);
+  const monoElement = shell?.querySelector<HTMLElement>(
+    ".er-column-row, .er-node-title strong, .er-edge-label, .er-group-label",
+  );
   const read = (name: string, fallback: string) =>
     rootStyle.getPropertyValue(name).trim() || fallback;
   return {
@@ -1972,17 +1949,28 @@ function readExportPalette() {
       read("--er-fk-4", "#be123c"),
     ],
     mono:
+      (monoElement ? getComputedStyle(monoElement).fontFamily : "") ||
       rootStyle.getPropertyValue("--mono").trim() ||
       '"SFMono-Regular", Menlo, Consolas, monospace',
-    uiFont:
-      getComputedStyle(document.body).fontFamily ||
-      '-apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif',
     fontScale:
       Number.parseFloat(rootStyle.getPropertyValue("--ui-font-scale")) || 1,
   };
 }
 
 type ExportPalette = ReturnType<typeof readExportPalette>;
+
+type ExportTextAlign = "start" | "middle" | "end";
+
+type ExportTextCommand = {
+  x: number;
+  y: number;
+  text: string;
+  fill: string;
+  fontSize: number;
+  fontWeight: number;
+  font: string;
+  align: ExportTextAlign;
+};
 
 function edgeExportColor(colorKey: EdgeColorKey, palette: ExportPalette) {
   switch (colorKey) {
@@ -2116,11 +2104,67 @@ function placeExportEdgeLabels(edgeFont: string) {
   return edges;
 }
 
-function buildERDiagramSvg() {
+function diagramExportBounds(
+  edges: LayoutEdge[],
+  edgeFont: string,
+) {
+  if (layoutNodes.value.length === 0) {
+    return { minX: 0, minY: 0, width: 800, height: 600 };
+  }
+
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const node of layoutNodes.value) {
+    minX = Math.min(minX, node.x);
+    minY = Math.min(minY, node.y);
+    maxX = Math.max(maxX, node.x + node.width);
+    maxY = Math.max(maxY, node.y + node.height);
+  }
+  for (const group of groupBoxes.value) {
+    minX = Math.min(minX, group.left);
+    minY = Math.min(minY, group.top);
+    maxX = Math.max(maxX, group.left + group.width);
+    maxY = Math.max(maxY, group.top + group.height);
+  }
+  if (hasSelfRelation.value) {
+    const maxNodeRight = Math.max(
+      ...layoutNodes.value.map((node) => node.x + node.width),
+    );
+    maxX = Math.max(maxX, maxNodeRight + SELF_LOOP_LABEL_SPACE);
+  }
+  for (const edge of edges) {
+    const label = truncateExportText(
+      relationDisplayLabel(edge.relation),
+      210,
+      edgeFont,
+    );
+    const labelWidth = measureExportText(label, edgeFont) + 14;
+    const labelHeight = 18;
+    minX = Math.min(minX, edge.labelX - labelWidth / 2);
+    maxX = Math.max(maxX, edge.labelX + labelWidth / 2);
+    minY = Math.min(minY, edge.labelY - labelHeight / 2);
+    maxY = Math.max(maxY, edge.labelY + labelHeight / 2);
+  }
+
+  const padding = 28;
+  minX -= padding;
+  minY -= padding;
+  maxX += padding;
+  maxY += padding;
+  if (maxX - minX < 640) maxX = minX + 640;
+  if (maxY - minY < 480) maxY = minY + 480;
+  return {
+    minX,
+    minY,
+    width: maxX - minX,
+    height: maxY - minY,
+  };
+}
+
+function buildERDiagramSvg(options: { omitText?: boolean } = {}) {
   const palette = readExportPalette();
-  const bounds = exportBounds.value;
-  const width = Math.ceil(bounds.width);
-  const height = Math.ceil(bounds.height);
   const mono = escapeXml(palette.mono);
   const scale = palette.fontScale;
   const columnFontSize = 12 * scale;
@@ -2131,13 +2175,34 @@ function buildERDiagramSvg() {
   const edgeLabelFontSize = 10 * scale;
   const glyphFontSize = 10 * scale;
   const columnFont = `500 ${columnFontSize}px ${palette.mono}`;
-  const typeFont = `500 ${typeFontSize}px ${palette.mono}`;
+  const typeFont = `400 ${typeFontSize}px ${palette.mono}`;
   const headerFont = `600 ${headerFontSize}px ${palette.mono}`;
   const groupFont = `700 ${groupFontSize}px ${palette.mono}`;
-  const edgeFont = `500 ${edgeLabelFontSize}px ${palette.mono}`;
+  const edgeFont = `400 ${edgeLabelFontSize}px ${palette.mono}`;
   const kindFont = `700 ${kindFontSize}px ${palette.mono}`;
+  const footerFont = `400 ${10 * scale}px ${palette.mono}`;
   const exportEdges = placeExportEdgeLabels(edgeFont);
+  const bounds = diagramExportBounds(exportEdges, edgeFont);
+  const width = Math.ceil(bounds.width);
+  const height = Math.ceil(bounds.height);
   const parts: string[] = [];
+  const includeText = !options.omitText;
+  const textCommands: ExportTextCommand[] = [];
+  const pushText = (command: ExportTextCommand) => {
+    textCommands.push(command);
+    if (!includeText) return;
+    const anchor =
+      command.align === "start"
+        ? ""
+        : ` text-anchor="${command.align}"`;
+    const weight =
+      command.fontWeight === 400
+        ? ""
+        : ` font-weight="${command.fontWeight}"`;
+    parts.push(
+      `<text x="${svgNumber(command.x)}" y="${svgNumber(command.y)}"${anchor} fill="${command.fill}" font-family="${mono}" font-size="${svgNumber(command.fontSize)}"${weight}>${escapeXml(command.text)}</text>`,
+    );
+  };
 
   parts.push(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${svgNumber(bounds.minX)} ${svgNumber(bounds.minY)} ${width} ${height}">`,
@@ -2200,9 +2265,16 @@ function buildERDiagramSvg() {
     parts.push(
       `<rect x="${svgNumber(labelX)}" y="${svgNumber(labelY)}" width="${svgNumber(labelWidth)}" height="20" rx="10" fill="${palette.panel}" stroke="${accent}" stroke-opacity="0.5" stroke-width="1"/>`,
     );
-    parts.push(
-      `<text x="${svgNumber(labelX + 11)}" y="${svgNumber(labelY + 10 + groupFontSize * 0.35)}" fill="${accent}" font-family="${mono}" font-size="${svgNumber(groupFontSize)}" font-weight="700">${escapeXml(label)}</text>`,
-    );
+    pushText({
+      x: labelX + 11,
+      y: labelY + 10 + groupFontSize * 0.35,
+      text: label,
+      fill: accent,
+      fontSize: groupFontSize,
+      fontWeight: 700,
+      font: groupFont,
+      align: "start",
+    });
     parts.push("</g>");
   });
 
@@ -2231,9 +2303,16 @@ function buildERDiagramSvg() {
     parts.push(
       `<rect x="${svgNumber(edge.labelX - labelWidth / 2)}" y="${svgNumber(edge.labelY - labelHeight / 2)}" width="${svgNumber(labelWidth)}" height="${labelHeight}" rx="9" fill="${palette.panel}" fill-opacity="0.96" stroke="${color}" stroke-opacity="0.48"/>`,
     );
-    parts.push(
-      `<text x="${svgNumber(edge.labelX)}" y="${svgNumber(edge.labelY + edgeLabelFontSize * 0.35)}" text-anchor="middle" fill="${palette.text}" font-family="${mono}" font-size="${svgNumber(edgeLabelFontSize)}">${escapeXml(label)}</text>`,
-    );
+    pushText({
+      x: edge.labelX,
+      y: edge.labelY + edgeLabelFontSize * 0.35,
+      text: label,
+      fill: palette.text,
+      fontSize: edgeLabelFontSize,
+      fontWeight: 400,
+      font: edgeFont,
+      align: "middle",
+    });
     parts.push("</g>");
   });
 
@@ -2269,18 +2348,32 @@ function buildERDiagramSvg() {
     parts.push(
       `<rect x="${svgNumber(chipX)}" y="${svgNumber(chipY)}" width="${svgNumber(kindWidth)}" height="16" rx="4" fill="${palette.panel}" stroke="${kindColor}" stroke-opacity="0.45" stroke-width="1"/>`,
     );
-    parts.push(
-      `<text x="${svgNumber(chipX + 5)}" y="${svgNumber(chipY + 8 + kindFontSize * 0.35)}" fill="${kindColor}" font-family="${mono}" font-size="${svgNumber(kindFontSize)}" font-weight="700">${escapeXml(kindText)}</text>`,
-    );
+    pushText({
+      x: chipX + 5,
+      y: chipY + 8 + kindFontSize * 0.35,
+      text: kindText,
+      fill: kindColor,
+      fontSize: kindFontSize,
+      fontWeight: 700,
+      font: kindFont,
+      align: "start",
+    });
     const nameX = chipX + kindWidth + 8;
     const nameText = truncateExportText(
       node.label,
       Math.max(30, node.width - (nameX - node.x) - 10),
       headerFont,
     );
-    parts.push(
-      `<text x="${svgNumber(nameX)}" y="${svgNumber(node.y + HEADER_HEIGHT / 2 + headerFontSize * 0.35)}" fill="${palette.text}" font-family="${mono}" font-size="${svgNumber(headerFontSize)}" font-weight="600">${escapeXml(nameText)}</text>`,
-    );
+    pushText({
+      x: nameX,
+      y: node.y + HEADER_HEIGHT / 2 + headerFontSize * 0.35,
+      text: nameText,
+      fill: palette.text,
+      fontSize: headerFontSize,
+      fontWeight: 600,
+      font: headerFont,
+      align: "start",
+    });
 
     node.visible.forEach((column, columnIndex) => {
       const rowY =
@@ -2307,9 +2400,16 @@ function buildERDiagramSvg() {
         const glyphColor = column.type
           ? columnExportColor(column.type, palette)
           : palette.subtle;
-        parts.push(
-          `<text x="${svgNumber(node.x + 10)}" y="${svgNumber(rowCenter + glyphFontSize * 0.35)}" fill="${glyphColor}" font-family="${mono}" font-size="${svgNumber(glyphFontSize)}" font-weight="700">${escapeXml(glyph)}</text>`,
-        );
+        pushText({
+          x: node.x + 10,
+          y: rowCenter + glyphFontSize * 0.35,
+          text: glyph,
+          fill: glyphColor,
+          fontSize: glyphFontSize,
+          fontWeight: 700,
+          font: kindFont,
+          align: "start",
+        });
       }
       const typeText = column.type
         ? truncateExportText(
@@ -2329,13 +2429,27 @@ function buildERDiagramSvg() {
         ),
         columnFont,
       );
-      parts.push(
-        `<text x="${svgNumber(node.x + 26)}" y="${svgNumber(rowCenter + columnFontSize * 0.35)}" fill="${palette.text}" font-family="${mono}" font-size="${svgNumber(columnFontSize)}" font-weight="500">${escapeXml(columnName)}</text>`,
-      );
+      pushText({
+        x: node.x + 26,
+        y: rowCenter + columnFontSize * 0.35,
+        text: columnName,
+        fill: palette.text,
+        fontSize: columnFontSize,
+        fontWeight: 500,
+        font: columnFont,
+        align: "start",
+      });
       if (typeText) {
-        parts.push(
-          `<text x="${svgNumber(node.x + node.width - 10)}" y="${svgNumber(rowCenter + typeFontSize * 0.35)}" text-anchor="end" fill="${palette.subtle}" font-family="${mono}" font-size="${svgNumber(typeFontSize)}">${escapeXml(typeText)}</text>`,
-        );
+        pushText({
+          x: node.x + node.width - 10,
+          y: rowCenter + typeFontSize * 0.35,
+          text: typeText,
+          fill: palette.subtle,
+          fontSize: typeFontSize,
+          fontWeight: 400,
+          font: typeFont,
+          align: "end",
+        });
       }
     });
 
@@ -2348,21 +2462,36 @@ function buildERDiagramSvg() {
       parts.push(
         `<line x1="${svgNumber(node.x)}" y1="${svgNumber(footerY)}" x2="${svgNumber(node.x + node.width)}" y2="${svgNumber(footerY)}" stroke="${palette.border}" stroke-width="1"/>`,
       );
-      parts.push(
-        `<text x="${svgNumber(node.x + 10)}" y="${svgNumber(footerY + FOOTER_HEIGHT / 2 + 10 * scale * 0.35)}" fill="${palette.blue}" font-family="${mono}" font-size="${svgNumber(10 * scale)}">${escapeXml(footerText)}</text>`,
-      );
+      pushText({
+        x: node.x + 10,
+        y: footerY + FOOTER_HEIGHT / 2 + 10 * scale * 0.35,
+        text: footerText,
+        fill: palette.blue,
+        fontSize: 10 * scale,
+        fontWeight: 400,
+        font: footerFont,
+        align: "start",
+      });
     }
     parts.push("</g>");
     parts.push("</g>");
   });
   parts.push("</svg>");
-  return { svg: parts.join(""), width, height };
+  return {
+    svg: parts.join(""),
+    width,
+    height,
+    bounds,
+    textCommands,
+  };
 }
 
 async function rasterizeSvgToPng(
   svg: string,
   width: number,
   height: number,
+  bounds: { minX: number; minY: number },
+  textCommands: ExportTextCommand[],
 ) {
   const maxDimension = 8192;
   const scale = Math.min(
@@ -2389,6 +2518,18 @@ async function rasterizeSvgToPng(
   context.imageSmoothingQuality = "high";
   context.scale(effectiveScale, effectiveScale);
   context.drawImage(image, 0, 0, width, height);
+  context.textBaseline = "alphabetic";
+  for (const command of textCommands) {
+    context.font = command.font;
+    context.fillStyle = command.fill;
+    context.textAlign =
+      command.align === "middle" ? "center" : command.align;
+    context.fillText(
+      command.text,
+      command.x - bounds.minX,
+      command.y - bounds.minY,
+    );
+  }
   return await new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((blob) => {
       if (blob) {
@@ -2464,7 +2605,9 @@ async function exportDiagram(format: "svg" | "png") {
   exportNote.value = "";
   exportError.value = false;
   try {
-    const diagram = buildERDiagramSvg();
+    const diagram = buildERDiagramSvg({
+      omitText: format === "png",
+    });
     let bytes: Uint8Array;
     let mime: string;
     if (format === "svg") {
@@ -2475,6 +2618,8 @@ async function exportDiagram(format: "svg" | "png") {
         diagram.svg,
         diagram.width,
         diagram.height,
+        diagram.bounds,
+        diagram.textCommands,
       );
       bytes = new Uint8Array(await blob.arrayBuffer());
       mime = "image/png";
@@ -3216,6 +3361,13 @@ onBeforeUnmount(() => {
 
 .er-toolbar-spacer {
   flex: 1;
+}
+
+.er-toolbar-actions {
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .er-toolbar-actions,

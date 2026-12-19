@@ -527,6 +527,24 @@ test.describe("workspace visual system", () => {
     await openPrimaryView(page, "数据");
     await page.getByRole("tab", { name: "Diagram" }).click();
     await expect(page.locator(".er-canvas")).toBeVisible();
+    await expect(page.locator(".er-table-node")).toHaveCount(4);
+    const nodeBounds = await page
+      .locator(".er-table-node")
+      .evaluateAll((elements) =>
+        elements.map((element) => {
+          const node = element as HTMLElement;
+          const left = Number.parseFloat(node.style.left);
+          const top = Number.parseFloat(node.style.top);
+          const width = Number.parseFloat(node.style.width);
+          const height = Number.parseFloat(node.style.height);
+          return {
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+          };
+        }),
+      );
 
     await page.locator(".er-export-menu > button").click();
     await page
@@ -559,7 +577,44 @@ test.describe("workspace visual system", () => {
     expect(svgExport?.text).toContain("customers");
     expect(svgExport?.text).toContain("orders");
     expect(svgExport?.text).not.toContain("er-export-group-");
+    const svgRoot = svgExport?.text.match(
+      /<svg xmlns="[^"]+" width="(\d+)" height="(\d+)" viewBox="([^"]+)"/,
+    );
+    expect(svgRoot).not.toBeNull();
+    const [viewMinX, viewMinY, viewWidth, viewHeight] = svgRoot![3]
+      .split(" ")
+      .map(Number);
+    expect(viewMinX).toBeLessThanOrEqual(
+      Math.min(...nodeBounds.map((node) => node.left)),
+    );
+    expect(viewMinY).toBeLessThanOrEqual(
+      Math.min(...nodeBounds.map((node) => node.top)),
+    );
+    expect(viewMinX + viewWidth).toBeGreaterThanOrEqual(
+      Math.max(...nodeBounds.map((node) => node.right)),
+    );
+    expect(viewMinY + viewHeight).toBeGreaterThanOrEqual(
+      Math.max(...nodeBounds.map((node) => node.bottom)),
+    );
 
+    await page.evaluate(() => {
+      const target = window as Window & {
+        __erExportTextRuns?: Array<{ text: string; font: string }>;
+        __erFillTextOriginal?: CanvasRenderingContext2D["fillText"];
+      };
+      target.__erExportTextRuns = [];
+      const original = CanvasRenderingContext2D.prototype.fillText;
+      target.__erFillTextOriginal = original;
+      CanvasRenderingContext2D.prototype.fillText = function (
+        ...args: Parameters<CanvasRenderingContext2D["fillText"]>
+      ) {
+        target.__erExportTextRuns?.push({
+          text: args[0],
+          font: this.font,
+        });
+        return original.apply(this, args);
+      };
+    });
     await page.locator(".er-export-menu > button").click();
     await page
       .getByRole("menuitem", { name: /PNG 高清图/ })
@@ -581,13 +636,68 @@ test.describe("workspace visual system", () => {
       const bytes = Uint8Array.from(binary, (character) =>
         character.charCodeAt(0),
       );
+      const view = new DataView(bytes.buffer);
       return {
         filename: value.filename,
         header: Array.from(bytes.slice(0, 8)),
+        width: view.getUint32(16),
+        height: view.getUint32(20),
       };
     });
     expect(pngExport?.filename).toBe("er-diagram-orders.png");
     expect(pngExport?.header).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+    const svgWidth = Number(svgRoot![1]);
+    const svgHeight = Number(svgRoot![2]);
+    const pngScale = Math.max(
+      0.5,
+      Math.min(2, 8192 / svgWidth, 8192 / svgHeight),
+    );
+    expect(pngExport?.width).toBe(Math.ceil(svgWidth * pngScale));
+    expect(pngExport?.height).toBe(Math.ceil(svgHeight * pngScale));
+
+    const exportTextRuns = await page.evaluate(() => {
+      const target = window as Window & {
+        __erExportTextRuns?: Array<{ text: string; font: string }>;
+        __erFillTextOriginal?: CanvasRenderingContext2D["fillText"];
+      };
+      if (target.__erFillTextOriginal) {
+        CanvasRenderingContext2D.prototype.fillText =
+          target.__erFillTextOriginal;
+      }
+      return target.__erExportTextRuns ?? [];
+    });
+    const monoFamily = await page
+      .locator(".er-column-name")
+      .first()
+      .evaluate((element) => getComputedStyle(element).fontFamily);
+    const primaryFamily = monoFamily
+      .split(",")[0]
+      .trim()
+      .replace(/^["']|["']$/g, "");
+    expect(exportTextRuns.length).toBeGreaterThan(10);
+    expect(
+      exportTextRuns
+        .filter((run) => /[A-Za-z]/.test(run.text))
+        .every((run) => run.font.includes(primaryFamily)),
+    ).toBe(true);
+  });
+
+  test("ER diagram export stays reachable at the minimum desktop width", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1120, height: 720 });
+    await openApp(page, { erDiagram: true });
+    await openPrimaryView(page, "数据");
+    await page.getByRole("tab", { name: "Diagram" }).click();
+
+    const exportButton = page.locator(".er-export-menu > button");
+    await expect(exportButton).toBeInViewport({ ratio: 1 });
+    await exportButton.click();
+
+    const svgOption = page.getByRole("menuitem", { name: /SVG 矢量图/ });
+    const pngOption = page.getByRole("menuitem", { name: /PNG 高清图/ });
+    await expect(svgOption).toBeInViewport({ ratio: 1 });
+    await expect(pngOption).toBeInViewport({ ratio: 1 });
   });
 
   test("parameterized query page keeps its configuration hierarchy", async ({

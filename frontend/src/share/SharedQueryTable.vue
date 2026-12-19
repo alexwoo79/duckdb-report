@@ -90,6 +90,8 @@ const frozenColumnCount = ref(0);
 const columnWidths = ref<Record<string, number>>({});
 const resizingColumn = ref<string | null>(null);
 const tableElement = ref<HTMLTableElement | null>(null);
+const tableFrameRef = ref<HTMLElement | null>(null);
+const tableFrameWidth = ref(0);
 const summaryInWan = ref(false);
 const page = ref(1);
 const pageSize = ref(50);
@@ -122,6 +124,51 @@ const maxFrozenColumns = computed(() =>
 const effectiveFrozenCount = computed(() =>
   Math.min(frozenColumnCount.value, maxFrozenColumns.value),
 );
+const renderedColumnWidths = computed<Record<string, number>>(() => {
+  const columns = visibleColumns.value;
+  if (columns.length === 0) return {};
+
+  const explicitWidths = new Map<string, number>();
+  let explicitTotal = 0;
+  let baseTotal = 0;
+  let autoColumnCount = 0;
+  for (const item of columns) {
+    const name = item.column.name;
+    const width = columnWidth(name);
+    baseTotal += width;
+    if (Object.hasOwn(columnWidths.value, name)) {
+      explicitWidths.set(name, width);
+      explicitTotal += width;
+    } else {
+      autoColumnCount += 1;
+    }
+  }
+
+  if (autoColumnCount === 0) {
+    return Object.fromEntries(explicitWidths);
+  }
+
+  const targetWidth = Math.max(tableFrameWidth.value, baseTotal);
+  const autoSpace = Math.max(
+    MIN_COLUMN_WIDTH * autoColumnCount,
+    targetWidth - explicitTotal,
+  );
+  const baseAutoWidth = Math.floor(autoSpace / autoColumnCount);
+  let remainder = autoSpace - baseAutoWidth * autoColumnCount;
+  const widths = new Map(explicitWidths);
+  for (const item of columns) {
+    const name = item.column.name;
+    if (widths.has(name)) continue;
+    widths.set(name, baseAutoWidth + (remainder > 0 ? 1 : 0));
+    if (remainder > 0) remainder -= 1;
+  }
+  return Object.fromEntries(
+    columns.map((item) => [
+      item.column.name,
+      widths.get(item.column.name) ?? columnWidth(item.column.name),
+    ]),
+  );
+});
 
 const indexedRows = computed(() =>
   props.result.rows.map((row, originalIndex) => ({ row, originalIndex })),
@@ -212,9 +259,12 @@ const tableWidth = computed(
   () =>
     `${Math.max(
       1,
-      visibleColumns.value.reduce(
-        (total, item) => total + columnWidth(item.column.name),
-        0,
+      Math.ceil(
+        visibleColumns.value.reduce(
+          (total, item) =>
+            total + renderedColumnWidth(item.column.name),
+          0,
+        ),
       ),
     )}px`,
 );
@@ -311,6 +361,38 @@ watch(
     page.value = 1;
   },
   { deep: true },
+);
+
+watch(
+  tableFrameRef,
+  (frame, _previous, onCleanup) => {
+    if (!frame) {
+      tableFrameWidth.value = 0;
+      return;
+    }
+    const updateWidth = (width?: number) => {
+      tableFrameWidth.value = Math.max(
+        0,
+        Math.floor(width ?? frame.clientWidth),
+      );
+    };
+    updateWidth();
+    const observer =
+      typeof ResizeObserver === "function"
+        ? new ResizeObserver((entries) => {
+            const entry = entries[0];
+            if (entry) updateWidth(entry.contentRect.width);
+          })
+        : null;
+    observer?.observe(frame);
+    const updateFromViewport = () => updateWidth();
+    if (!observer) window.addEventListener("resize", updateFromViewport);
+    onCleanup(() => {
+      observer?.disconnect();
+      window.removeEventListener("resize", updateFromViewport);
+    });
+  },
+  { flush: "post" },
 );
 
 watch(totalPages, (maximum) => {
@@ -552,6 +634,12 @@ function columnWidth(columnName: string): number {
     : DEFAULT_COLUMN_WIDTH;
 }
 
+function renderedColumnWidth(columnName: string): number {
+  return (
+    renderedColumnWidths.value[columnName] ?? columnWidth(columnName)
+  );
+}
+
 function setColumnWidth(columnName: string, width: number) {
   columnWidths.value = {
     ...columnWidths.value,
@@ -571,7 +659,10 @@ function resetColumnWidth(columnName: string) {
 function frozenColumnOffset(visibleIndex: number): number {
   return visibleColumns.value
     .slice(0, visibleIndex)
-    .reduce((total, item) => total + columnWidth(item.column.name), 0);
+    .reduce(
+      (total, item) => total + renderedColumnWidth(item.column.name),
+      0,
+    );
 }
 
 function columnCellStyle(
@@ -669,7 +760,7 @@ function adjustColumnWidthByKeyboard(
   const multiplier = event.shiftKey ? 4 : 1;
   setColumnWidth(
     columnName,
-    columnWidth(columnName) +
+    renderedColumnWidth(columnName) +
       direction * KEYBOARD_COLUMN_WIDTH_STEP * multiplier,
   );
 }
@@ -680,7 +771,7 @@ function startColumnResize(event: PointerEvent, columnName: string) {
   event.stopPropagation();
   activeColumnResizeCleanup?.();
   const startX = event.clientX;
-  const startWidth = columnWidth(columnName);
+  const startWidth = renderedColumnWidth(columnName);
   resizingColumn.value = columnName;
   document.body.classList.add("share-column-resizing");
   const move = (moveEvent: PointerEvent) => {
@@ -1032,7 +1123,11 @@ onBeforeUnmount(() => {
       {{ exportError }}
     </div>
 
-    <div class="table-frame" :class="{ loading: busy }">
+    <div
+      ref="tableFrameRef"
+      class="table-frame"
+      :class="{ loading: busy }"
+    >
       <div v-if="busy" class="table-loading">
         <div class="boot-spinner small"></div>
         正在查询…
@@ -1042,7 +1137,9 @@ onBeforeUnmount(() => {
           <col
             v-for="item in visibleColumns"
             :key="`col-${item.column.name}`"
-            :style="{ width: `${columnWidth(item.column.name)}px` }"
+            :style="{
+              width: `${renderedColumnWidth(item.column.name)}px`,
+            }"
           />
         </colgroup>
         <thead>
@@ -1073,7 +1170,9 @@ onBeforeUnmount(() => {
                 :aria-label="`调整「${item.column.name}」列宽`"
                 :aria-valuemin="MIN_COLUMN_WIDTH"
                 :aria-valuemax="MAX_COLUMN_WIDTH"
-                :aria-valuenow="columnWidth(item.column.name)"
+                :aria-valuenow="
+                  Math.round(renderedColumnWidth(item.column.name))
+                "
                 :title="`拖动调整「${item.column.name}」列宽；双击自动适应内容`"
                 tabindex="0"
                 @pointerdown="startColumnResize($event, item.column.name)"

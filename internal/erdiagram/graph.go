@@ -535,7 +535,7 @@ func Build(graph Graph, theme Theme) Layout {
 	}
 	placeEdgeLabels(edges, nodes)
 
-	minX, minY, maxX, maxY := layoutBounds(groups, nodes, hasSelfEdge)
+	minX, minY, maxX, maxY := layoutBounds(groups, nodes, edges, hasSelfEdge)
 	return Layout{
 		Title:         title,
 		Theme:         theme,
@@ -1098,6 +1098,7 @@ func roundedPoints(points []Point, radius float64) []Point {
 func layoutBounds(
 	groups []Group,
 	nodes []Node,
+	edges []Edge,
 	hasSelfEdge bool,
 ) (float64, float64, float64, float64) {
 	minX := math.Inf(1)
@@ -1118,6 +1119,17 @@ func layoutBounds(
 			maxX = math.Max(maxX, node.X+node.Width)
 			maxY = math.Max(maxY, node.Y+node.Height)
 		}
+	}
+	const labelHeight = 18.0
+	for _, edge := range edges {
+		labelWidth := math.Min(
+			210,
+			estimateTextWidth(relationDisplayLabel(edge.Relation), 10),
+		) + 14
+		minX = math.Min(minX, edge.LabelX-labelWidth/2)
+		maxX = math.Max(maxX, edge.LabelX+labelWidth/2)
+		minY = math.Min(minY, edge.LabelY-labelHeight/2)
+		maxY = math.Max(maxY, edge.LabelY+labelHeight/2)
 	}
 	if math.IsInf(minX, 1) {
 		return 0, 0, 800, 600

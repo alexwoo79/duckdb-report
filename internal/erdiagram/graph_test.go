@@ -1,6 +1,7 @@
 package erdiagram
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -142,6 +143,63 @@ func TestBuildHidesGroupsWhenRequested(t *testing.T) {
 			orderItems.Y,
 			wantY,
 		)
+	}
+}
+
+func TestBuildBoundsIncludeEdgeLabels(t *testing.T) {
+	t.Parallel()
+	theme, err := ThemeByName("dark")
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph := testGraph()
+	graph.HideGroups = true
+	customers := graph.Nodes[0].Table
+	orders := graph.Nodes[1].Table
+	for index := 0; index < 9; index++ {
+		graph.Relations = append(graph.Relations, model.TableRelation{
+			Name:          fmt.Sprintf("relation_%d", index),
+			Source:        customers,
+			SourceColumns: []string{"id"},
+			Target:        orders,
+			TargetColumns: []string{"id"},
+		})
+	}
+
+	layout := Build(graph, theme)
+	if len(layout.Edges) < 9 {
+		t.Fatalf("layout edges = %d, want at least 9", len(layout.Edges))
+	}
+	for _, edge := range layout.Edges {
+		labelWidth := estimateTextWidth(
+			relationDisplayLabel(edge.Relation),
+			10,
+		)
+		if labelWidth > 210 {
+			labelWidth = 210
+		}
+		labelWidth += 14
+		left := edge.LabelX - labelWidth/2
+		right := edge.LabelX + labelWidth/2
+		top := edge.LabelY - 9
+		bottom := edge.LabelY + 9
+		if left < layout.MinX ||
+			right > layout.MinX+layout.Width ||
+			top < layout.MinY ||
+			bottom > layout.MinY+layout.Height {
+			t.Fatalf(
+				"edge label %q box (%.2f,%.2f)-(%.2f,%.2f) outside layout (%.2f,%.2f)-(%.2f,%.2f)",
+				edge.Relation.Name,
+				left,
+				top,
+				right,
+				bottom,
+				layout.MinX,
+				layout.MinY,
+				layout.MinX+layout.Width,
+				layout.MinY+layout.Height,
+			)
+		}
 	}
 }
 
