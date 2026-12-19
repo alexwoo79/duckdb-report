@@ -1,5 +1,25 @@
 # Changelog
 
+## v3.0.2 - 2026-12-19
+
+### Changed
+
+- Adapt shared dataset and parameterized-query tables to fill the available page
+  width by default, reflow when the viewport changes, and use horizontal scrolling
+  once columns reach their minimum widths.
+- Preserve frozen-column offsets, manual column widths, column visibility, and
+  column resizing while shared tables reflow.
+
+### Fixed
+
+- Keep the ER diagram export button and SVG/PNG menu reachable in narrow desktop
+  windows and side-panel layouts.
+- Include edge labels in ER diagram export bounds so labels are no longer clipped
+  at the canvas edge.
+- Use the interface monospace font with Unicode fallback for ER PNG exports, and
+  render export text against the resolved font so labels and glyphs stay
+  consistent.
+
 ## v3.0.1 - 2026-12-19
 
 ### Added
