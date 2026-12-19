@@ -4,7 +4,8 @@ description: >-
   Use for SQL-first dataset analysis with DuckDB or DuckDB Report Studio:
   typed ingestion, quality checks, piercing and time-series analytics,
   advanced R/Python modeling, complex Excel extraction, text normalization,
-  parameterized queries, queryable .duckdb delivery, and direct Quarto reports.
+  parameterized queries, ER diagram export, queryable .duckdb delivery, and
+  direct Quarto reports.
   Do not use for generic web/dashboard development or Go/Wails source changes.
 ---
 
@@ -49,12 +50,15 @@ Studio 3.0 还提供参数化查询页和局域网只读分享。CLI 可以列�
   检验、复杂可视化，以及 SQL 难以可靠表达的复杂 Excel/不规则表结构解析。
 - **共同约束**：高级分析只消费已审计的 `analysis_input_*` 或明确输入表，不绕过 SQL
   口径；模型输出回写 `analysis_*` 表，并保留输入、参数、版本、随机种子和验证指标。
+- **图谱构造**：从工作区 SQL/QMD 和实际数据库元数据提取表、字段、JOIN、聚合、回填与视图
+  依赖，生成 `ER_DIAGRAM` 或 `数据图谱_*`，不把猜测当作强制外键。
 
 ## 选择执行面
 
 - **一次性分析、脚本化复跑**：直接使用 DuckDB CLI 和 `.sql` 文件。
 - **Studio 工作区、Quarto 报告、HTML/PDF 产物**：使用 `duckdb-report-cli` 的
-  `status`、`doctor`、`query`、`query-page`、`import`、`render` 命令。
+  `status`、`doctor`、`query`、`query-page`、`import`、`render`、`er-diagram`
+  命令。
 - `duckdb_report` 无参数启动 Wails GUI；带子命令时进入同一套 headless CLI。
 - Agent 可以读写工作区文件并直接运行 CLI；不要调用 Wails 前端绑定或伪造 RPC。
 - 应用打开时不要用 CLI 并发写同一个 `workspace.duckdb`。需要修改工作库时先退出应用。
@@ -77,6 +81,8 @@ Studio 3.0 还提供参数化查询页和局域网只读分享。CLI 可以列�
   [references/advanced-analysis.md](references/advanced-analysis.md)。
 - 遇到多 sheet、合并单元格、非规则表头、公式或配置型工作簿时，读
   [references/complex-excel.md](references/complex-excel.md)。
+- 需要从现有 SQL 脚本反推数据血缘或构造 `ER_DIAGRAM` 时，读
+  [references/sql-lineage-graph.md](references/sql-lineage-graph.md)。
 
 ## 定位 DuckDB
 
@@ -158,11 +164,70 @@ duckdb-report-cli --workspace <workspace> import \
   --file data/source.csv --table source --json
 duckdb-report-cli --workspace <workspace> render \
   --template templates/report.qmd --format html --json
+duckdb-report-cli --workspace <workspace> er-diagram \
+  --format svg --output exports/er-diagram.svg --json
 ```
 
 自动化只依赖 stdout JSON 和退出码：`0` 成功、`1` 运行错误、`2` 参数或命令错误。
 `doctor` 直接检查工作区 SQL、QMD 资源和运行时依赖；`--explain` 额外验证 SQL 查询计划。
 先修复 error，再决定是否处理 warning/suggestion。
+
+## ER 图导出
+
+桌面端在“表数据工作台 → Diagram”中提供“字段关系”和“整体流程”两个视图：
+字段关系只显示当前选中表的直接物理外键，不读取 `ER_DIAGRAM`；整体流程独占读取完整
+`ER_DIAGRAM` 清单，以表级来源 → 目标表达流程层次。字段关系视图只展示当前表及其直接
+关联表；整体流程视图额外显示分层框并支持拖动整层。两个视图都支持自动排布、正交连线、
+节点拖拽、缩放平移、搜索和全图缩略导航。工具栏“导出”或 CLI `er-diagram` 均可输出
+完整图谱，不受当前缩放和视口裁剪影响。“全部字段 / 精简字段”只切换字段展开状态，不
+重排已拖动节点；桌面端可“暂存布局”并按工作区、表和视图恢复节点位置、缩放、平移与
+字段展开状态。
+
+如果工作区还没有 `ER_DIAGRAM`，先按
+[references/sql-lineage-graph.md](references/sql-lineage-graph.md) 盘点 SQL 逻辑并构造
+关系清单，再执行下面的导出命令。
+
+```bash
+duckdb-report-cli --workspace <workspace> er-diagram \
+  --format svg \
+  --output exports/er-diagram.svg \
+  --json
+
+duckdb-report-cli --workspace <workspace> er-diagram \
+  --view workflow \
+  --format svg \
+  --output exports/er-diagram-workflow.svg \
+  --json
+
+duckdb-report-cli --workspace <workspace> er-diagram \
+  --format png \
+  --output exports/er-diagram.png \
+  --table 收支合同台账_总表 \
+  --theme dark \
+  --scale 2 \
+  --json
+```
+
+- `--view fields`（默认）只导出数据库物理外键，适合核对字段对应；`--view workflow`
+  只读取完整 `ER_DIAGRAM` 清单，忽略字段锚点并按表级来源 → 目标展示整体流程。
+  字段视图不读取 `ER_DIAGRAM`、不绘制分层框；工作流视图保留分层框，缺少
+  `ER_DIAGRAM` 时返回错误。
+- `--table <名称或 schema.表名>` 可聚焦到单表及其直接关系。
+- 省略 `--output` 时，字段视图写入 `exports/er-diagram.<format>`，工作流视图写入
+  `exports/er-diagram-workflow.<format>`。
+- `--format` 支持 `svg`、`png`；PNG 默认 `--scale 2`，可用 `--scale 1..4`
+  调整像素密度。SVG 为矢量格式，适合印刷和二次编辑。
+- `--theme` 支持 `dark`（默认）和 `light`；`--compact` 只显示关联字段和每表最多
+  8 个字段，适合快速总览。
+- PNG 需要可用的 TTF/TTC 字体。默认自动探测系统 CJK 字体；无合适字体时传
+  `--font /path/to/font.ttf` 或设置 `DUCKDB_REPORT_ER_FONT`。
+- `ER_DIAGRAM` 表契约：`relation_name`、`source_catalog`、`source_schema`、
+  `source_table`、`source_columns`（JSON 字符串数组）、`target_catalog`、
+  `target_schema`、`target_table`、`target_columns`（JSON 字符串数组），可附加
+  `sort_order`、`notes`、`relation_label`（短显示标签）和 `cardinality`（来源与目标
+  基数，如 `N:1`、`1:1`、`0..1:0..1`）。`ER_DIAGRAM` 只用于整体流程视图；
+  `source_columns` / `target_columns` 保留为逻辑清单的字段级证据，不会混入字段关系图。
+  桌面端和 CLI 共用该契约。
 
 ## 默认交付物
 
@@ -200,6 +265,13 @@ assets/
 - **临时探数、一次性质量审计**：直接 CLI；交付可复跑 SQL 与问题明细表。
 - **周期经营分析、参数化月报**：把参数写进 QMD `params` 或 SQL 文件，用 CLI `render
   --param key=value` 单次执行；不要创建 Workflow/Preset/Step。
+- **从现有 SQL 构造 ER 图/数据关系图**：先读
+  [references/sql-lineage-graph.md](references/sql-lineage-graph.md)，逐个分析
+  `run_all.sql`、SQL/QMD 和实际数据库元数据，生成 `ER_DIAGRAM`（必要时同时生成
+  `数据图谱_*`）；再用桌面端 Diagram 或
+  `duckdb-report-cli er-diagram --view fields|workflow --format svg|png` 导出。
+  整体流程用 `--view workflow`；字段关系用默认 `--view fields`。需要完整字段时
+  不要加 `--compact`；没有 SQL 证据的字段只能作为待确认关系，不要写成强制外键。
 - **单报告多张表**：使用 `--query-file` 与 `--named-query-file` 注入 `{{table}}`、
   `{{table_name}}`，或在 QMD 中自行查询 `analysis.duckdb`。
 - **已保存的参数化查询页**：用 `query-page list/show/run` 查看和执行；不要把带 `$参数`

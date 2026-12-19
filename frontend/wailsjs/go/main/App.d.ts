@@ -50,6 +50,8 @@ export function ListSheets(arg1:string):Promise<Array<string>>;
 
 export function LoadDataCatalog():Promise<model.DataCatalog>;
 
+export function LoadERDiagramInfo(arg1:model.TableRef):Promise<model.ERDiagramInfo>;
+
 export function LoadSQLCompletions():Promise<model.SQLCompletionCatalog>;
 
 export function LoadTableEditorInfo(arg1:model.TableRef):Promise<model.TableEditorInfo>;
@@ -93,6 +95,8 @@ export function RunSQLWithParams(arg1:string,arg2:number,arg3:string,arg4:Record
 export function RunWorkflow(arg1:model.WorkflowRequest):Promise<model.WorkflowResult>;
 
 export function SQLParserCompletions(arg1:string):Promise<Array<model.SQLParserSuggestion>>;
+
+export function SaveERDiagram(arg1:string,arg2:string):Promise<string>;
 
 export function SaveOutput(arg1:string,arg2:string):Promise<string>;
 

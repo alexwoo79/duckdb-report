@@ -244,7 +244,15 @@ const shareSource = {
   ],
 };
 
-export async function installBackendFixture(page: Page): Promise<void> {
+export async function installBackendFixture(
+  page: Page,
+  options: {
+    erDiagram?: boolean;
+    erDiagramManifest?: boolean;
+    physicalFKs?: boolean;
+    selfRelation?: boolean;
+  } = {},
+): Promise<void> {
   await page.addInitScript(
     ({
       bootstrap,
@@ -256,22 +264,242 @@ export async function installBackendFixture(page: Page): Promise<void> {
       shareState,
       shareSource,
       tables,
+      erDiagram,
+      erDiagramManifest,
+      physicalFKs,
+      selfRelation,
     }) => {
       if (!localStorage.getItem("duckdb-report-theme")) {
         localStorage.setItem("duckdb-report-theme", "dark");
       }
 
+      const defaultColumns = [
+        { name: "id", type: "BIGINT", nullable: false, defaultValue: "" },
+        { name: "revenue", type: "DECIMAL(18,2)", nullable: true, defaultValue: "" },
+        { name: "order_date", type: "DATE", nullable: false, defaultValue: "" },
+      ];
+      const erColumns: Record<string, typeof defaultColumns> = {
+        customers: [
+          { name: "id", type: "BIGINT", nullable: false, defaultValue: "" },
+          { name: "name", type: "VARCHAR", nullable: false, defaultValue: "" },
+          { name: "region", type: "VARCHAR", nullable: true, defaultValue: "" },
+          { name: "created_at", type: "DATE", nullable: false, defaultValue: "" },
+        ],
+        products: [
+          { name: "id", type: "BIGINT", nullable: false, defaultValue: "" },
+          { name: "sku", type: "VARCHAR", nullable: false, defaultValue: "" },
+          { name: "name", type: "VARCHAR", nullable: false, defaultValue: "" },
+          { name: "category", type: "VARCHAR", nullable: true, defaultValue: "" },
+          { name: "price", type: "DECIMAL(18,2)", nullable: true, defaultValue: "" },
+        ],
+        orders: [
+          { name: "id", type: "BIGINT", nullable: false, defaultValue: "" },
+          { name: "customer_id", type: "BIGINT", nullable: false, defaultValue: "" },
+          { name: "product_id", type: "BIGINT", nullable: false, defaultValue: "" },
+          { name: "revenue", type: "DECIMAL(18,2)", nullable: true, defaultValue: "" },
+          { name: "order_date", type: "DATE", nullable: false, defaultValue: "" },
+        ],
+        monthly_sales: [
+          { name: "month", type: "DATE", nullable: false, defaultValue: "" },
+          { name: "region", type: "VARCHAR", nullable: true, defaultValue: "" },
+          { name: "revenue", type: "DECIMAL(18,2)", nullable: true, defaultValue: "" },
+          { name: "order_count", type: "BIGINT", nullable: false, defaultValue: "" },
+        ],
+        订单明细: [
+          { name: "id", type: "BIGINT", nullable: false, defaultValue: "" },
+          { name: "order_id", type: "BIGINT", nullable: false, defaultValue: "" },
+          { name: "product_id", type: "BIGINT", nullable: false, defaultValue: "" },
+          { name: "quantity", type: "INTEGER", nullable: false, defaultValue: "" },
+          { name: "unit_price", type: "DECIMAL(18,2)", nullable: true, defaultValue: "" },
+        ],
+      };
+      const resolvedSourceTables = erDiagram
+        ? [
+            ...tables,
+            {
+              catalog: "sales",
+              schema: "main",
+              name: "订单明细",
+              type: "BASE TABLE",
+            },
+          ]
+        : tables;
+      const resolvedTables = resolvedSourceTables.map((table) => ({
+        ...table,
+        columns: erDiagram
+          ? (erColumns[table.name] ?? defaultColumns)
+          : defaultColumns,
+      }));
+      const customers = resolvedTables.find((table) => table.name === "customers");
+      const products = resolvedTables.find((table) => table.name === "products");
+      const orders = resolvedTables.find((table) => table.name === "orders");
+      const monthlySales = resolvedTables.find(
+        (table) => table.name === "monthly_sales",
+      );
+      const orderDetails = resolvedTables.find(
+        (table) => table.name === "订单明细",
+      );
+      const fieldRelations =
+        erDiagram &&
+        physicalFKs &&
+        customers &&
+        products &&
+        orders &&
+        orderDetails
+          ? [
+              {
+                name: "orders_customer_id_fkey",
+                label: "customer_id",
+                cardinality: "N:1",
+                direction: "outgoing",
+                source: orders,
+                sourceColumns: ["customer_id"],
+                target: customers,
+                targetColumns: ["id"],
+              },
+              {
+                name: "orders_product_id_fkey",
+                label: "product_id",
+                cardinality: "N:1",
+                direction: "outgoing",
+                source: orders,
+                sourceColumns: ["product_id"],
+                target: products,
+                targetColumns: ["id"],
+              },
+              {
+                name: "order_details_order_id_fkey",
+                label: "order_id",
+                cardinality: "N:1",
+                direction: "outgoing",
+                source: orderDetails,
+                sourceColumns: ["order_id"],
+                target: orders,
+                targetColumns: ["id"],
+              },
+              {
+                name: "order_details_product_id_fkey",
+                label: "product_id",
+                cardinality: "N:1",
+                direction: "outgoing",
+                source: orderDetails,
+                sourceColumns: ["product_id"],
+                target: products,
+                targetColumns: ["id"],
+              },
+            ]
+          : [];
+      const diagramRelations = [
+        {
+          name: "客户关系 · 外键",
+          label: "customer_id",
+          cardinality: "N:1",
+          direction: "incoming",
+          source: customers,
+          sourceColumns: ["id"],
+          target: orders,
+          targetColumns: ["customer_id"],
+        },
+        {
+          name: "商品映射 · 映射",
+          label: "product_id",
+          cardinality: "N:1",
+          direction: "incoming",
+          source: products,
+          sourceColumns: ["id"],
+          target: orders,
+          targetColumns: ["product_id"],
+        },
+        {
+          name: "订单明细 · 外键",
+          label: "order_id",
+          cardinality: "N:1",
+          direction: "incoming",
+          source: orderDetails,
+          sourceColumns: ["order_id"],
+          target: orders,
+          targetColumns: ["id"],
+        },
+        {
+          name: "月度汇总 · 视图",
+          label: "revenue + order_date",
+          cardinality: "N:1",
+          direction: "outgoing",
+          source: orders,
+          sourceColumns: ["revenue", "order_date"],
+          target: monthlySales,
+          targetColumns: ["month", "revenue"],
+        },
+      ];
+      if (selfRelation && customers) {
+        const selfRelationValue = {
+          name: "客户推荐 · 自关联",
+          label: "referred_by_id",
+          cardinality: "N:0..1",
+          direction: "outgoing",
+          source: customers,
+          sourceColumns: ["id"],
+          target: customers,
+          targetColumns: ["id"],
+        };
+        fieldRelations.push(selfRelationValue);
+        diagramRelations.push(selfRelationValue);
+      }
+      const workflowRelations =
+        erDiagram && customers && orderDetails
+          ? [
+              ...diagramRelations.map((relation) => ({
+                ...relation,
+                label: relation.name.replace(
+                  / · (外键|映射|视图)$/,
+                  "",
+                ),
+                sourceColumns: [],
+                targetColumns: [],
+              })),
+              {
+                name: "批次清洗 · 加载",
+                label: "清洗批次",
+                cardinality: "",
+                direction: "outgoing",
+                source: customers,
+                sourceColumns: [],
+                target: orderDetails,
+                targetColumns: [],
+              },
+            ]
+          : [];
+      const selectedDiagramTable =
+        selfRelation && customers ? customers : orders;
+      const selectedDiagramColumns =
+        selfRelation && customers
+          ? erColumns.customers
+          : erColumns.orders;
+      const diagramTableInfo =
+        erDiagram &&
+        selectedDiagramTable &&
+        selectedDiagramColumns &&
+        customers &&
+        products &&
+        orders &&
+        monthlySales &&
+        orderDetails
+          ? {
+              ...tableInfo,
+              table: selectedDiagramTable,
+              columns: selectedDiagramColumns,
+              relations: fieldRelations.filter(
+                (relation) =>
+                  relation.source?.name === selectedDiagramTable.name ||
+                  relation.target?.name === selectedDiagramTable.name,
+              ),
+            }
+          : tableInfo;
+
       const implementations: Record<string, (...args: unknown[]) => unknown> = {
         Bootstrap: () => bootstrap,
         LoadSQLCompletions: () => ({
-          tables: tables.map((table) => ({
-            ...table,
-            columns: [
-              { name: "id", type: "BIGINT", nullable: false, defaultValue: "" },
-              { name: "revenue", type: "DECIMAL(18,2)", nullable: true, defaultValue: "" },
-              { name: "order_date", type: "DATE", nullable: false, defaultValue: "" },
-            ],
-          })),
+          tables: resolvedTables,
           functions: [
             { name: "sum", kind: "aggregate", signature: "sum(x)", description: "求和" },
             { name: "date_trunc", kind: "scalar", signature: "date_trunc(part, date)", description: "截断日期" },
@@ -314,9 +542,34 @@ export async function installBackendFixture(page: Page): Promise<void> {
         RunSQL: (query: unknown) =>
           String(query).includes("SELECT *") ? tableResult : queryResult,
         RunSQLWithParams: () => queryResult,
-        LoadTableEditorInfo: () => tableInfo,
+        LoadTableEditorInfo: () => diagramTableInfo,
         ExportQueryCSV: () => "exports/sales.csv",
         ExportQueryParquet: () => "exports/sales.parquet",
+        LoadERDiagramInfo: () => ({
+          available: Boolean(erDiagram && erDiagramManifest),
+          table: {
+            catalog: "sales",
+            schema: "main",
+            name: "ER_DIAGRAM",
+            type: "BASE TABLE",
+          },
+          relations:
+            erDiagram && erDiagramManifest ? workflowRelations : [],
+        }),
+        SaveERDiagram: (filename: unknown, content: unknown) => {
+          (
+            window as Window & {
+              __lastERDiagramExport?: {
+                filename: string;
+                content: string;
+              };
+            }
+          ).__lastERDiagramExport = {
+            filename: String(filename),
+            content: String(content),
+          };
+          return `exports/${String(filename)}`;
+        },
         GetShareState: () => shareState,
         InspectShareSource: () => shareSource,
         InspectWorkspaceShareSource: () => shareSource,
@@ -356,15 +609,32 @@ export async function installBackendFixture(page: Page): Promise<void> {
       shareState,
       shareSource,
       tables,
+      erDiagram: Boolean(options.erDiagram),
+      erDiagramManifest: Boolean(
+        options.erDiagramManifest ?? options.erDiagram,
+      ),
+      physicalFKs: Boolean(options.physicalFKs ?? options.erDiagram),
+      selfRelation: Boolean(options.selfRelation),
     },
   );
 }
 
 export async function openApp(
   page: Page,
-  options: { theme?: "dark" | "light" | "abyss" | "paper" } = {},
+  options: {
+    theme?: "dark" | "light" | "abyss" | "paper";
+    erDiagram?: boolean;
+    erDiagramManifest?: boolean;
+    physicalFKs?: boolean;
+    selfRelation?: boolean;
+  } = {},
 ): Promise<void> {
-  await installBackendFixture(page);
+  await installBackendFixture(page, {
+    erDiagram: options.erDiagram,
+    erDiagramManifest: options.erDiagramManifest,
+    physicalFKs: options.physicalFKs,
+    selfRelation: options.selfRelation,
+  });
   await page.route("**/preview/**", async (route) => {
     await route.fulfill({
       status: 200,

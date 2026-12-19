@@ -213,6 +213,8 @@ type TableWriteResult struct {
 
 type TableRelation struct {
 	Name          string   `json:"name"`
+	Label         string   `json:"label,omitempty"`
+	Cardinality   string   `json:"cardinality,omitempty"`
 	Direction     string   `json:"direction"`
 	Source        TableRef `json:"source"`
 	SourceColumns []string `json:"sourceColumns"`
@@ -239,6 +241,12 @@ type TableEditorInfo struct {
 	Comment       string          `json:"comment"`
 	SQL           string          `json:"sql"`
 	Relations     []TableRelation `json:"relations"`
+}
+
+type ERDiagramInfo struct {
+	Available bool            `json:"available"`
+	Table     TableRef        `json:"table"`
+	Relations []TableRelation `json:"relations"`
 }
 
 const (

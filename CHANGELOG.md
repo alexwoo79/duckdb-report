@@ -1,5 +1,31 @@
 # Changelog
 
+## v3.0.1 - 2026-12-19
+
+### Added
+
+- Add the `er-diagram` CLI command for exporting physical-key field diagrams or the
+  `ER_DIAGRAM` workflow graph as SVG or 2x PNG, with theme, compact-field, scale, and
+  font options.
+- Add explicit “字段关系” and “整体流程” views to the desktop Diagram page, including
+  directed flow animation, layered workflow groups, whole-group dragging, search and
+  focus, minimap navigation, dark themes, and SVG/PNG export.
+- Add per-workspace, per-table, and per-view layout staging so users can preserve
+  adjusted node positions, zoom, pan, and field expansion state and restore them later.
+- Expand CLI query-page workflows and bundle the advanced analytics and Excel
+  extraction skills.
+
+### Changed
+
+- Keep desktop field relationships focused on the selected table's direct physical
+  foreign keys while the workflow view exclusively reads `ER_DIAGRAM`.
+- Toggle between “全部字段” and “精简字段” without resetting manually moved nodes.
+
+### Fixed
+
+- Separate physical foreign-key discovery from logical workflow relationships so
+  `ER_DIAGRAM` rows no longer interfere with field-level relationship diagrams.
+
 ## v3.0.0 "Donald Duck" - 2026-12-17
 
 首个正式版。唐老鸭（Donald Duck）将本地数据工作、参数化查询、报告生成与局域网只读分享整合为一套稳定的桌面工作流。

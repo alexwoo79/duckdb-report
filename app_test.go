@@ -586,3 +586,125 @@ func TestEnsureDemoDataSanitizesLegacyOwnerNames(t *testing.T) {
 		t.Fatalf("sanitized owner = %#v", result.Rows)
 	}
 }
+
+func TestParseERDiagramExportFilename(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name        string
+		input       string
+		wantName    string
+		wantExt     string
+		wantDisplay string
+		wantErr     bool
+	}{
+		{
+			name:        "svg file",
+			input:       "er-diagram-orders.svg",
+			wantName:    "er-diagram-orders.svg",
+			wantExt:     ".svg",
+			wantDisplay: "SVG 矢量图",
+		},
+		{
+			name:        "png file with uppercase extension",
+			input:       "ER-Diagram.PNG",
+			wantName:    "ER-Diagram.png",
+			wantExt:     ".png",
+			wantDisplay: "PNG 高清图片",
+		},
+		{
+			name:        "missing extension defaults to svg",
+			input:       "er-diagram",
+			wantName:    "er-diagram.svg",
+			wantExt:     ".svg",
+			wantDisplay: "SVG 矢量图",
+		},
+		{
+			name:        "strips directories and invalid characters",
+			input:       "../unsafe/图:表?.png",
+			wantName:    "图_表_.png",
+			wantExt:     ".png",
+			wantDisplay: "PNG 高清图片",
+		},
+		{
+			name:        "blank defaults to svg",
+			input:       "   ",
+			wantName:    "er-diagram.svg",
+			wantExt:     ".svg",
+			wantDisplay: "SVG 矢量图",
+		},
+		{
+			name:    "rejects unsupported extension",
+			input:   "er-diagram.exe",
+			wantErr: true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			name, format, err := parseERDiagramExportFilename(test.input)
+			if test.wantErr {
+				if err == nil {
+					t.Fatalf("parseERDiagramExportFilename(%q) error = nil", test.input)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name != test.wantName ||
+				format.extension != test.wantExt ||
+				format.displayName != test.wantDisplay {
+				t.Fatalf(
+					"parseERDiagramExportFilename(%q) = %q, %#v",
+					test.input,
+					name,
+					format,
+				)
+			}
+		})
+	}
+}
+
+func TestDecodeERDiagramExport(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		payload string
+		want    string
+		wantErr bool
+	}{
+		{
+			name:    "valid base64",
+			payload: "  aGVsbG8=  ",
+			want:    "hello",
+		},
+		{
+			name:    "empty",
+			payload: "  ",
+			wantErr: true,
+		},
+		{
+			name:    "invalid base64",
+			payload: "not-base64",
+			wantErr: true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			data, err := decodeERDiagramExport(test.payload)
+			if test.wantErr {
+				if err == nil {
+					t.Fatalf("decodeERDiagramExport(%q) error = nil", test.payload)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(data) != test.want {
+				t.Fatalf("decodeERDiagramExport(%q) = %q", test.payload, data)
+			}
+		})
+	}
+}

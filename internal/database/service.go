@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -27,7 +28,21 @@ const maxScriptDepth = 24
 const (
 	defaultDuckDBMemoryLimit = "60%"
 	maxDuckDBThreads         = 1024
+	erDiagramTableName       = "ER_DIAGRAM"
 )
+
+var erDiagramRequiredColumns = []string{
+	"sort_order",
+	"relation_name",
+	"source_catalog",
+	"source_schema",
+	"source_table",
+	"source_columns",
+	"target_catalog",
+	"target_schema",
+	"target_table",
+	"target_columns",
+}
 
 var duckDBMemoryLimitPattern = regexp.MustCompile(
 	`^[0-9]+(?:\.[0-9]+)?(?:B|KB|MB|GB|TB|%)$`,
@@ -434,10 +449,51 @@ func (s *Service) LoadTableEditorInfo(
 		return model.TableEditorInfo{}, err
 	}
 	info.KeyType, info.KeyColumns = rowKeyFromKeys(info.Keys, columns)
-	info.Relations, err = s.tableRelationsLocked(ctx, table)
+	info.Relations, err = s.foreignKeyRelationsLocked(ctx, table)
 	if err != nil {
 		return model.TableEditorInfo{}, err
 	}
+	return info, nil
+}
+
+func (s *Service) LoadERDiagramInfo(
+	ctx context.Context,
+	scope model.TableRef,
+) (model.ERDiagramInfo, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	manifest := model.TableRef{
+		Catalog: scope.Catalog,
+		Schema:  scope.Schema,
+		Name:    erDiagramTableName,
+		Type:    "TABLE",
+	}
+	available, err := s.tableHasColumnsLocked(
+		ctx,
+		manifest,
+		erDiagramRequiredColumns,
+	)
+	if err != nil {
+		return model.ERDiagramInfo{}, fmt.Errorf(
+			"check %s manifest: %w",
+			erDiagramTableName,
+			err,
+		)
+	}
+	info := model.ERDiagramInfo{
+		Available: available,
+		Table:     manifest,
+		Relations: []model.TableRelation{},
+	}
+	if !available {
+		return info, nil
+	}
+	relations, err := s.erDiagramRelationsLocked(ctx, manifest)
+	if err != nil {
+		return model.ERDiagramInfo{}, err
+	}
+	info.Relations = relations
 	return info, nil
 }
 
@@ -867,7 +923,7 @@ func keyColumnsExist(
 	return true
 }
 
-func (s *Service) tableRelationsLocked(
+func (s *Service) foreignKeyRelationsLocked(
 	ctx context.Context,
 	table model.TableRef,
 ) ([]model.TableRelation, error) {
@@ -878,6 +934,7 @@ func (s *Service) tableRelationsLocked(
 			tc.table_name,
 			tc.constraint_name,
 			kcu.column_name,
+			COALESCE(sc.is_nullable, 'NO'),
 			rkcu.table_catalog,
 			rkcu.table_schema,
 			rkcu.table_name,
@@ -887,6 +944,11 @@ func (s *Service) tableRelationsLocked(
 			ON kcu.constraint_catalog = tc.constraint_catalog
 			AND kcu.constraint_schema = tc.constraint_schema
 			AND kcu.constraint_name = tc.constraint_name
+		LEFT JOIN information_schema.columns sc
+			ON sc.table_catalog = tc.table_catalog
+			AND sc.table_schema = tc.table_schema
+			AND sc.table_name = tc.table_name
+			AND sc.column_name = kcu.column_name
 		JOIN information_schema.referential_constraints rc
 			ON rc.constraint_catalog = tc.constraint_catalog
 			AND rc.constraint_schema = tc.constraint_schema
@@ -918,12 +980,14 @@ func (s *Service) tableRelationsLocked(
 
 	relations := make([]model.TableRelation, 0)
 	relationIndexes := make(map[string]int)
+	relationOptional := make(map[string]bool)
 	for rows.Next() {
 		var (
 			source       model.TableRef
 			target       model.TableRef
 			constraint   string
 			sourceColumn string
+			sourceNull   string
 			targetColumn string
 		)
 		if err := rows.Scan(
@@ -932,6 +996,7 @@ func (s *Service) tableRelationsLocked(
 			&source.Name,
 			&constraint,
 			&sourceColumn,
+			&sourceNull,
 			&target.Catalog,
 			&target.Schema,
 			&target.Name,
@@ -943,9 +1008,7 @@ func (s *Service) tableRelationsLocked(
 		index, ok := relationIndexes[key]
 		if !ok {
 			direction := "outgoing"
-			if sameTable(source, table) {
-				direction = "outgoing"
-			} else {
+			if !sameTable(source, table) {
 				direction = "incoming"
 			}
 			index = len(relations)
@@ -961,11 +1024,343 @@ func (s *Service) tableRelationsLocked(
 		}
 		relations[index].SourceColumns = append(relations[index].SourceColumns, sourceColumn)
 		relations[index].TargetColumns = append(relations[index].TargetColumns, targetColumn)
+		if strings.EqualFold(strings.TrimSpace(sourceNull), "YES") {
+			relationOptional[key] = true
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate table relations: %w", err)
 	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close table relation rows: %w", err)
+	}
+
+	keyCache := make(map[string][]model.TableKey)
+	for index := range relations {
+		relation := &relations[index]
+		relation.Label = relationLabelFromColumns(relation.SourceColumns)
+
+		sourceKey := relation.Source.Catalog + "\x00" +
+			relation.Source.Schema + "\x00" + relation.Source.Name
+		keys, cached := keyCache[sourceKey]
+		if !cached {
+			var keyErr error
+			keys, keyErr = s.tableKeysLocked(ctx, relation.Source)
+			if keyErr != nil {
+				return nil, fmt.Errorf(
+					"read foreign key source keys for %s: %w",
+					relation.Source.Name,
+					keyErr,
+				)
+			}
+			keyCache[sourceKey] = keys
+		}
+
+		relationKey := relation.Source.Catalog + "\x00" +
+			relation.Source.Schema + "\x00" + relation.Source.Name + "\x00" +
+			relation.Name
+		relation.Cardinality = foreignKeyCardinality(
+			relationColumnsMatchKey(relation.SourceColumns, keys),
+			relationOptional[relationKey],
+		)
+	}
 	return relations, nil
+}
+
+func (s *Service) erDiagramRelationsLocked(
+	ctx context.Context,
+	table model.TableRef,
+) ([]model.TableRelation, error) {
+	manifest := model.TableRef{
+		Catalog: table.Catalog,
+		Schema:  table.Schema,
+		Name:    erDiagramTableName,
+	}
+	available, err := s.tableHasColumnsLocked(ctx, manifest, erDiagramRequiredColumns)
+	if err != nil {
+		return nil, fmt.Errorf("check %s manifest: %w", erDiagramTableName, err)
+	}
+	if !available {
+		return nil, nil
+	}
+	hasRelationLabel, err := s.tableHasColumnsLocked(
+		ctx,
+		manifest,
+		[]string{"relation_label"},
+	)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"check %s relation_label column: %w",
+			erDiagramTableName,
+			err,
+		)
+	}
+	hasCardinality, err := s.tableHasColumnsLocked(
+		ctx,
+		manifest,
+		[]string{"cardinality"},
+	)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"check %s cardinality column: %w",
+			erDiagramTableName,
+			err,
+		)
+	}
+	relationLabelExpression := "''"
+	if hasRelationLabel {
+		relationLabelExpression = "COALESCE(relation_label, '')"
+	}
+	cardinalityExpression := "''"
+	if hasCardinality {
+		cardinalityExpression = "COALESCE(cardinality, '')"
+	}
+
+	selectedIsManifest := strings.EqualFold(table.Name, erDiagramTableName)
+	query := `
+		SELECT
+			COALESCE(relation_name, ''),
+			` + relationLabelExpression + `,
+			` + cardinalityExpression + `,
+			COALESCE(source_catalog, ''),
+			COALESCE(source_schema, ''),
+			COALESCE(source_table, ''),
+			COALESCE(source_columns, ''),
+			COALESCE(target_catalog, ''),
+			COALESCE(target_schema, ''),
+			COALESCE(target_table, ''),
+			COALESCE(target_columns, '')
+		FROM ` + qualifiedManifestTableName(manifest)
+	args := make([]any, 0, 6)
+	if !selectedIsManifest {
+		query += `
+		WHERE (source_catalog = ? AND source_schema = ? AND source_table = ?)
+		   OR (target_catalog = ? AND target_schema = ? AND target_table = ?)`
+		args = append(args,
+			table.Catalog,
+			table.Schema,
+			table.Name,
+			table.Catalog,
+			table.Schema,
+			table.Name,
+		)
+	}
+	query += `
+		ORDER BY sort_order, relation_name`
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list %s relations: %w", erDiagramTableName, err)
+	}
+	defer rows.Close()
+
+	relations := make([]model.TableRelation, 0)
+	rowIndex := 0
+	for rows.Next() {
+		rowIndex++
+		var (
+			relationName  string
+			relationLabel string
+			cardinality   string
+			sourceCatalog string
+			sourceSchema  string
+			sourceTable   string
+			sourceColumns string
+			targetCatalog string
+			targetSchema  string
+			targetTable   string
+			targetColumns string
+		)
+		if err := rows.Scan(
+			&relationName,
+			&relationLabel,
+			&cardinality,
+			&sourceCatalog,
+			&sourceSchema,
+			&sourceTable,
+			&sourceColumns,
+			&targetCatalog,
+			&targetSchema,
+			&targetTable,
+			&targetColumns,
+		); err != nil {
+			return nil, fmt.Errorf("scan %s relation: %w", erDiagramTableName, err)
+		}
+
+		decodedSourceColumns, err := decodeERDiagramColumns(sourceColumns)
+		if err != nil {
+			return nil, fmt.Errorf(
+				"decode %s source_columns for row %d: %w",
+				erDiagramTableName,
+				rowIndex,
+				err,
+			)
+		}
+		decodedTargetColumns, err := decodeERDiagramColumns(targetColumns)
+		if err != nil {
+			return nil, fmt.Errorf(
+				"decode %s target_columns for row %d: %w",
+				erDiagramTableName,
+				rowIndex,
+				err,
+			)
+		}
+
+		source := relationTableRef(sourceCatalog, sourceSchema, sourceTable)
+		target := relationTableRef(targetCatalog, targetSchema, targetTable)
+		direction := "outgoing"
+		if !selectedIsManifest && sameTable(target, table) && !sameTable(source, table) {
+			direction = "incoming"
+		}
+		if relationName == "" {
+			relationName = "逻辑关系"
+		}
+		relations = append(relations, model.TableRelation{
+			Name:          relationName,
+			Label:         strings.TrimSpace(relationLabel),
+			Cardinality:   normalizeRelationCardinality(cardinality),
+			Direction:     direction,
+			Source:        source,
+			SourceColumns: decodedSourceColumns,
+			Target:        target,
+			TargetColumns: decodedTargetColumns,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate %s relations: %w", erDiagramTableName, err)
+	}
+	return relations, nil
+}
+
+func relationLabelFromColumns(columns []string) string {
+	cleaned := make([]string, 0, len(columns))
+	for _, column := range columns {
+		column = strings.TrimSpace(column)
+		if column == "" || column == "—" {
+			continue
+		}
+		cleaned = append(cleaned, column)
+	}
+	return strings.Join(cleaned, " + ")
+}
+
+func relationColumnsMatchKey(
+	columns []string,
+	keys []model.TableKey,
+) bool {
+	expected := normalizedColumnSet(columns)
+	if expected == "" {
+		return false
+	}
+	for _, key := range keys {
+		if key.Type != "PRIMARY KEY" && key.Type != "UNIQUE" {
+			continue
+		}
+		if normalizedColumnSet(key.Columns) == expected {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizedColumnSet(columns []string) string {
+	cleaned := make([]string, 0, len(columns))
+	for _, column := range columns {
+		column = strings.ToLower(strings.TrimSpace(column))
+		if column != "" {
+			cleaned = append(cleaned, column)
+		}
+	}
+	sort.Strings(cleaned)
+	return strings.Join(cleaned, "\x1f")
+}
+
+func foreignKeyCardinality(unique, optional bool) string {
+	switch {
+	case unique && optional:
+		return "0..1:0..1"
+	case unique:
+		return "1:1"
+	case optional:
+		return "N:0..1"
+	default:
+		return "N:1"
+	}
+}
+
+func normalizeRelationCardinality(value string) string {
+	value = strings.ToUpper(strings.TrimSpace(value))
+	return strings.Join(strings.Fields(value), "")
+}
+
+func (s *Service) tableHasColumnsLocked(
+	ctx context.Context,
+	table model.TableRef,
+	columns []string,
+) (bool, error) {
+	if len(columns) == 0 {
+		return true, nil
+	}
+	placeholders := make([]string, len(columns))
+	args := make([]any, 0, len(columns)+3)
+	args = append(args, table.Catalog, table.Schema, table.Name)
+	for i, column := range columns {
+		placeholders[i] = "?"
+		args = append(args, strings.ToLower(column))
+	}
+	var count int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(DISTINCT LOWER(column_name))
+		FROM information_schema.columns
+		WHERE table_catalog = ?
+		  AND LOWER(table_schema) = LOWER(?)
+		  AND LOWER(table_name) = LOWER(?)
+		  AND LOWER(column_name) IN (`+strings.Join(placeholders, ", ")+`)
+	`, args...).Scan(&count)
+	if err != nil {
+		return false, err
+	}
+	return count == len(columns), nil
+}
+
+func decodeERDiagramColumns(raw string) ([]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return []string{}, nil
+	}
+	var columns []string
+	if err := json.Unmarshal([]byte(raw), &columns); err != nil {
+		return nil, err
+	}
+	if columns == nil {
+		columns = []string{}
+	}
+	return columns, nil
+}
+
+func relationTableRef(catalog, schema, name string) model.TableRef {
+	relationType := "EXTERNAL"
+	if strings.TrimSpace(catalog) != "" || strings.TrimSpace(schema) != "" {
+		relationType = "TABLE"
+	}
+	return model.TableRef{
+		Catalog: catalog,
+		Schema:  schema,
+		Name:    name,
+		Type:    relationType,
+	}
+}
+
+func qualifiedManifestTableName(table model.TableRef) string {
+	parts := make([]string, 0, 3)
+	if strings.TrimSpace(table.Catalog) != "" {
+		parts = append(parts, quoteIdentifier(table.Catalog))
+	}
+	if strings.TrimSpace(table.Schema) != "" {
+		parts = append(parts, quoteIdentifier(table.Schema))
+	}
+	parts = append(parts, quoteIdentifier(table.Name))
+	return strings.Join(parts, ".")
 }
 
 func sameTable(left, right model.TableRef) bool {

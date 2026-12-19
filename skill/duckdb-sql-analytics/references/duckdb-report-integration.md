@@ -38,6 +38,7 @@ duckdb-report-cli query
 duckdb-report-cli query-page
 duckdb-report-cli import
 duckdb-report-cli render
+duckdb-report-cli er-diagram
 duckdb-report-cli version
 ```
 
@@ -106,6 +107,8 @@ duckdb-report-cli --workspace /path/to/workspace import \
   --file data/source.csv --table source --json
 duckdb-report-cli --workspace /path/to/workspace render \
   --template templates/report.qmd --format pdf --json
+duckdb-report-cli --workspace /path/to/workspace er-diagram \
+  --format svg --output exports/er-diagram.svg --json
 ```
 
 - 显式传 `--workspace`；未传时依次使用 `DUCKDB_REPORT_HOME` 和保存的工作区。
@@ -172,6 +175,97 @@ duckdb-report-cli --workspace <workspace> render \
 纯 Markdown 不依赖 R/Python。含 `{r}` 代码块时需要 Rscript；含 `{python}` 代码块时
 需要 Jupyter。PDF 默认由 Quarto 生成，缺少 PDF 能力时应先运行 `doctor`。
 
+## ER 图导出
+
+桌面端在“表数据工作台 → Diagram”中提供“字段关系”和“整体流程”两个子视图：
+
+- **字段关系**：只显示当前选中表的直接数据库物理外键，连线锚定到字段；不读取
+  `ER_DIAGRAM`。
+- **整体流程**：读取完整 `ER_DIAGRAM` 清单，忽略字段锚点，按表级来源 → 目标
+  展示流程层次。
+
+两个视图都支持工具栏导出 SVG 或 2x PNG。“全部字段 / 精简字段”只切换字段展开状态，
+不重排已拖动节点；桌面端可“暂存布局”并按工作区、当前表与视图恢复坐标、缩放、平移和
+字段展开状态。CLI 使用同一套构图规则，适合脚本化交付：
+
+```bash
+duckdb-report-cli --workspace <workspace> er-diagram \
+  --format svg \
+  --output exports/er-diagram.svg \
+  --json
+
+duckdb-report-cli --workspace <workspace> er-diagram \
+  --view workflow \
+  --format svg \
+  --output exports/er-diagram-workflow.svg \
+  --json
+
+duckdb-report-cli --workspace <workspace> er-diagram \
+  --format png \
+  --output exports/er-diagram.png \
+  --theme dark \
+  --scale 2 \
+  --json
+
+duckdb-report-cli --workspace <workspace> er-diagram \
+  --format svg \
+  --output exports/contract-total.svg \
+  --table 收支合同台账_总表 \
+  --json
+```
+
+- `--format`：`svg`（默认，矢量）或 `png`（默认 2x 像素密度）。
+- `--view`：`fields`（默认）或 `workflow`。`fields` 只导出数据库物理外键，不读取
+  `ER_DIAGRAM`，也不绘制外层分层框；`workflow` 只读取 `ER_DIAGRAM`，忽略字段列并按
+  表级层次排布，保留分层框。
+- `--output`：工作区相对路径或绝对路径；省略时 `fields` 写入
+  `exports/er-diagram.<format>`，`workflow` 写入 `exports/er-diagram-workflow.<format>`，
+  扩展名必须与格式一致。
+- `--table`：只导出指定表及其直接关系；支持表名、`schema.表名` 或
+  `catalog.schema.表名`。省略时导出完整图谱。
+- `--theme`：`dark`（默认）或 `light`。
+- `--compact`：每表只显示关联字段并补足最多 8 个字段；默认导出全部字段。
+- `--scale`：PNG 缩放倍数，范围 `1..4`，默认 `2`；SVG 忽略此参数。
+- `--font`：PNG 文字所用 TTF/TTC 字体路径；未指定时自动探测系统 CJK 字体，
+  也可通过 `DUCKDB_REPORT_ER_FONT` 设置。
+
+构图来源按视图确定：
+
+1. `--view fields`：只读取数据库物理外键；`ER_DIAGRAM` 中的加载、映射、汇总、回填
+   等逻辑关系无论是否填写字段，都不会进入字段视图。
+2. `--view workflow`：只读取 `ER_DIAGRAM` 全量清单。该表不存在或缺少约定列时返回
+   运行错误，不自动退回物理外键。
+3. 对应视图没有任何关系时返回运行错误，不生成空图。
+
+如果工作区只有 SQL 脚本、没有 `ER_DIAGRAM` 和物理外键，不要让用户手写图谱；Agent 应按
+[sql-lineage-graph.md](sql-lineage-graph.md) 逐个分析 `run_all.sql`、SQL/QMD 和实际数据库
+元数据，构造带证据的 `ER_DIAGRAM`，再执行导出。
+
+`ER_DIAGRAM` 的机器可读列契约为：
+
+```text
+sort_order
+relation_name
+relation_label（可选）
+cardinality（可选）
+source_catalog, source_schema, source_table, source_columns
+target_catalog, target_schema, target_table, target_columns
+notes（可选）
+```
+
+`source_columns` / `target_columns` 是 JSON 字符串数组，例如
+`["合同编号","项目名称"]`。外部 Excel 节点可将 catalog/schema 留空，table 使用
+可读节点名。`ER_DIAGRAM` 是逻辑关系清单，不等同于数据库物理外键；不要把数据中
+存在未匹配键的关系伪装为强制外键。
+
+`ER_DIAGRAM` 只服务于“整体流程”视图。`source_columns` / `target_columns` 可保留
+SQL 分析得到的字段级证据，但视图会忽略字段锚点并按表级节点展示，不会混入“字段关系”
+视图。
+
+`relation_label` 用于图上的短标签，`relation_name` 继续保留完整语义和追溯信息；
+`cardinality` 按 `来源:目标` 描述，例如 `N:1`、`1:N`、`1:1`、`0..1:0..1`。
+没有物理外键时，Agent 应先核对主键、唯一键、空值和外键字段，再填写基数。
+
 ## 报告产物
 
 ```text
@@ -225,6 +319,17 @@ duckdb-report-cli --workspace <workspace> render \
 3. 用 `query-page run <id> --param key=value --json` 执行；大结果只返回摘要或导出文件。
 4. 查询页缺失、参数失效或需要修改 SQL 时，使用桌面查询页编辑界面；不要假设存在
    `query-page create/update/delete` CLI 命令。
+
+### 导出 ER 图
+
+1. 先明确用户要“字段关系”还是“整体流程”：字段视图只使用数据库物理外键；整体流程
+   视图必须存在 `ER_DIAGRAM`，没有时按
+   [sql-lineage-graph.md](sql-lineage-graph.md) 从 SQL 逻辑构造。
+2. 用 `er-diagram --view fields --table <名称> --format svg` 检查局部字段图；
+   用 `er-diagram --view workflow --format svg` 检查整体流程。
+3. 需要嵌入文档或印刷时用 SVG；需要位图时用默认 2x PNG。
+4. 字段视图不加 `--compact`，确保字段完整；整体流程本身按表级显示。
+5. 导出后检查结果 JSON 中的 `view`、`tables`、`relations`、`bytes` 和 `output` 路径。
 
 ### 单报告输出多张表
 
@@ -288,4 +393,6 @@ R 优先使用 `tidyverse`、`ggplot2`、`DBI`/`duckdb`、`lubridate`，建模�
 - 使用 R/Python 高级分析时，输入来自 SQL 物化的 `analysis_input_*`，结果回写
   `analysis_*`，并保留随机种子、方法、版本、回测/验证指标和适用边界。
 - 涉及局域网分享时，通过桌面界面管理授权，不泄露令牌、密码哈希或本地密钥。
+- 涉及 ER 图导出时，确认 `er-diagram` 结果中的表数、关系数、格式与输出文件一致；
+  PNG 需确认字体可用，SVG/PNG 文件已实际生成且可读。
 - 不读取、不修改、不生成 `workflows/current.json`。

@@ -2614,6 +2614,7 @@ onBeforeUnmount(() => {
           :tables="sqlCompletionTables"
           :databases="state?.databases ?? []"
           :active-table="activeTable"
+          :scope-key="state?.workspace ?? ''"
           @saved="handleTableEditorSaved"
           @schema-changed="handleTableEditorSchemaChanged"
           @select-table="activeTable = $event"

@@ -13,12 +13,12 @@ import {
 import type {
   ColumnRef,
   DatabaseRef,
+  ERDiagramInfo,
   QueryResult,
   SQLCompletionTable,
   TableEditorInfo,
   TableFilter,
   TableRef,
-  TableRelation,
   TableStructureOperation,
   TableStructurePreview,
   TableStructureRequest,
@@ -27,6 +27,7 @@ import type {
   TableWriteResult,
 } from "../types";
 import AppIcon from "./AppIcon.vue";
+import ErDiagram from "./ErDiagram.vue";
 import ResultGrid from "./ResultGrid.vue";
 
 const TableWriteForm = defineAsyncComponent(
@@ -40,6 +41,7 @@ const props = defineProps<{
   tables: SQLCompletionTable[];
   databases: DatabaseRef[];
   activeTable: TableRef | null;
+  scopeKey?: string;
 }>();
 
 const emit = defineEmits<{
@@ -49,8 +51,13 @@ const emit = defineEmits<{
 }>();
 
 type EditorTab = "properties" | "structure" | "data" | "diagram";
+type DiagramView = "fields" | "workflow";
 
 const activeTab = ref<EditorTab>("data");
+const diagramView = ref<DiagramView>("fields");
+const erDiagramData = ref<ERDiagramInfo | null>(null);
+const erDiagramLoading = ref(false);
+const erDiagramError = ref("");
 const selectedTableKey = ref("");
 const info = ref<TableEditorInfo | null>(null);
 const dataResult = ref<QueryResult | null>(null);
@@ -73,6 +80,7 @@ const structureBusy = ref(false);
 const structureError = ref("");
 const structureConfirm = ref(false);
 let loadVersion = 0;
+let diagramLoadVersion = 0;
 
 const tabs: Array<{
   id: EditorTab;
@@ -165,6 +173,93 @@ const hasStableKey = computed(
 const editableRows = computed(
   () => Boolean(info.value?.writable && hasStableKey.value),
 );
+
+const fieldDiagramInfo = computed<TableEditorInfo | null>(() => {
+  return info.value;
+});
+
+const workflowDiagramInfo = computed<TableEditorInfo>(() => {
+  const scope = info.value?.table ?? selectedTable.value;
+  const fallbackTable: TableRef = scope
+    ? {
+        ...scope,
+        name: "ER_DIAGRAM",
+        type: "TABLE",
+      }
+    : {
+        catalog: "",
+        schema: "",
+        name: "ER_DIAGRAM",
+        type: "TABLE",
+      };
+  const data = erDiagramData.value;
+  return {
+    table: data?.table ?? fallbackTable,
+    columns: [],
+    keys: [],
+    keyColumns: [],
+    keyType: "",
+    writable: false,
+    estimatedRows: 0,
+    columnCount: 0,
+    indexCount: 0,
+    comment: "",
+    sql: "",
+    relations: (data?.relations ?? []).map((relation) => ({
+      ...relation,
+      sourceColumns: [],
+      targetColumns: [],
+    })),
+  };
+});
+
+const activeDiagramInfo = computed<TableEditorInfo | null>(() =>
+  diagramView.value === "workflow"
+    ? workflowDiagramInfo.value
+    : fieldDiagramInfo.value,
+);
+
+const currentDiagramLoading = computed(
+  () => diagramView.value === "workflow" && erDiagramLoading.value,
+);
+
+const currentDiagramHasData = computed(
+  () => diagramView.value !== "workflow" || Boolean(erDiagramData.value),
+);
+
+const currentDiagramError = computed(
+  () => diagramView.value === "workflow" && erDiagramError.value,
+);
+
+const currentDiagramErrorTitle = "整体流程加载失败";
+
+const diagramEmptyTitle = computed(() => {
+  if (diagramView.value === "fields") return "";
+  if (erDiagramData.value && !erDiagramData.value.available) {
+    return "尚未构造 ER_DIAGRAM";
+  }
+  if (
+    erDiagramData.value?.available &&
+    erDiagramData.value.relations.length === 0
+  ) {
+    return "ER_DIAGRAM 暂无关系";
+  }
+  return "";
+});
+
+const diagramEmptyDescription = computed(() => {
+  if (diagramView.value === "fields") return "";
+  if (erDiagramData.value && !erDiagramData.value.available) {
+    return "在当前数据库创建符合约定的 ER_DIAGRAM 关系表后，这里会按来源 → 目标展示整体流程与层次。";
+  }
+  if (
+    erDiagramData.value?.available &&
+    erDiagramData.value.relations.length === 0
+  ) {
+    return "ER_DIAGRAM 已经存在，但还没有可展示的逻辑关系记录。";
+  }
+  return "";
+});
 
 const keyLabel = computed(() => {
   if (!info.value?.keyColumns.length) return "None";
@@ -259,10 +354,24 @@ watch(
   () => {
     const table = selectedTable.value;
     if (!table) return;
+    diagramLoadVersion += 1;
+    erDiagramData.value = null;
+    erDiagramError.value = "";
+    erDiagramLoading.value = false;
     emit("select-table", table);
     void loadSelectedTable();
   },
   { immediate: true },
+);
+
+watch(
+  [activeTab, diagramView, selectedTableKey],
+  ([tab, view]) => {
+    if (tab !== "diagram") return;
+    if (view === "workflow") {
+      void loadWorkflowDiagram();
+    }
+  },
 );
 
 watch(
@@ -366,6 +475,46 @@ async function loadSelectedTable() {
   } finally {
     if (version === loadVersion) loading.value = false;
   }
+}
+
+async function loadWorkflowDiagram() {
+  const scope = selectedTable.value ?? info.value?.table;
+  if (!scope) {
+    erDiagramData.value = null;
+    return;
+  }
+  const version = ++diagramLoadVersion;
+  erDiagramLoading.value = true;
+  erDiagramError.value = "";
+  try {
+    const result = await backend().LoadERDiagramInfo(scope);
+    if (version !== diagramLoadVersion) return;
+    erDiagramData.value = result ?? {
+      available: false,
+      table: {
+        ...scope,
+        name: "ER_DIAGRAM",
+        type: "TABLE",
+      },
+      relations: [],
+    };
+  } catch (error) {
+    if (version !== diagramLoadVersion) return;
+    erDiagramData.value = null;
+    erDiagramError.value = errorMessage(error);
+  } finally {
+    if (version === diagramLoadVersion) {
+      erDiagramLoading.value = false;
+    }
+  }
+}
+
+async function refreshCurrentView() {
+  if (activeTab.value === "diagram" && diagramView.value === "workflow") {
+    await loadWorkflowDiagram();
+    return;
+  }
+  await loadSelectedTable();
 }
 
 async function refreshData() {
@@ -500,27 +649,6 @@ function columnPosition(column: ColumnRef) {
   ) + 1;
 }
 
-function relationFrom(
-  relation: TableRelation,
-  selected: "source" | "target",
-) {
-  return selected === "source" ? relation.source : relation.target;
-}
-
-function relationColumns(
-  relation: TableRelation,
-  selected: "source" | "target",
-) {
-  return selected === "source"
-    ? relation.sourceColumns
-    : relation.targetColumns;
-}
-
-function isSelectedTable(table: TableRef) {
-  return Boolean(
-    info.value && tableKey(table) === tableKey(info.value.table),
-  );
-}
 </script>
 
 <template>
@@ -547,11 +675,11 @@ function isSelectedTable(table: TableRef) {
         </select>
         <button
           class="ghost-button"
-          :disabled="loading || !selectedTable"
-          @click="loadSelectedTable"
+          :disabled="loading || currentDiagramLoading || !selectedTable"
+          @click="refreshCurrentView"
         >
           <AppIcon name="refresh" :size="14" />
-          刷新
+          {{ currentDiagramLoading ? "刷新中…" : "刷新" }}
         </button>
         <button
           class="primary-button"
@@ -1006,58 +1134,61 @@ function isSelectedTable(table: TableRef) {
         </div>
 
         <div v-else class="diagram-panel">
-          <div class="diagram-head">
-            <div>
-              <span class="eyebrow">ER DIAGRAM</span>
-              <h3>{{ info.table.name }} 关系图</h3>
-            </div>
-            <span>{{ info.relations.length }} 个外键关系</span>
+          <div
+            class="diagram-view-tabs"
+            role="tablist"
+            aria-label="关系图视图"
+          >
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="diagramView === 'fields'"
+              :class="{ active: diagramView === 'fields' }"
+              @click="diagramView = 'fields'"
+            >
+              <AppIcon name="table" :size="13" />
+              字段关系
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="diagramView === 'workflow'"
+              :class="{ active: diagramView === 'workflow' }"
+              @click="diagramView = 'workflow'"
+            >
+              <AppIcon name="workflow" :size="13" />
+              整体流程
+            </button>
           </div>
 
-          <div v-if="info.relations.length === 0" class="diagram-empty">
-            <AppIcon name="workflow" :size="32" />
-            <strong>没有检测到外键关系</strong>
-            <p>表本身和字段结构仍可在 Properties 与 Data 中查看。</p>
+          <div
+            v-if="currentDiagramLoading && !currentDiagramHasData"
+            class="diagram-view-state"
+          >
+            <div class="duck-loader compact">
+              <span></span><span></span><span></span>
+            </div>
+            <p>正在读取 ER_DIAGRAM 清单…</p>
           </div>
-          <div v-else class="er-diagram">
-            <article
-              v-for="relation in info.relations"
-              :key="`${relation.source.catalog}.${relation.source.schema}.${relation.source.name}.${relation.name}`"
-              class="er-relation"
-            >
-              <div
-                class="er-node"
-                :class="{ selected: isSelectedTable(relation.source) }"
-              >
-                <div class="er-node-head">
-                  <span>{{ relation.direction === "incoming" ? "REFERENCING" : "SOURCE" }}</span>
-                  <strong>{{ relationFrom(relation, "source").name }}</strong>
-                </div>
-                <code
-                  v-for="column in relationColumns(relation, 'source')"
-                  :key="column"
-                >{{ column }}</code>
-              </div>
-              <div class="er-connector">
-                <small>{{ relation.name }}</small>
-                <span></span>
-                <strong>{{ relation.direction === "incoming" ? "← FK" : "FK →" }}</strong>
-              </div>
-              <div
-                class="er-node"
-                :class="{ selected: isSelectedTable(relation.target) }"
-              >
-                <div class="er-node-head">
-                  <span>{{ relation.direction === "incoming" ? "PARENT" : "TARGET" }}</span>
-                  <strong>{{ relationFrom(relation, "target").name }}</strong>
-                </div>
-                <code
-                  v-for="column in relationColumns(relation, 'target')"
-                  :key="column"
-                >{{ column }}</code>
-              </div>
-            </article>
+
+          <div
+            v-else-if="currentDiagramError"
+            class="table-editor-error diagram-view-error"
+          >
+            <strong>{{ currentDiagramErrorTitle }}</strong>
+            <span>{{ currentDiagramError }}</span>
           </div>
+
+          <ErDiagram
+            v-else-if="activeDiagramInfo"
+            :info="activeDiagramInfo"
+            :tables="tables"
+            :mode="diagramView"
+            :scope-key="scopeKey"
+            :empty-title="diagramEmptyTitle"
+            :empty-description="diagramEmptyDescription"
+            @select-table="emit('select-table', $event)"
+          />
         </div>
       </div>
     </div>
@@ -1234,8 +1365,70 @@ function isSelectedTable(table: TableRef) {
   overflow: hidden;
 }
 
-.properties-panel,
 .diagram-panel {
+  min-height: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.diagram-view-tabs {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.diagram-view-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  color: var(--subtle);
+  background: transparent;
+  font-size: calc(11px * var(--ui-font-scale));
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.diagram-view-tabs button:hover {
+  color: var(--text);
+  background: var(--panel-2);
+}
+
+.diagram-view-tabs button.active {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--blue) 35%, var(--border));
+  background: var(--blue-soft);
+}
+
+.diagram-view-state {
+  min-height: 260px;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--subtle);
+}
+
+.diagram-view-state p {
+  margin: 0;
+  font-size: calc(11.5px * var(--ui-font-scale));
+}
+
+.diagram-view-error {
+  flex: 0 0 auto;
+}
+
+.properties-panel {
   min-height: 0;
   flex: 1;
   height: 100%;
@@ -1850,30 +2043,6 @@ function isSelectedTable(table: TableRef) {
   flex: 0 0 auto;
 }
 
-.diagram-panel {
-  padding: 15px 16px 24px;
-  background: var(--panel);
-}
-
-.diagram-head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 13px;
-}
-
-.diagram-head h3 {
-  margin: 2px 0 0;
-  font-size: calc(12px * var(--ui-font-scale));
-}
-
-.diagram-head > span {
-  color: var(--subtle);
-  font: calc(11px * var(--ui-font-scale)) var(--mono);
-}
-
-.diagram-empty,
 .table-editor-empty {
   display: flex;
   flex-direction: column;
@@ -1885,13 +2054,11 @@ function isSelectedTable(table: TableRef) {
   text-align: center;
 }
 
-.diagram-empty strong,
 .table-editor-empty strong {
   color: var(--text);
   font-size: calc(12px * var(--ui-font-scale));
 }
 
-.diagram-empty p,
 .table-editor-empty p {
   max-width: 430px;
   margin: 0;
@@ -1902,92 +2069,6 @@ function isSelectedTable(table: TableRef) {
   flex: 1;
   border: 1px dashed var(--border);
   border-radius: 12px;
-}
-
-.er-diagram {
-  display: flex;
-  flex-direction: column;
-  gap: 11px;
-}
-
-.er-relation {
-  display: grid;
-  grid-template-columns: minmax(180px, 1fr) minmax(150px, 0.65fr) minmax(180px, 1fr);
-  align-items: stretch;
-  gap: 0;
-}
-
-.er-node {
-  min-width: 0;
-  padding: 9px 10px;
-  border: 1px solid var(--border-strong);
-  border-radius: 9px;
-  background: var(--panel);
-  box-shadow: var(--shadow);
-}
-
-.er-node.selected {
-  border-color: color-mix(in srgb, var(--orange) 50%, var(--border));
-  box-shadow:
-    0 0 0 2px var(--orange-soft),
-    var(--shadow);
-}
-
-.er-node-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 7px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--border);
-}
-
-.er-node-head span {
-  color: var(--subtle);
-  font: calc(9px * var(--ui-font-scale)) var(--mono);
-}
-
-.er-node-head strong {
-  overflow: hidden;
-  font: calc(11px * var(--ui-font-scale)) var(--mono);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.er-node code {
-  display: block;
-  padding: 3px 0;
-  color: var(--muted);
-  font: calc(11px * var(--ui-font-scale)) var(--mono);
-}
-
-.er-connector {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  color: var(--subtle);
-}
-
-.er-connector small {
-  max-width: 140px;
-  overflow: hidden;
-  font: calc(9px * var(--ui-font-scale)) var(--mono);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.er-connector span {
-  width: 100%;
-  height: 1px;
-  background: var(--border-strong);
-}
-
-.er-connector strong {
-  color: var(--blue);
-  font: calc(11px * var(--ui-font-scale)) var(--mono);
 }
 
 .table-editor-loading {
@@ -2016,10 +2097,6 @@ function isSelectedTable(table: TableRef) {
 @media (max-width: 900px) {
   .property-card-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .er-relation {
-    grid-template-columns: minmax(140px, 1fr) 95px minmax(140px, 1fr);
   }
 }
 
@@ -2050,13 +2127,5 @@ function isSelectedTable(table: TableRef) {
     flex-direction: column;
   }
 
-  .er-relation {
-    grid-template-columns: 1fr;
-    gap: 3px;
-  }
-
-  .er-connector {
-    min-height: 34px;
-  }
 }
 </style>

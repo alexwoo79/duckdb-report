@@ -31,8 +31,10 @@
 - Python QMD reports require Jupyter, pandas, matplotlib, and duckdb.
 - R QMD reports require DBI, duckdb, dplyr, ggplot2, knitr, scales, and rmarkdown.
 - PDF reports use Quarto Typst output.
-- `duckdb-report-cli` exposes status, doctor, query, import, and render commands
-  with JSON output for agents and automation.
+- `duckdb-report-cli` exposes status, doctor, query, query-page, import, render, and
+  er-diagram commands with JSON output for agents and automation. `er-diagram`
+  supports `--view fields` (physical foreign keys only) and `--view workflow` (the
+  complete table-level ER_DIAGRAM workflow), exporting SVG or high-resolution PNG.
 - `doctor` audits SQL syntax, QMD assets, and runtime
   dependencies without modifying files.
 - Companion agent skill:

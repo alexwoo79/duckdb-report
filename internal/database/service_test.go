@@ -268,6 +268,10 @@ func TestServiceLoadTableEditorInfo(t *testing.T) {
 		child.Relations[0].Target.Name != "editor_parent" {
 		t.Fatalf("child relations = %#v", child.Relations)
 	}
+	if child.Relations[0].Label != "parent_id" ||
+		child.Relations[0].Cardinality != "N:0..1" {
+		t.Fatalf("child relation metadata = %#v", child.Relations[0])
+	}
 
 	parent, err := service.LoadTableEditorInfo(context.Background(), refs["editor_parent"])
 	if err != nil {
@@ -288,6 +292,470 @@ func TestServiceLoadTableEditorInfo(t *testing.T) {
 	}
 	if view.SQL == "" {
 		t.Fatal("view SQL should be available")
+	}
+}
+
+func TestServiceForeignKeyRelationCardinality(t *testing.T) {
+	t.Parallel()
+	service, err := Open(
+		context.Background(),
+		filepath.Join(t.TempDir(), "relation-cardinality.duckdb"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := service.Close(); closeErr != nil {
+			t.Errorf("Close() error = %v", closeErr)
+		}
+	})
+	if _, err := service.Query(context.Background(), `
+		CREATE TABLE parent_rows(
+			id BIGINT PRIMARY KEY
+		);
+		CREATE TABLE child_many_required(
+			id BIGINT PRIMARY KEY,
+			parent_id BIGINT NOT NULL REFERENCES parent_rows(id)
+		);
+		CREATE TABLE child_many_optional(
+			id BIGINT PRIMARY KEY,
+			parent_id BIGINT REFERENCES parent_rows(id)
+		);
+		CREATE TABLE child_one_required(
+			id BIGINT PRIMARY KEY,
+			parent_id BIGINT UNIQUE NOT NULL REFERENCES parent_rows(id)
+		);
+		CREATE TABLE child_one_optional(
+			id BIGINT PRIMARY KEY,
+			parent_id BIGINT UNIQUE REFERENCES parent_rows(id)
+		);
+	`, 1); err != nil {
+		t.Fatal(err)
+	}
+
+	tables, err := service.ListTables(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := make(map[string]model.TableRef, len(tables))
+	for _, table := range tables {
+		refs[table.Name] = table
+	}
+
+	tests := []struct {
+		name        string
+		table       string
+		cardinality string
+	}{
+		{
+			name:        "many required",
+			table:       "child_many_required",
+			cardinality: "N:1",
+		},
+		{
+			name:        "many optional",
+			table:       "child_many_optional",
+			cardinality: "N:0..1",
+		},
+		{
+			name:        "one required",
+			table:       "child_one_required",
+			cardinality: "1:1",
+		},
+		{
+			name:        "one optional",
+			table:       "child_one_optional",
+			cardinality: "0..1:0..1",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			info, loadErr := service.LoadTableEditorInfo(
+				context.Background(),
+				refs[test.table],
+			)
+			if loadErr != nil {
+				t.Fatal(loadErr)
+			}
+			if len(info.Relations) != 1 {
+				t.Fatalf("relations = %#v", info.Relations)
+			}
+			relation := info.Relations[0]
+			if relation.Label != "parent_id" ||
+				relation.Cardinality != test.cardinality {
+				t.Fatalf("relation = %#v", relation)
+			}
+		})
+	}
+}
+
+func TestServiceLoadTableEditorInfoExcludesERDiagramRelations(t *testing.T) {
+	t.Parallel()
+	service, err := Open(context.Background(), filepath.Join(t.TempDir(), "er-diagram.duckdb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := service.Close(); closeErr != nil {
+			t.Errorf("Close() error = %v", closeErr)
+		}
+	})
+	if _, err := service.Query(context.Background(), `
+		CREATE TABLE er_other(id BIGINT PRIMARY KEY);
+		CREATE TABLE er_source(
+			id BIGINT PRIMARY KEY,
+			other_id BIGINT REFERENCES er_other(id)
+		);
+		CREATE TABLE er_target(id BIGINT PRIMARY KEY);
+		CREATE TABLE "ER_DIAGRAM"(
+			sort_order INTEGER,
+			relation_name VARCHAR,
+			source_catalog VARCHAR,
+			source_schema VARCHAR,
+			source_table VARCHAR,
+			source_columns VARCHAR,
+			target_catalog VARCHAR,
+			target_schema VARCHAR,
+			target_table VARCHAR,
+			target_columns VARCHAR,
+			notes VARCHAR
+		);
+		INSERT INTO "ER_DIAGRAM" VALUES
+			(
+				1,
+				'汇总 · 06',
+				current_database(),
+				current_schema(),
+				'er_source',
+				'["id", "name"]',
+				current_database(),
+				current_schema(),
+				'er_target',
+				'["id"]',
+				'来源到目标'
+			),
+			(
+				2,
+				'回填 · 07',
+				current_database(),
+				current_schema(),
+				'er_target',
+				'["id"]',
+				current_database(),
+				current_schema(),
+				'er_source',
+				'["id"]',
+				'目标回到来源'
+			),
+			(
+				3,
+				'视图 · 09',
+				current_database(),
+				current_schema(),
+				'er_other',
+				'["id"]',
+				current_database(),
+				current_schema(),
+				'er_source',
+				'["id"]',
+				'其他表到来源'
+			);
+	`, 1); err != nil {
+		t.Fatal(err)
+	}
+	tables, err := service.ListTables(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := make(map[string]model.TableRef)
+	for _, table := range tables {
+		refs[table.Name] = table
+	}
+
+	manifest, err := service.LoadTableEditorInfo(
+		context.Background(),
+		refs["ER_DIAGRAM"],
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Relations) != 0 {
+		t.Fatalf("manifest relations = %#v", manifest.Relations)
+	}
+
+	source, err := service.LoadTableEditorInfo(
+		context.Background(),
+		refs["er_source"],
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(source.Relations) != 1 ||
+		source.Relations[0].Source.Name != "er_source" ||
+		source.Relations[0].Target.Name != "er_other" {
+		t.Fatalf("source table editor relations = %#v", source.Relations)
+	}
+
+	other, err := service.LoadTableEditorInfo(
+		context.Background(),
+		refs["er_other"],
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(other.Relations) != 1 ||
+		other.Relations[0].Source.Name != "er_source" ||
+		other.Relations[0].Target.Name != "er_other" {
+		t.Fatalf("other table editor relations = %#v", other.Relations)
+	}
+
+	diagram, err := service.LoadERDiagramInfo(
+		context.Background(),
+		refs["er_source"],
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !diagram.Available || len(diagram.Relations) != 3 {
+		t.Fatalf("ER diagram info = %#v", diagram)
+	}
+	first := diagram.Relations[0]
+	if first.Name != "汇总 · 06" ||
+		first.Direction != "outgoing" ||
+		first.Source.Name != "er_source" ||
+		first.Target.Name != "er_target" ||
+		len(first.SourceColumns) != 2 ||
+		first.SourceColumns[1] != "name" ||
+		len(first.TargetColumns) != 1 ||
+		first.TargetColumns[0] != "id" {
+		t.Fatalf("first manifest relation = %#v", first)
+	}
+}
+
+func TestServiceLoadERDiagramInfo(t *testing.T) {
+	t.Parallel()
+	service, err := Open(
+		context.Background(),
+		filepath.Join(t.TempDir(), "er-diagram-info.duckdb"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := service.Close(); closeErr != nil {
+			t.Errorf("Close() error = %v", closeErr)
+		}
+	})
+	if _, err := service.Query(context.Background(), `
+		CREATE TABLE er_source(id BIGINT PRIMARY KEY);
+		CREATE TABLE er_target(id BIGINT PRIMARY KEY);
+		CREATE TABLE "ER_DIAGRAM"(
+			sort_order INTEGER,
+			relation_name VARCHAR,
+			source_catalog VARCHAR,
+			source_schema VARCHAR,
+			source_table VARCHAR,
+			source_columns VARCHAR,
+			target_catalog VARCHAR,
+			target_schema VARCHAR,
+			target_table VARCHAR,
+			target_columns VARCHAR
+		);
+		INSERT INTO "ER_DIAGRAM" VALUES
+			(
+				1,
+				'汇总',
+				current_database(),
+				current_schema(),
+				'er_source',
+				'[]',
+				current_database(),
+				current_schema(),
+				'er_target',
+				'[]'
+			);
+	`, 1); err != nil {
+		t.Fatal(err)
+	}
+	tables, err := service.ListTables(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var source model.TableRef
+	for _, table := range tables {
+		if table.Name == "er_source" {
+			source = table
+			break
+		}
+	}
+	if source.Name == "" {
+		t.Fatalf("er_source table not found: %#v", tables)
+	}
+
+	info, err := service.LoadERDiagramInfo(context.Background(), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Available ||
+		info.Table.Name != "ER_DIAGRAM" ||
+		len(info.Relations) != 1 ||
+		info.Relations[0].Name != "汇总" {
+		t.Fatalf("LoadERDiagramInfo() = %#v", info)
+	}
+
+	missingScope := source
+	missingScope.Schema = "missing_schema"
+	missing, err := service.LoadERDiagramInfo(
+		context.Background(),
+		missingScope,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if missing.Available || len(missing.Relations) != 0 {
+		t.Fatalf("missing LoadERDiagramInfo() = %#v", missing)
+	}
+}
+
+func TestServiceLoadERDiagramInfoWithOptionalMetadata(t *testing.T) {
+	t.Parallel()
+	service, err := Open(
+		context.Background(),
+		filepath.Join(t.TempDir(), "er-diagram-optional.duckdb"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := service.Close(); closeErr != nil {
+			t.Errorf("Close() error = %v", closeErr)
+		}
+	})
+	if _, err := service.Query(context.Background(), `
+		CREATE TABLE optional_source(id BIGINT PRIMARY KEY);
+		CREATE TABLE optional_target(id BIGINT PRIMARY KEY);
+		CREATE TABLE "ER_DIAGRAM"(
+			sort_order INTEGER,
+			relation_name VARCHAR,
+			relation_label VARCHAR,
+			cardinality VARCHAR,
+			source_catalog VARCHAR,
+			source_schema VARCHAR,
+			source_table VARCHAR,
+			source_columns VARCHAR,
+			target_catalog VARCHAR,
+			target_schema VARCHAR,
+			target_table VARCHAR,
+			target_columns VARCHAR
+		);
+		INSERT INTO "ER_DIAGRAM" VALUES (
+			1,
+			'明细聚合 · 06',
+			'明细聚合',
+			' n:1 ',
+			current_database(),
+			current_schema(),
+			'optional_source',
+			'["id"]',
+			current_database(),
+			current_schema(),
+			'optional_target',
+			'["id"]'
+		);
+	`, 1); err != nil {
+		t.Fatal(err)
+	}
+	tables, err := service.ListTables(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest model.TableRef
+	for _, table := range tables {
+		if table.Name == "ER_DIAGRAM" {
+			manifest = table
+			break
+		}
+	}
+	if manifest.Name == "" {
+		t.Fatal("ER_DIAGRAM table not found")
+	}
+	info, err := service.LoadERDiagramInfo(context.Background(), manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Available || len(info.Relations) != 1 {
+		t.Fatalf("relations = %#v", info.Relations)
+	}
+	relation := info.Relations[0]
+	if relation.Label != "明细聚合" ||
+		relation.Cardinality != "N:1" {
+		t.Fatalf("relation metadata = %#v", relation)
+	}
+}
+
+func TestServiceLoadERDiagramInfoRejectsInvalidColumns(t *testing.T) {
+	t.Parallel()
+	service, err := Open(context.Background(), filepath.Join(t.TempDir(), "bad-er-diagram.duckdb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := service.Close(); closeErr != nil {
+			t.Errorf("Close() error = %v", closeErr)
+		}
+	})
+	if _, err := service.Query(context.Background(), `
+		CREATE TABLE "ER_DIAGRAM"(
+			sort_order INTEGER,
+			relation_name VARCHAR,
+			source_catalog VARCHAR,
+			source_schema VARCHAR,
+			source_table VARCHAR,
+			source_columns VARCHAR,
+			target_catalog VARCHAR,
+			target_schema VARCHAR,
+			target_table VARCHAR,
+			target_columns VARCHAR
+		);
+		INSERT INTO "ER_DIAGRAM" VALUES
+			(
+				1,
+				'bad columns',
+				current_database(),
+				current_schema(),
+				'a',
+				'not-json',
+				current_database(),
+				current_schema(),
+				'b',
+				'["id"]'
+			);
+	`, 1); err != nil {
+		t.Fatal(err)
+	}
+	tables, err := service.ListTables(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest model.TableRef
+	for _, table := range tables {
+		if table.Name == "ER_DIAGRAM" {
+			manifest = table
+			break
+		}
+	}
+	if manifest.Name == "" {
+		t.Fatal("ER_DIAGRAM table not found")
+	}
+	if _, err := service.LoadTableEditorInfo(
+		context.Background(),
+		manifest,
+	); err != nil {
+		t.Fatalf("LoadTableEditorInfo() error = %v", err)
+	}
+	if _, err := service.LoadERDiagramInfo(context.Background(), manifest); err == nil ||
+		!strings.Contains(err.Error(), "decode ER_DIAGRAM source_columns") {
+		t.Fatalf("LoadERDiagramInfo() error = %v", err)
 	}
 }
 
@@ -535,6 +1003,10 @@ func TestServiceTableEditorWithRelationalFixture(t *testing.T) {
 	for _, relation := range orders.Relations {
 		if relation.Direction == "outgoing" &&
 			relation.Target.Name == "customers" {
+			if relation.Label != "customer_id" ||
+				relation.Cardinality != "N:1" {
+				t.Fatalf("customer relation metadata = %#v", relation)
+			}
 			outgoingToCustomers = true
 		}
 		if relation.Direction == "incoming" &&

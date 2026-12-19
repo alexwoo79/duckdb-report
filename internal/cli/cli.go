@@ -104,6 +104,7 @@ func newRootCommand(exampleFS fs.FS) *cobra.Command {
 		newQueryCommand(exampleFS, options),
 		newQueryPageCommand(exampleFS, options),
 		newImportCommand(exampleFS, options),
+		newERDiagramCommand(exampleFS, options),
 		newRenderCommand(exampleFS, options),
 		newDoctorCommand(exampleFS, options),
 		newVersionCommand(options),

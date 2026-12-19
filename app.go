@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -645,6 +646,19 @@ func (a *App) LoadTableEditorInfo(
 	return a.database.LoadTableEditorInfo(ctx, table)
 }
 
+func (a *App) LoadERDiagramInfo(
+	scope model.TableRef,
+) (model.ERDiagramInfo, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.initErr != nil {
+		return model.ERDiagramInfo{}, a.initErr
+	}
+	ctx, cancel := context.WithTimeout(a.operationContext(), 30*time.Second)
+	defer cancel()
+	return a.database.LoadERDiagramInfo(ctx, scope)
+}
+
 func (a *App) PreviewTableStructure(
 	request model.TableStructureRequest,
 ) (model.TableStructurePreview, error) {
@@ -865,6 +879,111 @@ type queryExportFormat struct {
 	title       string
 	displayName string
 	write       func(io.Writer, model.QueryResult) error
+}
+
+const maxERDiagramExportBytes = 128 << 20
+
+type erDiagramExportFormat struct {
+	extension   string
+	displayName string
+}
+
+func (a *App) SaveERDiagram(filename, contentBase64 string) (string, error) {
+	if a.initErr != nil {
+		return "", a.initErr
+	}
+	defaultFilename, format, err := parseERDiagramExportFilename(filename)
+	if err != nil {
+		return "", err
+	}
+	data, err := decodeERDiagramExport(contentBase64)
+	if err != nil {
+		return "", err
+	}
+	destination, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+		Title:           "导出 ER 图",
+		DefaultFilename: defaultFilename,
+		Filters: []runtime.FileFilter{
+			{DisplayName: format.displayName, Pattern: "*" + format.extension},
+		},
+	})
+	if err != nil {
+		return "", fmt.Errorf("choose er diagram destination: %w", err)
+	}
+	if destination == "" {
+		return "", nil
+	}
+	if !strings.EqualFold(filepath.Ext(destination), format.extension) {
+		destination += format.extension
+	}
+	if err := os.WriteFile(destination, data, 0o644); err != nil {
+		return "", fmt.Errorf("write er diagram export: %w", err)
+	}
+	return destination, nil
+}
+
+func parseERDiagramExportFilename(raw string) (string, erDiagramExportFormat, error) {
+	name := strings.TrimSpace(filepath.Base(strings.ReplaceAll(raw, "\\", "/")))
+	name = strings.Map(func(value rune) rune {
+		if value < 32 || strings.ContainsRune(`<>:"/\|?*`, value) {
+			return '_'
+		}
+		return value
+	}, name)
+	if name == "" || name == "." {
+		name = "er-diagram.svg"
+	}
+	extension := strings.ToLower(filepath.Ext(name))
+	if extension == "" {
+		extension = ".svg"
+	}
+	format := erDiagramExportFormat{extension: extension}
+	switch extension {
+	case ".svg":
+		format.displayName = "SVG 矢量图"
+	case ".png":
+		format.displayName = "PNG 高清图片"
+	default:
+		return "", erDiagramExportFormat{}, fmt.Errorf(
+			"unsupported er diagram export extension %q",
+			extension,
+		)
+	}
+	base := strings.TrimSpace(strings.TrimSuffix(name, filepath.Ext(name)))
+	if base == "" {
+		base = "er-diagram"
+	}
+	if runes := []rune(base); len(runes) > 100 {
+		base = string(runes[:100])
+	}
+	return base + extension, format, nil
+}
+
+func decodeERDiagramExport(contentBase64 string) ([]byte, error) {
+	payload := strings.TrimSpace(contentBase64)
+	if payload == "" {
+		return nil, errors.New("er diagram export is empty")
+	}
+	if int64(len(payload)) > (maxERDiagramExportBytes*4)/3+8 {
+		return nil, fmt.Errorf(
+			"er diagram export exceeds %d bytes",
+			maxERDiagramExportBytes,
+		)
+	}
+	data, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		return nil, fmt.Errorf("decode er diagram export: %w", err)
+	}
+	if len(data) == 0 {
+		return nil, errors.New("er diagram export is empty")
+	}
+	if len(data) > maxERDiagramExportBytes {
+		return nil, fmt.Errorf(
+			"er diagram export exceeds %d bytes",
+			maxERDiagramExportBytes,
+		)
+	}
+	return data, nil
 }
 
 func (a *App) ExportQueryCSV(result model.QueryResult) (string, error) {

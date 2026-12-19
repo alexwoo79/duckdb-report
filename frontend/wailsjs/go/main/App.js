@@ -98,6 +98,10 @@ export function LoadDataCatalog() {
   return window['go']['main']['App']['LoadDataCatalog']();
 }
 
+export function LoadERDiagramInfo(arg1) {
+  return window['go']['main']['App']['LoadERDiagramInfo'](arg1);
+}
+
 export function LoadSQLCompletions() {
   return window['go']['main']['App']['LoadSQLCompletions']();
 }
@@ -184,6 +188,10 @@ export function RunWorkflow(arg1) {
 
 export function SQLParserCompletions(arg1) {
   return window['go']['main']['App']['SQLParserCompletions'](arg1);
+}
+
+export function SaveERDiagram(arg1, arg2) {
+  return window['go']['main']['App']['SaveERDiagram'](arg1, arg2);
 }
 
 export function SaveOutput(arg1, arg2) {

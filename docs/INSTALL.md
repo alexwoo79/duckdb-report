@@ -279,9 +279,25 @@ duckdb-report-cli --workspace /path/to/workspace query-page run <id> \
 duckdb-report-cli --workspace /path/to/workspace render \
   --template examples/monthly_sales/reports/monthly_sales_python.qmd \
   --query "SELECT * FROM region_category_pivot" --format html --json
+duckdb-report-cli --workspace /path/to/workspace er-diagram \
+  --format svg --output exports/er-diagram.svg --json
+duckdb-report-cli --workspace /path/to/workspace er-diagram \
+  --view workflow --format svg \
+  --output exports/er-diagram-workflow.svg --json
+duckdb-report-cli --workspace /path/to/workspace er-diagram \
+  --format png --output exports/er-diagram.png --scale 2 --json
 ```
 
 CLI 与桌面应用不能同时写入同一个 `workspace.duckdb`。运行 CLI 前应关闭对应窗口。
+
+桌面端 Diagram 页分为“字段关系”和“整体流程”两个视图；字段关系只显示当前选中表的
+直接物理外键，不读取 `ER_DIAGRAM`。CLI 默认 `--view fields` 汇总整个工作区的物理
+外键，可用 `--table <名称>` 聚焦单表；`--view workflow` 独占读取完整 `ER_DIAGRAM`
+清单，按表级来源 → 目标展示流程层次。`--theme dark|light` 切换主题，PNG 可用
+`--scale 1..4` 调整清晰度。PNG 默认自动探测系统 CJK 字体，也可用
+`--font /path/to/font.ttf` 指定。
+桌面端“全部字段 / 精简字段”只切换字段显示，保留已拖动位置；可用“暂存布局”保存当前
+坐标、缩放、平移与展开状态，并通过“恢复暂存”重新应用。暂存按工作区、表与视图隔离。
 
 `query-page` 读取工作区 `query-pages.json` 中已保存的只读查询页，并复用桌面端的参数默认值、
 类型转换和结果限制。创建、编辑和删除页面仍在桌面界面中完成；`query --param` 适合一次性

@@ -269,6 +269,8 @@ export type TableRelationDirection = "incoming" | "outgoing";
 
 export interface TableRelation {
   name: string;
+  label?: string;
+  cardinality?: string;
   direction: TableRelationDirection;
   source: TableRef;
   sourceColumns: string[];
@@ -294,6 +296,12 @@ export interface TableEditorInfo {
   indexCount: number;
   comment: string;
   sql: string;
+  relations: TableRelation[];
+}
+
+export interface ERDiagramInfo {
+  available: boolean;
+  table: TableRef;
   relations: TableRelation[];
 }
 
@@ -509,6 +517,7 @@ export interface Backend {
   ): Promise<QueryResult>;
   WriteTableRow(request: TableWriteRequest): Promise<TableWriteResult>;
   LoadTableEditorInfo(table: TableRef): Promise<TableEditorInfo>;
+  LoadERDiagramInfo(scope: TableRef): Promise<ERDiagramInfo>;
   PreviewTableStructure(
     request: TableStructureRequest,
   ): Promise<TableStructurePreview>;
@@ -536,6 +545,7 @@ export interface Backend {
   }): Promise<RenderResult>;
   ExportQueryCSV(result: QueryResult): Promise<string>;
   ExportQueryParquet(result: QueryResult): Promise<string>;
+  SaveERDiagram(filename: string, contentBase64: string): Promise<string>;
   OpenOutput(runId: string, format: "html" | "pdf"): Promise<void>;
   SaveOutput(runId: string, format: "html" | "pdf"): Promise<string>;
   SaveSettings(settings: AppSettings): Promise<SettingsInfo>;

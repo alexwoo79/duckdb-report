@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <strong>v3.0.0 · Donald Duck（唐老鸭）</strong><br>
-  首个正式版 · 2026-12-17
+  <strong>v3.0.1 · Donald Duck（唐老鸭）</strong><br>
+  ER Diagram 与布局暂存增强 · 2026-12-19
 </p>
 
 DuckDB Report Studio 是一款本地优先的 DuckDB + SQL + Quarto 桌面分析工作台。它把数据接入、表结构维护、SQL 分析、参数化查询、报告生成和局域网只读分享放进同一套可追踪的工作流中。
@@ -71,9 +71,24 @@ duckdb-report-cli --workspace /path/to/workspace doctor --json
 duckdb-report-cli --workspace /path/to/workspace render \
   --template example/reports/monthly_sales_python.qmd \
   --query "SELECT * FROM region_category_pivot" --format html --json
+duckdb-report-cli --workspace /path/to/workspace er-diagram \
+  --format svg --output exports/er-diagram.svg --json
+duckdb-report-cli --workspace /path/to/workspace er-diagram \
+  --view workflow --format svg --output exports/er-diagram-workflow.svg --json
+duckdb-report-cli --workspace /path/to/workspace er-diagram \
+  --format png --output exports/er-diagram.png --scale 2 --json
 ```
 
-主要命令为 `status`、`query`、`query-page`、`import`、`doctor`、`render` 和 `version`。
+主要命令为 `status`、`query`、`query-page`、`import`、`doctor`、`render`、
+`er-diagram` 和 `version`。桌面端 Diagram 页和 CLI 均可导出 SVG 矢量图或高清 PNG；
+Diagram 分为“字段关系”和“整体流程”两个视图；CLI 默认 `--view fields` 导出字段关系，
+桌面端字段关系只显示当前选中表的直接物理外键；CLI 默认汇总整个工作区的物理外键，
+可用 `--table` 聚焦单表，两种方式都不混入 `ER_DIAGRAM`。`--view workflow` 独占读取
+`ER_DIAGRAM` 并导出表级流程。CLI 还支持
+`--theme dark|light`、`--compact`、`--scale` 和 `--font`。
+桌面端切换“全部字段 / 精简字段”只改变字段展开状态，不会重排已拖动的节点；工具栏可
+“暂存布局”并“恢复暂存”，暂存内容按工作区、当前表与视图模式隔离保存节点位置、缩放、
+平移和字段展开状态。
 参数化查询页的创建和编辑仍在桌面界面中完成；CLI 负责列出、查看并按参数执行已保存页面。
 
 ## 工作区
