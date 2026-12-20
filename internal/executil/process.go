@@ -1,3 +1,5 @@
+// Package executil starts external tools such as Quarto and language runtimes
+// without flashing console windows for GUI-launched builds on Windows.
 package executil
 
 import (

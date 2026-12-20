@@ -15,6 +15,7 @@
 - Vue 3 and TypeScript frontend.
 - Embedded DuckDB 2.0 database driver.
 - Quarto 1.8 for QMD reports.
+- Architecture decisions are recorded in `docs/adr/`.
 
 ## Entry points
 
@@ -37,5 +38,7 @@
   complete table-level ER_DIAGRAM workflow), exporting SVG or high-resolution PNG.
 - `doctor` audits SQL syntax, QMD assets, and runtime
   dependencies without modifying files.
+- Workspaces record their format version in `workspace.format.json`; legacy
+  workspaces migrate sequentially, and newer unsupported formats are rejected.
 - Companion agent skill:
   https://github.com/alexwoo79/skills_plugins/tree/main/codex-skills/duckdb-sql-analytics

@@ -68,6 +68,9 @@ func execute(
 }
 
 // Execute runs the headless command tree and returns a process exit code.
+// It returns 0 on success, 2 for invalid arguments or usage, and 1 for runtime
+// failures. Command help and results are written to stdout; errors are written
+// to stderr.
 func Execute(
 	ctx context.Context,
 	args []string,

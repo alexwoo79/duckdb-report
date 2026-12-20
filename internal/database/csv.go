@@ -8,6 +8,10 @@ import (
 	"github.com/alexwoo79/duckdb-report/internal/model"
 )
 
+// WriteQueryCSV writes result to writer as UTF-8 CSV with a byte-order mark,
+// a header row, and stringified cell values. NULL values are written as empty
+// cells. It returns an error when the result has no columns or when any write
+// fails.
 func WriteQueryCSV(writer io.Writer, result model.QueryResult) error {
 	if len(result.Columns) == 0 {
 		return fmt.Errorf("query result has no columns")

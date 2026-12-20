@@ -30,6 +30,10 @@ var sqlCompletionFileExtensions = map[string]bool{
 	".xlsx":    true,
 }
 
+// SQLParserCompletions returns lightweight parser suggestions for a query
+// prefix. It is intended as a fallback for the semantic completer and has a
+// three-second timeout. The application lock is released before DuckDB parses
+// the request so autocomplete does not block long-running workspace actions.
 func (a *App) SQLParserCompletions(query string) ([]model.SQLParserSuggestion, error) {
 	a.mu.Lock()
 	if a.initErr != nil {
@@ -48,6 +52,10 @@ func (a *App) SQLParserCompletions(query string) ([]model.SQLParserSuggestion, e
 	return db.SQLParserSuggestions(ctx, query)
 }
 
+// ListSQLCompletionFiles returns slash-separated workspace-relative paths for
+// directories and file types supported by SQL completion. Hidden directories
+// and common build directories are skipped, symlinks are ignored, and the
+// result is capped at 2,000 entries.
 func (a *App) ListSQLCompletionFiles() ([]string, error) {
 	a.mu.Lock()
 	if a.initErr != nil {

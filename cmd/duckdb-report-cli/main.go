@@ -1,3 +1,6 @@
+// Command duckdb-report-cli runs DuckDB Report Studio workspace operations,
+// SQL analysis, report rendering, diagnostics, and ER diagram exports without
+// launching the desktop UI.
 package main
 
 import (

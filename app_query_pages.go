@@ -17,6 +17,10 @@ import (
 
 var queryPageIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$`)
 
+// SaveQueryPage creates or updates a saved read-only query page. It validates
+// the page ID and name, resolves inline or workspace SQL, requires a single
+// SELECT or WITH query, and normalizes declared parameters. New pages default
+// to 500 maximum rows and are capped at 5000.
 func (a *App) SaveQueryPage(request model.QueryPage) (model.QueryPage, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -99,6 +103,8 @@ func (a *App) SaveQueryPage(request model.QueryPage) (model.QueryPage, error) {
 	return page, nil
 }
 
+// DeleteQueryPage removes a saved query page by ID and returns an error when
+// the page does not exist.
 func (a *App) DeleteQueryPage(id string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -125,6 +131,8 @@ func (a *App) DeleteQueryPage(id string) error {
 	return a.store.SaveQueryPages(filtered)
 }
 
+// RunQueryPage executes a saved read-only query page with named parameters and
+// returns its rows and parameter metadata. Execution has a 60-second timeout.
 func (a *App) RunQueryPage(request model.QueryPageRunRequest) (model.QueryPageRunResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()

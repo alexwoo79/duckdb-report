@@ -1,3 +1,6 @@
+// Package settings persists user preferences such as the display name, active
+// workspace, and interface font size in the application configuration
+// directory.
 package settings
 
 import (
@@ -19,11 +22,16 @@ const (
 	maxUIFontSize     = 17
 )
 
+// Store reads and writes application settings at a fixed JSON file path.
 type Store struct {
-	Path             string
+	// Path is the JSON file used to persist application settings.
+	Path string
+	// DefaultWorkspace is used when the saved workspace is empty.
 	DefaultWorkspace string
 }
 
+// New creates a settings store rooted at configRoot and supplies the workspace
+// to use when no saved workspace is available.
 func New(configRoot, defaultWorkspace string) *Store {
 	return &Store{
 		Path:             filepath.Join(configRoot, fileName),
@@ -31,6 +39,9 @@ func New(configRoot, defaultWorkspace string) *Store {
 	}
 }
 
+// Load reads application settings from disk. When the settings file does not
+// exist, Load returns defaults without creating the file. Empty fields and an
+// out-of-range font size are normalized before returning.
 func (s *Store) Load() (model.AppSettings, error) {
 	data, err := os.ReadFile(s.Path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -57,6 +68,9 @@ func (s *Store) Load() (model.AppSettings, error) {
 	return value, nil
 }
 
+// Save validates and writes application settings atomically. It creates the
+// workspace and configuration directories as needed and normalizes the UI font
+// size to the supported range.
 func (s *Store) Save(value model.AppSettings) error {
 	value.DisplayName = strings.TrimSpace(value.DisplayName)
 	value.Workspace = strings.TrimSpace(value.Workspace)

@@ -1,3 +1,5 @@
+// Package workflow validates workflow definitions and resolves step parameters
+// and workspace paths used by the workflow runner and CLI.
 package workflow
 
 import (
@@ -12,11 +14,19 @@ import (
 )
 
 var (
+	// ErrWorkflowInvalid marks a workflow-level validation error such as a
+	// missing name, missing steps, or duplicate preset or step identifiers.
 	ErrWorkflowInvalid = errors.New("workflow is invalid")
-	ErrStepInvalid     = errors.New("workflow step is invalid")
+	// ErrStepInvalid marks an invalid step kind, preset reference, or workspace
+	// path.
+	ErrStepInvalid = errors.New("workflow step is invalid")
+	// ErrVariableMissing is returned when a template placeholder has no value.
 	ErrVariableMissing = template.ErrVariableMissing
 )
 
+// Validate checks that w has a name, at least one step, unique preset and step
+// IDs, supported step kinds, and a preset reference for every step. It does not
+// validate whether each preset's type matches its step kind.
 func Validate(w model.Workflow) error {
 	if strings.TrimSpace(w.Name) == "" {
 		return fmt.Errorf("%w: name is required", ErrWorkflowInvalid)
@@ -57,6 +67,9 @@ func Validate(w model.Workflow) error {
 	return nil
 }
 
+// ParamsForStep returns the effective parameters for step by layering preset
+// parameters, step overrides, and runtime values; later layers replace earlier
+// keys. It returns an error when the step references a missing preset.
 func ParamsForStep(w model.Workflow, step model.Step, runtime map[string]string) (map[string]string, error) {
 	var preset *model.Preset
 	for i := range w.Presets {
@@ -82,10 +95,17 @@ func ParamsForStep(w model.Workflow, step model.Step, runtime map[string]string)
 	return params, nil
 }
 
+// ResolveTemplate replaces {{ variable }} placeholders with values from params.
+// It returns an error wrapping [ErrVariableMissing] when one or more
+// placeholders cannot be resolved.
 func ResolveTemplate(input string, params map[string]string) (string, error) {
 	return template.Resolve(input, params)
 }
 
+// ResolveWorkspacePath resolves value and verifies that it exists. Relative
+// paths are joined to root and rejected if they escape it; absolute paths are
+// accepted after the existence check. It returns an error wrapping
+// [ErrStepInvalid] for an empty or escaping relative path.
 func ResolveWorkspacePath(root, value string) (string, error) {
 	if strings.TrimSpace(value) == "" {
 		return "", fmt.Errorf("%w: path is empty", ErrStepInvalid)
@@ -111,6 +131,8 @@ func ResolveWorkspacePath(root, value string) (string, error) {
 	return path, nil
 }
 
+// DefaultWorkflow returns the built-in monthly sales analysis workflow used to
+// seed new workspaces.
 func DefaultWorkflow() model.Workflow {
 	return model.Workflow{
 		ID:          "demo-monthly",

@@ -1,3 +1,6 @@
+// Package workspace manages the DuckDB Report Studio workspace directory,
+// including its database, starter files, workflows, saved query pages, sources,
+// report runs, and filesystem change notifications.
 package workspace
 
 import (
@@ -26,25 +29,50 @@ var safeIDPattern = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 
 const legacyDemoSalesHash = "2fac6de44239defc1cef625c2f2ea9375f59e1a2705d377c0405e8d4f6ca672a"
 
+// Store describes the standard directory layout and configuration files for a
+// workspace. Its methods use the paths stored in the struct and do not
+// synchronize concurrent writes; callers should serialize mutations.
 type Store struct {
-	Root            string
-	Database        string
-	Runs            string
-	Data            string
-	SQL             string
-	Templates       string
-	Workflows       string
-	SourcesFile     string
-	WorkflowFile    string
-	QueryPagesFile  string
+	// Root is the absolute workspace directory.
+	Root string
+	// Database is the path to workspace.duckdb.
+	Database string
+	// Runs contains rendered report and workflow run directories.
+	Runs string
+	// Data contains imported data files.
+	Data string
+	// SQL contains user SQL files.
+	SQL string
+	// Templates contains Quarto QMD templates.
+	Templates string
+	// Workflows contains persisted workflow definitions.
+	Workflows string
+	// SourcesFile is the JSON file recording imported sources.
+	SourcesFile string
+	// WorkflowFile is the JSON file holding the active workflow.
+	WorkflowFile string
+	// QueryPagesFile is the JSON file holding saved query pages.
+	QueryPagesFile string
+	// FormatFile is the JSON file recording the workspace format version.
+	FormatFile string
+	// FormatVersion is the active workspace format version.
+	FormatVersion int
+	// IncludeExamples reports whether bundled example files are listed and
+	// seeded into the workspace.
 	IncludeExamples bool
 }
 
+// New creates or opens the workspace rooted at root and seeds missing starter
+// files, bundled examples, and a default workflow. Existing user files are not
+// overwritten. exampleFS may be nil; when provided, its example directory is
+// copied into the workspace if absent.
 func New(root string, exampleFS fs.FS) (*Store, error) {
 	return newStore(root, exampleFS, true)
 }
 
-// Open initializes an existing workspace without adding starter files or sample data.
+// Open initializes an existing workspace without adding starter files or
+// sample data. It still applies bundled compatibility upgrades and removes
+// untouched legacy starter files when they are no longer referenced.
 func Open(root string, exampleFS fs.FS) (*Store, error) {
 	return newStore(root, exampleFS, false)
 }
@@ -82,6 +110,7 @@ func newStore(root string, exampleFS fs.FS, seedData bool) (*Store, error) {
 		SourcesFile:     filepath.Join(absolute, "sources.json"),
 		WorkflowFile:    filepath.Join(absolute, "workflows", "current.json"),
 		QueryPagesFile:  filepath.Join(absolute, "query-pages.json"),
+		FormatFile:      filepath.Join(absolute, "workspace.format.json"),
 		IncludeExamples: seedData,
 	}
 	if err := os.MkdirAll(absolute, 0o755); err != nil {
@@ -124,9 +153,16 @@ func newStore(root string, exampleFS fs.FS, seedData bool) (*Store, error) {
 	if err := upgradeBundledExamples(store, exampleFS); err != nil {
 		return nil, err
 	}
+	formatVersion, err := migrateWorkspaceFormat(store)
+	if err != nil {
+		return nil, err
+	}
+	store.FormatVersion = formatVersion
 	return store, nil
 }
 
+// LoadWorkflow reads and validates the active workflow. If no workflow file
+// exists, it returns an empty workspace workflow without error.
 func (s *Store) LoadWorkflow() (model.Workflow, error) {
 	data, err := os.ReadFile(s.WorkflowFile)
 	if errors.Is(err, os.ErrNotExist) {
@@ -152,6 +188,7 @@ func (s *Store) LoadWorkflow() (model.Workflow, error) {
 	return result, nil
 }
 
+// SaveWorkflow validates value and writes it as the active workspace workflow.
 func (s *Store) SaveWorkflow(value model.Workflow) error {
 	if err := workflow.Validate(value); err != nil {
 		return err
@@ -169,6 +206,8 @@ func (s *Store) SaveWorkflow(value model.Workflow) error {
 	return nil
 }
 
+// LoadSources returns the persisted data-source records. A missing sources file
+// yields an empty slice rather than an error.
 func (s *Store) LoadSources() ([]model.Source, error) {
 	data, err := os.ReadFile(s.SourcesFile)
 	if errors.Is(err, os.ErrNotExist) {
@@ -187,6 +226,8 @@ func (s *Store) LoadSources() ([]model.Source, error) {
 	return result, nil
 }
 
+// SaveSource inserts or replaces a source with the same kind and table name and
+// persists the updated source list.
 func (s *Store) SaveSource(source model.Source) error {
 	sources, err := s.LoadSources()
 	if err != nil {
@@ -206,6 +247,7 @@ func (s *Store) SaveSource(source model.Source) error {
 	return s.SaveSources(sources)
 }
 
+// SaveSources sorts sources by table name and persists the full list.
 func (s *Store) SaveSources(sources []model.Source) error {
 	if sources == nil {
 		sources = []model.Source{}
@@ -223,6 +265,8 @@ func (s *Store) SaveSources(sources []model.Source) error {
 	return nil
 }
 
+// RemoveSource removes records matching source's kind and table name and
+// persists the remaining list.
 func (s *Store) RemoveSource(source model.Source) error {
 	sources, err := s.LoadSources()
 	if err != nil {
@@ -238,10 +282,13 @@ func (s *Store) RemoveSource(source model.Source) error {
 	return s.SaveSources(filtered)
 }
 
+// ClearSources replaces the persisted source list with an empty list.
 func (s *Store) ClearSources() error {
 	return s.SaveSources(nil)
 }
 
+// LoadQueryPages reads saved query pages and normalizes missing parameter
+// slices. A missing file yields an empty slice without error.
 func (s *Store) LoadQueryPages() ([]model.QueryPage, error) {
 	data, err := os.ReadFile(s.QueryPagesFile)
 	if errors.Is(err, os.ErrNotExist) {
@@ -265,6 +312,8 @@ func (s *Store) LoadQueryPages() ([]model.QueryPage, error) {
 	return pages, nil
 }
 
+// SaveQueryPages sorts pages by descending update time and then case-insensitive
+// name, then persists them as JSON.
 func (s *Store) SaveQueryPages(pages []model.QueryPage) error {
 	if pages == nil {
 		pages = []model.QueryPage{}
@@ -285,6 +334,10 @@ func (s *Store) SaveQueryPages(pages []model.QueryPage) error {
 	return nil
 }
 
+// ResolveExisting resolves value to an existing file path and returns an error
+// for empty paths, directories, or missing files. Relative paths are joined to
+// the workspace root, but absolute paths are accepted; callers that require
+// workspace containment should use [Store.ResolveWorkspace] instead.
 func (s *Store) ResolveExisting(value string) (string, error) {
 	if strings.TrimSpace(value) == "" {
 		return "", fmt.Errorf("%w: path is empty", workflow.ErrStepInvalid)
@@ -304,10 +357,16 @@ func (s *Store) ResolveExisting(value string) (string, error) {
 	return path, nil
 }
 
+// ResolveWorkspace resolves an existing file path using workflow workspace path
+// rules: relative paths must stay within the workspace, while absolute paths
+// are checked only for existence.
 func (s *Store) ResolveWorkspace(value string) (string, error) {
 	return workflow.ResolveWorkspacePath(s.Root, value)
 }
 
+// Relative returns path as a slash-separated path relative to the workspace
+// root. It returns path unchanged when path is the root, lies outside the root,
+// or cannot be made relative.
 func (s *Store) Relative(path string) string {
 	relative, err := filepath.Rel(s.Root, path)
 	if err != nil || relative == "." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
@@ -316,6 +375,9 @@ func (s *Store) Relative(path string) string {
 	return filepath.ToSlash(relative)
 }
 
+// ReadText reads an existing file resolved through [Store.ResolveExisting] and
+// returns its path and text content. Paths inside the workspace are normalized
+// to slash-separated relative paths; other paths are returned unchanged.
 func (s *Store) ReadText(path string) (model.FileContent, error) {
 	resolved, err := s.ResolveExisting(path)
 	if err != nil {
@@ -328,6 +390,9 @@ func (s *Store) ReadText(path string) (model.FileContent, error) {
 	return model.FileContent{Path: s.Relative(resolved), Content: string(data)}, nil
 }
 
+// WriteText writes content to a relative path inside the workspace, creating
+// parent directories as needed. Absolute paths and paths that escape the
+// workspace are rejected.
 func (s *Store) WriteText(path, content string) (model.FileContent, error) {
 	resolved, err := s.resolveWritable(path)
 	if err != nil {
@@ -342,6 +407,9 @@ func (s *Store) WriteText(path, content string) (model.FileContent, error) {
 	return model.FileContent{Path: s.Relative(resolved), Content: content}, nil
 }
 
+// ListSQL returns workspace SQL files and, when IncludeExamples is enabled,
+// bundled example SQL files. Results are sorted by workspace-relative path;
+// when IncludeExamples is false, legacy starter files are omitted.
 func (s *Store) ListSQL() ([]model.FileRef, error) {
 	directories := []string{s.SQL}
 	if s.IncludeExamples {
@@ -354,6 +422,8 @@ func (s *Store) ListSQL() ([]model.FileRef, error) {
 	return s.filterLegacySeedFiles(files, "sql/monthly_analysis.sql", "sql/monthly_result.sql"), nil
 }
 
+// ListTemplates returns workspace QMD templates and, when IncludeExamples is
+// enabled, bundled example templates, sorted by workspace-relative path.
 func (s *Store) ListTemplates() ([]model.FileRef, error) {
 	directories := []string{s.Templates}
 	if s.IncludeExamples {
@@ -445,10 +515,15 @@ func legacySeedReferences(store *Store, paths []string) (map[string]bool, error)
 	return referenced, nil
 }
 
+// ListWorkflows returns JSON workflow files under the workflows directory,
+// sorted by workspace-relative path.
 func (s *Store) ListWorkflows() ([]model.FileRef, error) {
 	return s.listFiles([]string{".json"}, []string{s.Workflows})
 }
 
+// ListRuns returns up to 30 report runs, newest first, together with the first
+// HTML and PDF output paths found in each run directory. Invalid run directory
+// names are ignored.
 func (s *Store) ListRuns() ([]model.RunInfo, error) {
 	entries, err := os.ReadDir(s.Runs)
 	if errors.Is(err, os.ErrNotExist) {
@@ -500,6 +575,8 @@ func (s *Store) ListRuns() ([]model.RunInfo, error) {
 	return result, nil
 }
 
+// NewRun creates a timestamped run directory below runs using a sanitized
+// version of name and returns the generated run ID and absolute directory path.
 func (s *Store) NewRun(name string) (string, string, error) {
 	slug := sanitizeSlug(name)
 	if slug == "" {
@@ -516,6 +593,9 @@ func (s *Store) NewRun(name string) (string, string, error) {
 	return id, dir, nil
 }
 
+// RunDir resolves id within the runs directory, rejects values that do not
+// match the run identifier pattern, and requires the result to be an existing
+// directory.
 func (s *Store) RunDir(id string) (string, error) {
 	if !safeIDPattern.MatchString(id) {
 		return "", fmt.Errorf("invalid run id")

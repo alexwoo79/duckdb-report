@@ -12,24 +12,41 @@ import (
 )
 
 const (
-	NodeWidth          = 284
-	HeaderHeight       = 46
-	ColumnsPadding     = 5
-	ColumnHeight       = 28
-	FooterHeight       = 28
-	EmptyNodeHeight    = 30
-	CompactColumns     = 8
-	ColumnGap          = 92
-	SelfLoopColumnGap  = 210
-	SelfLoopBulge      = 44
+	// NodeWidth is the layout width of each table node.
+	NodeWidth = 284
+	// HeaderHeight is the height of a node's title band.
+	HeaderHeight = 46
+	// ColumnsPadding is the vertical padding around a node's column list.
+	ColumnsPadding = 5
+	// ColumnHeight is the height of one rendered column row.
+	ColumnHeight = 28
+	// FooterHeight is the height of the hidden-columns footer.
+	FooterHeight = 28
+	// EmptyNodeHeight is the body height used when a node has no columns.
+	EmptyNodeHeight = 30
+	// CompactColumns is the number of columns preserved in compact mode.
+	CompactColumns = 8
+	// ColumnGap is the horizontal gap between standard node columns.
+	ColumnGap = 92
+	// SelfLoopColumnGap widens a column to make room for self-relation loops.
+	SelfLoopColumnGap = 210
+	// SelfLoopBulge is the horizontal distance a self-loop extends past a node.
+	SelfLoopBulge = 44
+	// SelfLoopLabelSpace is the right-side space reserved for self-loop labels.
 	SelfLoopLabelSpace = 170
-	NodeGap            = 26
-	GroupGap           = 84
-	CanvasPaddingX     = 52
-	CanvasPaddingY     = 62
-	GroupHeaderSpace   = 42
+	// NodeGap is the vertical gap between sibling nodes.
+	NodeGap = 26
+	// GroupGap is the vertical gap between semantic table groups.
+	GroupGap = 84
+	// CanvasPaddingX is the horizontal padding around the diagram bounds.
+	CanvasPaddingX = 52
+	// CanvasPaddingY is the vertical padding around the diagram bounds.
+	CanvasPaddingY = 62
+	// GroupHeaderSpace is the space reserved above nodes for a group label.
+	GroupHeaderSpace = 42
 )
 
+// NodeInput describes one table and its columns before layout.
 type NodeInput struct {
 	Table      model.TableRef
 	Columns    []model.ColumnRef
@@ -37,6 +54,9 @@ type NodeInput struct {
 	External   bool
 }
 
+// Graph is the input to [Build]. Nodes are deduplicated by table identity, and
+// Relations are drawn only when both endpoints are present. Compact keeps key
+// and relation-relevant columns visible, while HideGroups suppresses grouping.
 type Graph struct {
 	Title         string
 	Nodes         []NodeInput
@@ -46,6 +66,7 @@ type Graph struct {
 	HideGroups    bool
 }
 
+// Theme defines the color palette used by SVG and PNG diagram renderers.
 type Theme struct {
 	Name         string
 	Background   color.RGBA
@@ -65,11 +86,13 @@ type Theme struct {
 	Grid         color.RGBA
 }
 
+// Point is a two-dimensional coordinate in diagram layout space.
 type Point struct {
 	X float64
 	Y float64
 }
 
+// Column is a table column projected into a rendered node.
 type Column struct {
 	Name       string
 	Type       string
@@ -77,6 +100,7 @@ type Column struct {
 	IsRelevant bool
 }
 
+// Node is a positioned table box in a computed diagram layout.
 type Node struct {
 	Table      model.TableRef
 	External   bool
@@ -93,6 +117,7 @@ type Node struct {
 	Height     float64
 }
 
+// Group is the bounding box surrounding a set of related table nodes.
 type Group struct {
 	Key         string
 	Label       string
@@ -104,6 +129,8 @@ type Group struct {
 	NodeIndexes []int
 }
 
+// Edge is a routed relation between two laid-out nodes, including its path and
+// optional label position.
 type Edge struct {
 	Relation      model.TableRelation
 	SourceIndex   int
@@ -116,6 +143,7 @@ type Edge struct {
 	ColorKey      string
 }
 
+// Layout contains the complete geometry and theme needed to render a diagram.
 type Layout struct {
 	Title         string
 	Theme         Theme
@@ -179,6 +207,8 @@ func rgba(red, green, blue, alpha uint8) color.RGBA {
 	return color.RGBA{R: red, G: green, B: blue, A: alpha}
 }
 
+// ThemeByName returns the built-in dark or light diagram theme. An empty name
+// selects the dark theme, and an unknown name returns an error.
 func ThemeByName(name string) (Theme, error) {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "", "dark":
@@ -190,6 +220,8 @@ func ThemeByName(name string) (Theme, error) {
 	}
 }
 
+// TableKey returns a stable identity key for a table reference using its
+// catalog, schema, and name. It is intended for map lookups rather than display.
 func TableKey(table model.TableRef) string {
 	return table.Catalog + "\x00" + table.Schema + "\x00" + table.Name
 }
@@ -322,6 +354,9 @@ func nodeKindLabel(tableType string, external bool) string {
 	}
 }
 
+// Build computes a deterministic diagram layout from graph. It deduplicates
+// nodes, assigns semantic groups and columns, routes relation edges, and
+// calculates canvas bounds. An empty theme uses the built-in dark theme.
 func Build(graph Graph, theme Theme) Layout {
 	title := strings.TrimSpace(graph.Title)
 	if title == "" {

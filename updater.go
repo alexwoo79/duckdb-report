@@ -45,6 +45,9 @@ func newUpdateChecker() *update.Checker {
 	})
 }
 
+// CheckForUpdates queries the configured GitHub release feed, caches the latest
+// release for a subsequent download, and returns update metadata. The check
+// has a 20-second timeout.
 func (a *App) CheckForUpdates() (model.UpdateInfo, error) {
 	if a.updater == nil {
 		return model.UpdateInfo{}, errors.New("update checker is not available")
@@ -61,6 +64,9 @@ func (a *App) CheckForUpdates() (model.UpdateInfo, error) {
 	return release.Info(), nil
 }
 
+// DownloadUpdate downloads and verifies the release cached by CheckForUpdates,
+// emitting update:progress events to the frontend. It requires a prior update
+// check and has a 15-minute timeout.
 func (a *App) DownloadUpdate() (model.UpdateDownload, error) {
 	a.updates.downloadMu.Lock()
 	defer a.updates.downloadMu.Unlock()
@@ -105,6 +111,7 @@ func (a *App) emitUpdateProgress(progress update.Progress) {
 	})
 }
 
+// OpenUpdateRelease opens the cached release page in the user's browser.
 func (a *App) OpenUpdateRelease() error {
 	a.updates.mu.Lock()
 	release := a.updates.latest
@@ -120,6 +127,8 @@ func (a *App) OpenUpdateRelease() error {
 	return nil
 }
 
+// OpenDownloadedUpdate opens the most recently downloaded update package with
+// the operating system's default handler.
 func (a *App) OpenDownloadedUpdate() error {
 	a.updates.mu.Lock()
 	path := a.updates.downloadedPath

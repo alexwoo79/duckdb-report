@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Record workspace compatibility in `workspace.format.json` and migrate legacy
+  workspaces sequentially; reject workspaces written by newer application
+  versions instead of modifying them.
+
+### Changed
+
+- Keep short UI requests responsive while long-running report renders and
+  workflows execute, while still waiting for active work before switching
+  workspaces or closing the previous DuckDB connection.
+
 ## v3.0.2 - 2026-12-19
 
 ### Changed

@@ -7,6 +7,7 @@ frontend/playwright-report
 frontend/test-results
 /report.html
 /dist
+/coverage.out
 *.log
 .DS_Store
 *.duckdb

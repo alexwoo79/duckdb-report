@@ -1,3 +1,5 @@
+// Package querypage resolves and executes saved read-only SQL query pages with
+// typed named parameters.
 package querypage
 
 import (
@@ -15,6 +17,11 @@ import (
 )
 
 // ResolveSQL loads a query page's workspace SQL file or returns its inline SQL.
+// A SQL file must be a workspace-relative .sql path that resolves inside the
+// workspace. The returned string is the SQL text followed by the normalized
+// workspace-relative file path, which is empty for inline SQL. It returns an
+// error when neither source is supplied or when the file is outside the
+// workspace.
 func ResolveSQL(
 	store *workspace.Store,
 	fileValue string,
@@ -49,7 +56,12 @@ func ResolveSQL(
 	return inlineValue, "", nil
 }
 
-// Run executes a saved read-only query page with native named parameters.
+// Run loads the saved query page identified by request.ID, resolves its SQL,
+// validates that it is a single read-only SELECT or WITH statement, and binds
+// declared named parameters through DuckDB's native parameter support. Missing
+// values fall back to parameter defaults; required values, numeric conversion,
+// and select options are validated before execution. A non-positive MaxRows
+// defaults to 500, and context cancellation is honored by the database query.
 func Run(
 	ctx context.Context,
 	store *workspace.Store,

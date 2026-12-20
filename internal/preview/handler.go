@@ -1,3 +1,6 @@
+// Package preview serves generated report artifacts from workspace run
+// directories over HTTP so the desktop UI can display them in an embedded
+// browser.
 package preview
 
 import (
@@ -9,14 +12,21 @@ import (
 	"github.com/alexwoo79/duckdb-report/internal/workspace"
 )
 
+// Handler serves files from render and workflow run directories under the
+// /preview/<run-id>/<relative-path> URL prefix.
 type Handler struct {
 	storeProvider func() *workspace.Store
 }
 
+// NewHandler creates a preview handler backed by the workspace returned from
+// storeProvider. Passing nil disables access to run files.
 func NewHandler(storeProvider func() *workspace.Store) *Handler {
 	return &Handler{storeProvider: storeProvider}
 }
 
+// ServeHTTP serves GET and HEAD requests for files inside a run directory.
+// Paths that escape the run directory or reference missing directories return
+// 404 Not Found; other HTTP methods return 405 Method Not Allowed.
 func (h *Handler) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 	if request.Method != http.MethodGet && request.Method != http.MethodHead {
 		http.Error(response, "method not allowed", http.StatusMethodNotAllowed)

@@ -1,3 +1,10 @@
+// Package report discovers local report tools and renders Quarto documents from
+// DuckDB Report Studio workspaces.
+//
+// Renderer snapshots the active DuckDB database, injects query result tables at
+// template placeholders, resolves template parameters, and runs Quarto for HTML
+// or PDF output. Runtime helpers detect R/Python requirements and extend PATH for
+// GUI-launched applications.
 package report
 
 import (
@@ -23,6 +30,9 @@ import (
 	"github.com/alexwoo79/duckdb-report/internal/workspace"
 )
 
+// Renderer coordinates Quarto execution for reports in a workspace. It caches
+// detected local tool versions and uses the provided database service, when
+// present, to create an isolated analysis.duckdb snapshot for each run.
 type Renderer struct {
 	quarto               string
 	store                *workspace.Store
@@ -34,6 +44,8 @@ type Renderer struct {
 
 const environmentCacheTTL = time.Minute
 
+// NewRenderer creates a renderer for store and database. An empty quarto path
+// is resolved from PATH after common desktop tool locations are added.
 func NewRenderer(quarto string, store *workspace.Store, database *database.Service) *Renderer {
 	EnsureRuntimePath()
 	if strings.TrimSpace(quarto) == "" {
@@ -42,6 +54,9 @@ func NewRenderer(quarto string, store *workspace.Store, database *database.Servi
 	return &Renderer{quarto: strings.TrimSpace(quarto), store: store, database: database}
 }
 
+// Environments reports the Quarto, R, Python, Jupyter, PDF, and DuckDB tools
+// available to the renderer. Detection results are cached for one minute and
+// safe for concurrent use.
 func (r *Renderer) Environments(ctx context.Context) model.Environment {
 	r.environmentMu.Lock()
 	defer r.environmentMu.Unlock()
@@ -76,6 +91,15 @@ func (r *Renderer) Environments(ctx context.Context) model.Environment {
 	return result
 }
 
+// Render creates a new run and renders request.Content with Quarto as HTML or
+// PDF. It validates the requested format and template capabilities, snapshots
+// the active database as analysis.duckdb when available, replaces table
+// placeholders and declared parameters, and writes report.qmd and quarto.log
+// into the run directory.
+//
+// Quarto runs with a five-minute timeout. If rendering fails, the returned
+// RenderResult still includes the run ID and captured log so callers can
+// diagnose the failure.
 func (r *Renderer) Render(ctx context.Context, request model.RenderRequest) (model.RenderResult, error) {
 	if strings.TrimSpace(request.Content) == "" {
 		return model.RenderResult{}, errors.New("qmd content is empty")
@@ -220,6 +244,9 @@ func (r *Renderer) Render(ctx context.Context, request model.RenderRequest) (mod
 	}, nil
 }
 
+// TemplateSupportsPDF reports whether content declares pdf or typst in the YAML
+// format setting of its front matter. It performs lightweight front-matter
+// parsing and does not validate the complete YAML document.
 func TemplateSupportsPDF(content string) bool {
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	if len(lines) < 3 {
@@ -422,6 +449,9 @@ func declaredVariables(content string) []string {
 	return result
 }
 
+// HTMLTable converts a query result into an escaped HTML table fragment.
+// NULL values and truncation are labeled explicitly, and empty results render
+// a single localized empty-state row.
 func HTMLTable(result model.QueryResult) string {
 	var builder strings.Builder
 	builder.WriteString(`<div class="duckdb-report-table"><table>`)
@@ -458,6 +488,9 @@ func HTMLTable(result model.QueryResult) string {
 	return builder.String()
 }
 
+// MarkdownTable converts a query result into a Markdown table. Cell values are
+// escaped for Markdown, NULL values are written in uppercase, and truncated
+// results include a note after the table.
 func MarkdownTable(result model.QueryResult) string {
 	if len(result.Columns) == 0 {
 		return "_查询没有返回记录。_"
@@ -498,6 +531,9 @@ func MarkdownTable(result model.QueryResult) string {
 	return builder.String()
 }
 
+// TypstTable converts a query result into a fenced Typst table block. Numeric
+// columns are right-aligned, headers repeat, NULL values are muted, and
+// truncated results include a footnote.
 func TypstTable(result model.QueryResult) string {
 	if len(result.Columns) == 0 {
 		return "_查询没有返回记录。_"
@@ -589,6 +625,9 @@ func quoteTypstString(value string) string {
 	return `"` + replacer.Replace(value) + `"`
 }
 
+// DeclaredParams returns the parameter names declared under params in the YAML
+// front matter of content, sorted lexicographically. It recognizes simple
+// two-space indented entries and intentionally ignores nested values.
 func DeclaredParams(content string) []string {
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	if len(lines) < 3 || strings.TrimSpace(lines[0]) != "---" {
@@ -642,6 +681,9 @@ func DeclaredParams(content string) []string {
 	return result
 }
 
+// DeclaredParamDefaults returns simple scalar defaults declared under params in
+// content's YAML front matter. Matching surrounding quotes are removed, null and
+// ~ become empty strings, and nested or non-scalar values are left untreated.
 func DeclaredParamDefaults(content string) map[string]string {
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	if len(lines) < 3 || strings.TrimSpace(lines[0]) != "---" {
@@ -699,6 +741,9 @@ func DeclaredParamDefaults(content string) map[string]string {
 	return result
 }
 
+// ApplyDeclaredParams rewrites declared YAML front-matter parameters with the
+// supplied values as quoted YAML strings. Parameters not present in params are
+// preserved unchanged.
 func ApplyDeclaredParams(content string, params map[string]string) string {
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	if len(lines) < 3 || strings.TrimSpace(lines[0]) != "---" {

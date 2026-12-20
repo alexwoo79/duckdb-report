@@ -1,3 +1,8 @@
+// Package update checks GitHub Releases for newer DuckDB Report Studio
+// packages and downloads release assets after SHA-256 verification.
+//
+// A Checker selects the package matching the current operating system and
+// architecture, using either the host platform or the explicit Config values.
 package update
 
 import (
@@ -27,29 +32,48 @@ const (
 	maxReleaseNotes   = 50000
 )
 
+// Config configures a Checker. Zero values select the public GitHub API, the
+// default HTTP client, the current host platform, and the package user agent.
 type Config struct {
-	Repository     string
+	// Repository is the GitHub "owner/name" repository queried for releases.
+	Repository string
+	// CurrentVersion is the running application version used for comparison.
 	CurrentVersion string
-	APIBaseURL     string
-	Client         *http.Client
-	GOOS           string
-	GOARCH         string
-	UserAgent      string
+	// APIBaseURL overrides the GitHub API endpoint, primarily for tests or proxies.
+	APIBaseURL string
+	// Client overrides the HTTP client used for API and download requests.
+	Client *http.Client
+	// GOOS overrides runtime.GOOS when selecting a release asset.
+	GOOS string
+	// GOARCH overrides runtime.GOARCH when selecting a release asset.
+	GOARCH string
+	// UserAgent is sent with GitHub API and asset requests.
+	UserAgent string
 }
 
 const (
-	ProgressPreparing   = "preparing"
+	// ProgressPreparing reports that download setup has begun.
+	ProgressPreparing = "preparing"
+	// ProgressDownloading reports bytes received from the release asset.
 	ProgressDownloading = "downloading"
-	ProgressVerifying   = "verifying"
-	ProgressComplete    = "complete"
+	// ProgressVerifying reports that the downloaded file is being checksummed.
+	ProgressVerifying = "verifying"
+	// ProgressComplete reports that the verified package is ready on disk.
+	ProgressComplete = "complete"
 )
 
+// Progress describes the phase and byte counts of an update download.
 type Progress struct {
-	Phase      string
+	// Phase is one of the Progress* constants.
+	Phase string
+	// Downloaded is the number of bytes received so far.
 	Downloaded int64
-	Total      int64
+	// Total is the expected package size, or zero when it is unknown.
+	Total int64
 }
 
+// Checker queries GitHub Releases and downloads update packages for one
+// configured repository and target platform.
 type Checker struct {
 	repository     string
 	currentVersion string
@@ -60,12 +84,17 @@ type Checker struct {
 	userAgent      string
 }
 
+// Release holds the selected release metadata and assets returned by Check.
+// Its metadata is exposed through Info; the associated internal assets are used
+// when downloading the selected update.
 type Release struct {
 	info      model.UpdateInfo
 	asset     *githubAsset
 	checksums *githubAsset
 }
 
+// Info returns the user-facing release metadata. It returns a zero UpdateInfo
+// when called on a nil Release.
 func (r *Release) Info() model.UpdateInfo {
 	if r == nil {
 		return model.UpdateInfo{}
@@ -97,6 +126,8 @@ type semanticVersion struct {
 	prerelease []string
 }
 
+// NewChecker creates an update Checker and fills empty Config fields with
+// production defaults.
 func NewChecker(config Config) *Checker {
 	apiBaseURL := strings.TrimSpace(config.APIBaseURL)
 	if apiBaseURL == "" {
@@ -129,6 +160,12 @@ func NewChecker(config Config) *Checker {
 	}
 }
 
+// Check queries GitHub for the latest stable release and compares its semantic
+// version with the configured current version. It selects assets for the
+// configured platform and records whether an update is available.
+//
+// Check returns an error when the repository or versions are invalid, GitHub
+// does not return a stable release, or the request fails.
 func (c *Checker) Check(ctx context.Context) (*Release, error) {
 	if c.repository == "" {
 		return nil, errors.New("update repository is not configured")
@@ -198,6 +235,8 @@ func (c *Checker) Check(ctx context.Context) (*Release, error) {
 	return release, nil
 }
 
+// Download downloads the platform package from a checked release into
+// destinationDir without progress callbacks.
 func (c *Checker) Download(
 	ctx context.Context,
 	release *Release,
@@ -206,6 +245,14 @@ func (c *Checker) Download(
 	return c.DownloadWithProgress(ctx, release, destinationDir, nil)
 }
 
+// DownloadWithProgress downloads, checksum-verifies, and stores the platform
+// package from a checked release in destinationDir.
+//
+// The optional progress callback runs synchronously as the download advances.
+// The temporary download is removed on failure, and an existing destination
+// file is only replaced after the SHA-256 checksum matches checksums.txt.
+// DownloadWithProgress returns an error when the release has no matching asset
+// or checksum, exceeds the size limit, or fails verification.
 func (c *Checker) DownloadWithProgress(
 	ctx context.Context,
 	release *Release,

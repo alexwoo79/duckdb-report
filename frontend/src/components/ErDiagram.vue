@@ -31,180 +31,87 @@ const emit = defineEmits<{
   "select-table": [table: TableRef];
 }>();
 
-type Point = { x: number; y: number };
-type StoredLayoutSnapshot = {
-  version: 1;
-  signature: string;
-  nodePositions: Record<string, Point>;
-  zoom: number;
-  panX: number;
-  panY: number;
-  showAllFields: boolean;
-  expandedNodeKeys: string[];
-};
-type DiagramMode = "fields" | "workflow";
-type EdgeTypeKey = "load" | "map" | "agg" | "fill" | "view" | "fk";
-type ForeignKeyColorKey = "fk-0" | "fk-1" | "fk-2" | "fk-3" | "fk-4";
-type EdgeColorKey = EdgeTypeKey | ForeignKeyColorKey;
-type CardinalityMarkerKey =
-  | "many"
-  | "one"
-  | "zero-one"
-  | "zero-many"
-  | "one-many";
-
-type ColumnView = {
-  name: string;
-  type: string;
-  isKey: boolean;
-  isRelevant: boolean;
-};
-
-type BaseNode = {
-  key: string;
-  table: TableRef;
-  label: string;
-  external: boolean;
-  tableType: string;
-  groupKey: string;
-  groupLabel: string;
-  rank: number;
-  columns: ColumnView[];
-  relevantColumnNames: string[];
-};
-
-type ColumnLayout = {
-  visible: ColumnView[];
-  hidden: number;
-  height: number;
-  hasFooter: boolean;
-};
-
-type LayoutNode = BaseNode &
-  ColumnLayout & {
-    x: number;
-    y: number;
-    width: number;
-  };
-
-type BaseEdge = {
-  id: string;
-  relation: TableRelation;
-  sourceKey: string;
-  targetKey: string;
-  typeKey: EdgeTypeKey;
-  colorKey: EdgeColorKey;
-};
-
-type LayoutEdge = BaseEdge & {
-  source: LayoutNode;
-  target: LayoutNode;
-  path: string;
-  labelX: number;
-  labelY: number;
-  highlighted: boolean;
-  dimmed: boolean;
-};
-
-type GroupBox = {
-  key: string;
-  label: string;
-  accent: string;
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-  nodeKeys: string[];
-};
-
-const NODE_WIDTH = 284;
-const HEADER_HEIGHT = 46;
-const COLUMNS_PADDING = 5;
-const COLUMN_HEIGHT = 28;
-const FOOTER_HEIGHT = 28;
-const EMPTY_NODE_HEIGHT = 30;
-const WORKFLOW_NODE_HEIGHT = HEADER_HEIGHT;
-const COMPACT_COLUMNS = 8;
-const COLUMN_GAP = 92;
-const SELF_LOOP_COLUMN_GAP = 210;
-const SELF_LOOP_BULGE = 44;
-const SELF_LOOP_LABEL_SPACE = 170;
-const NODE_GAP = 26;
-// 同层多个分组垂直排列时，需同时容纳下一组的标题区（42px）
-// 和上一组的底部留白（22px），否则相邻分层框会重叠。
-const GROUP_GAP = 84;
-const CANVAS_PADDING_X = 52;
-const CANVAS_PADDING_Y = 62;
-const GROUP_HEADER_SPACE = 42;
-const MIN_ZOOM = 0.28;
-const MAX_ZOOM = 2.2;
-
-const GROUP_ACCENTS = [
-  "var(--blue)",
-  "var(--teal)",
-  "var(--orange)",
-  "var(--er-fk-3)",
-  "color-mix(in srgb, var(--blue) 58%, var(--teal))",
-  "var(--red)",
-  "color-mix(in srgb, var(--teal) 58%, var(--orange))",
-];
-
-const FOREIGN_KEY_COLOR_KEYS: ForeignKeyColorKey[] = [
-  "fk-0",
-  "fk-1",
-  "fk-2",
-  "fk-3",
-  "fk-4",
-];
-
-const EDGE_MARKER_COLORS: Record<EdgeColorKey, string> = {
-  load: "var(--blue)",
-  map: "var(--teal)",
-  agg: "color-mix(in srgb, var(--teal) 72%, var(--blue))",
-  fill: "var(--orange)",
-  view: "color-mix(in srgb, var(--blue) 55%, var(--orange))",
-  fk: "var(--muted)",
-  "fk-0": "var(--er-fk-0)",
-  "fk-1": "var(--er-fk-1)",
-  "fk-2": "var(--er-fk-2)",
-  "fk-3": "var(--er-fk-3)",
-  "fk-4": "var(--er-fk-4)",
-};
-
-const EDGE_LEGEND_LABELS: Record<EdgeTypeKey, string> = {
-  load: "加载 / 抽取",
-  map: "映射 / 连接",
-  agg: "汇总 / 聚合",
-  fill: "回填 / 写入",
-  view: "过滤 / 视图",
-  fk: "外键 / 关联",
-};
-
-const CARDINALITY_MARKER_PATHS: Array<{
-  key: CardinalityMarkerKey;
-  path: string;
-}> = [
-  {
-    key: "many",
-    path: "M 4 7 L 15 2 M 4 7 L 15 7 M 4 7 L 15 12",
-  },
-  {
-    key: "one",
-    path: "M 12 2 V 12",
-  },
-  {
-    key: "zero-one",
-    path: "M 4.1 7 A 2.4 2.4 0 1 1 8.9 7 A 2.4 2.4 0 1 1 4.1 7 M 12 2 V 12",
-  },
-  {
-    key: "zero-many",
-    path: "M 1.8 7 A 2.2 2.2 0 1 1 6.2 7 A 2.2 2.2 0 1 1 1.8 7 M 8.5 7 L 15 2 M 8.5 7 L 15 7 M 8.5 7 L 15 12",
-  },
-  {
-    key: "one-many",
-    path: "M 5 2 V 12 M 9 7 L 15 2 M 9 7 L 15 7 M 9 7 L 15 12",
-  },
-];
+import {
+  type Point,
+  type StoredLayoutSnapshot,
+  type DiagramMode,
+  type EdgeTypeKey,
+  type ForeignKeyColorKey,
+  type EdgeColorKey,
+  type CardinalityMarkerKey,
+  type ColumnView,
+  type BaseNode,
+  type ColumnLayout,
+  type LayoutNode,
+  type BaseEdge,
+  type LayoutEdge,
+  type GroupBox,
+  NODE_WIDTH,
+  HEADER_HEIGHT,
+  COLUMNS_PADDING,
+  COLUMN_HEIGHT,
+  FOOTER_HEIGHT,
+  EMPTY_NODE_HEIGHT,
+  WORKFLOW_NODE_HEIGHT,
+  COMPACT_COLUMNS,
+  COLUMN_GAP,
+  SELF_LOOP_COLUMN_GAP,
+  SELF_LOOP_BULGE,
+  SELF_LOOP_LABEL_SPACE,
+  NODE_GAP,
+  GROUP_GAP,
+  CANVAS_PADDING_X,
+  CANVAS_PADDING_Y,
+  GROUP_HEADER_SPACE,
+  MIN_ZOOM,
+  MAX_ZOOM,
+  GROUP_ACCENTS,
+  FOREIGN_KEY_COLOR_KEYS,
+  EDGE_MARKER_COLORS,
+  EDGE_LEGEND_LABELS,
+  CARDINALITY_MARKER_PATHS,
+} from "../erDiagram/model";
+import {
+  tableKey,
+  normalizedRef,
+  containsEnglishToken,
+  relationTypeKey,
+  foreignKeyColorKey,
+  relationEdgeColorKey,
+  relationLabel,
+  relationCardinality,
+  cardinalityMarkerKind,
+  cardinalityMarkerPair,
+  edgeMarkerStart,
+  edgeMarkerEnd,
+  relationDisplayLabel,
+  relationTitle,
+  edgeFlowDelay,
+  columnTypeGroup,
+  columnTypeGlyph,
+  groupLabelFor,
+  nodeKindLabel,
+  nodeKindClass,
+  nodeHeight,
+  columnAnchorY,
+  clamp,
+  roundedOrthogonalPath,
+  edgeGeometry,
+} from "../erDiagram/geometry";
+import {
+  type ExportPalette,
+  type ExportTextAlign,
+  type ExportTextCommand,
+  type ExportLabelBox,
+  svgNumber,
+  escapeXml,
+  measureExportText,
+  truncateExportText,
+  readExportPalette,
+  edgeExportColor,
+  columnExportColor,
+  exportBoxesOverlap,
+} from "../erDiagram/export";
 
 const canvasRef = ref<HTMLElement | null>(null);
 const minimapRef = ref<SVGSVGElement | null>(null);
@@ -293,418 +200,6 @@ let groupDrag:
   | null = null;
 let minimapDragPointerId: number | null = null;
 
-function tableKey(
-  table: Pick<TableRef, "catalog" | "schema" | "name">,
-) {
-  return `${table.catalog}\u0000${table.schema}\u0000${table.name}`;
-}
-
-function normalizedRef(table: TableRef): TableRef {
-  return {
-    catalog: table.catalog ?? "",
-    schema: table.schema ?? "",
-    name: table.name,
-    type: table.type ?? "",
-  };
-}
-
-function containsEnglishToken(name: string, tokens: string[]) {
-  const lower = name.toLowerCase();
-  for (const token of tokens) {
-    let offset = 0;
-    while (offset < lower.length) {
-      const index = lower.indexOf(token, offset);
-      if (index < 0) break;
-      const before = index === 0 ? "" : lower[index - 1];
-      const afterIndex = index + token.length;
-      const after = afterIndex >= lower.length ? "" : lower[afterIndex];
-      const beforeIsLetter = /[a-z]/.test(before);
-      const afterIsLetter = /[a-z]/.test(after);
-      if (!beforeIsLetter && !afterIsLetter) return true;
-      offset = afterIndex;
-    }
-  }
-  return false;
-}
-
-function relationTypeKey(name: string): EdgeTypeKey {
-  if (
-    /过滤|视图/.test(name) ||
-    containsEnglishToken(name, ["filter", "view"])
-  ) {
-    return "view";
-  }
-  if (
-    /映射|连接/.test(name) ||
-    containsEnglishToken(name, ["join", "map"])
-  ) {
-    return "map";
-  }
-  if (
-    /回填|更新|写入/.test(name) ||
-    containsEnglishToken(name, ["upsert", "update", "write", "fill"])
-  ) {
-    return "fill";
-  }
-  if (
-    /汇总|聚合|分组/.test(name) ||
-    containsEnglishToken(name, [
-      "summary",
-      "summarize",
-      "aggregate",
-      "agg",
-    ])
-  ) {
-    return "agg";
-  }
-  if (
-    /加载|抽取/.test(name) ||
-    containsEnglishToken(name, ["load", "extract"])
-  ) {
-    return "load";
-  }
-  return "fk";
-}
-
-function foreignKeyColorKey(targetName: string): ForeignKeyColorKey {
-  let hash = 0;
-  for (const character of targetName.trim().toLowerCase()) {
-    hash =
-      (Math.imul(hash, 33) + (character.codePointAt(0) ?? 0)) >>>
-      0;
-  }
-  return FOREIGN_KEY_COLOR_KEYS[hash % FOREIGN_KEY_COLOR_KEYS.length];
-}
-
-function relationEdgeColorKey(
-  typeKey: EdgeTypeKey,
-  targetName: string,
-): EdgeColorKey {
-  return typeKey === "fk"
-    ? foreignKeyColorKey(targetName)
-    : typeKey;
-}
-
-function relationLabel(relation: TableRelation) {
-  return relation.label?.trim() || relation.name.trim() || "关系";
-}
-
-function relationCardinality(relation: TableRelation) {
-  return relation.cardinality?.trim() ?? "";
-}
-
-function cardinalityMarkerKind(
-  token: string,
-): CardinalityMarkerKey | null {
-  switch (token.trim().toUpperCase().replace(/\s+/g, "")) {
-    case "N":
-      return "many";
-    case "1":
-      return "one";
-    case "0..1":
-      return "zero-one";
-    case "0..N":
-      return "zero-many";
-    case "1..N":
-      return "one-many";
-    default:
-      return null;
-  }
-}
-
-function cardinalityMarkerPair(
-  relation: TableRelation,
-): [CardinalityMarkerKey, CardinalityMarkerKey] | null {
-  const parts = relationCardinality(relation)
-    .split(":")
-    .map((part) => part.trim());
-  if (parts.length !== 2) return null;
-  const start = cardinalityMarkerKind(parts[0]);
-  const end = cardinalityMarkerKind(parts[1]);
-  return start && end ? [start, end] : null;
-}
-
-function edgeMarkerStart(edge: LayoutEdge) {
-  const pair = cardinalityMarkerPair(edge.relation);
-  return pair
-    ? `url(#er-card-${pair[0]}-${edge.colorKey})`
-    : `url(#er-dot-${edge.colorKey})`;
-}
-
-function edgeMarkerEnd(edge: LayoutEdge) {
-  const pair = cardinalityMarkerPair(edge.relation);
-  return pair
-    ? `url(#er-card-${pair[1]}-${edge.colorKey})`
-    : `url(#er-arrow-${edge.colorKey})`;
-}
-
-function relationDisplayLabel(relation: TableRelation) {
-  const cardinality = relationCardinality(relation);
-  return cardinality
-    ? `${relationLabel(relation)} · ${cardinality}`
-    : relationLabel(relation);
-}
-
-function relationTitle(relation: TableRelation) {
-  const parts = [relation.name.trim() || relationDisplayLabel(relation)];
-  if (relationCardinality(relation)) {
-    parts.push(`基数 ${relationCardinality(relation)}`);
-  }
-  if (
-    relation.sourceColumns.length > 0 ||
-    relation.targetColumns.length > 0
-  ) {
-    parts.push(
-      `${relation.sourceColumns.join(" + ") || "—"} → ${
-        relation.targetColumns.join(" + ") || "—"
-      }`,
-    );
-  }
-  return parts.join(" · ");
-}
-
-function edgeFlowDelay(index: number) {
-  return `-${((index % 7) * 0.17).toFixed(2)}s`;
-}
-
-function columnTypeGroup(type: string) {
-  const normalized = type.toUpperCase();
-  if (
-    /INT|DECIMAL|NUMERIC|DOUBLE|FLOAT|REAL|HUGEINT|BIGINT|SMALLINT|TINYINT/.test(
-      normalized,
-    )
-  ) {
-    return "number";
-  }
-  if (/DATE|TIME|TIMESTAMP/.test(normalized)) return "date";
-  if (/BOOL/.test(normalized)) return "bool";
-  if (/CHAR|TEXT|STRING|VARCHAR|UUID|JSON/.test(normalized)) return "text";
-  return "other";
-}
-
-function columnTypeGlyph(type: string) {
-  switch (columnTypeGroup(type)) {
-    case "number":
-      return "#";
-    case "date":
-      return "D";
-    case "bool":
-      return "✓";
-    case "text":
-      return "T";
-    default:
-      return "•";
-  }
-}
-
-function groupLabelFor(
-  name: string,
-  tableType: string,
-  external: boolean,
-  rank: number,
-) {
-  if (external) return "数据源";
-  if (/VIEW/i.test(tableType) || /^view_|视图/i.test(name)) return "视图层";
-  if (/映射|map/i.test(name)) return "映射层";
-  if (/汇总|summary|agg/i.test(name)) return "汇总层";
-  if (/合同台账|成果|result/i.test(name)) return "成果层";
-  if (/明细|detail|ledger/i.test(name)) return "采集层";
-  return rank === 0 ? "基础表" : "数据表";
-}
-
-function nodeKindLabel(tableType: string, external: boolean) {
-  if (external) return "SOURCE";
-  if (/VIEW/i.test(tableType)) return "VIEW";
-  if (/TABLE/i.test(tableType)) return "TABLE";
-  return tableType || "TABLE";
-}
-
-function nodeKindClass(tableType: string, external: boolean) {
-  if (external) return "kind-external";
-  if (/VIEW/i.test(tableType)) return "kind-view";
-  return "kind-table";
-}
-
-function nodeHeight(columnCount: number, hasFooter: boolean) {
-  if (columnCount === 0) {
-    return HEADER_HEIGHT + EMPTY_NODE_HEIGHT;
-  }
-  return (
-    HEADER_HEIGHT +
-    COLUMNS_PADDING * 2 +
-    columnCount * COLUMN_HEIGHT +
-    (hasFooter ? FOOTER_HEIGHT : 0)
-  );
-}
-
-function columnAnchorY(node: LayoutNode, columnNames: string[]) {
-  if (node.visible.length === 0) {
-    return node.y + node.height / 2;
-  }
-  for (const columnName of columnNames) {
-    const index = node.visible.findIndex(
-      (column) => column.name === columnName,
-    );
-    if (index >= 0) {
-      return (
-        node.y +
-        HEADER_HEIGHT +
-        COLUMNS_PADDING +
-        index * COLUMN_HEIGHT +
-        COLUMN_HEIGHT / 2
-      );
-    }
-  }
-  return node.y + node.height / 2;
-}
-
-function clamp(value: number, min: number, max: number) {
-  return Math.min(max, Math.max(min, value));
-}
-
-function roundedOrthogonalPath(points: Point[], radius = 10) {
-  if (points.length === 0) return "";
-  if (points.length === 1) {
-    return `M ${points[0].x} ${points[0].y}`;
-  }
-  let path = `M ${points[0].x} ${points[0].y}`;
-  for (let index = 1; index < points.length - 1; index += 1) {
-    const previous = points[index - 1];
-    const current = points[index];
-    const next = points[index + 1];
-    const inX = current.x - previous.x;
-    const inY = current.y - previous.y;
-    const outX = next.x - current.x;
-    const outY = next.y - current.y;
-    const inLength = Math.hypot(inX, inY);
-    const outLength = Math.hypot(outX, outY);
-    if (inLength < 0.5 || outLength < 0.5) {
-      path += ` L ${current.x} ${current.y}`;
-      continue;
-    }
-    const cornerRadius = Math.min(radius, inLength / 2, outLength / 2);
-    const beforeX = current.x - (inX / inLength) * cornerRadius;
-    const beforeY = current.y - (inY / inLength) * cornerRadius;
-    const afterX = current.x + (outX / outLength) * cornerRadius;
-    const afterY = current.y + (outY / outLength) * cornerRadius;
-    path += ` L ${beforeX} ${beforeY} Q ${current.x} ${current.y} ${afterX} ${afterY}`;
-  }
-  const last = points[points.length - 1];
-  path += ` L ${last.x} ${last.y}`;
-  return path;
-}
-
-function edgeGeometry(
-  source: LayoutNode,
-  target: LayoutNode,
-  sourceColumns: string[],
-  targetColumns: string[],
-) {
-  const sourceY = columnAnchorY(source, sourceColumns);
-  const targetY = columnAnchorY(target, targetColumns);
-  let points: Point[];
-
-  if (
-    Math.abs(source.x - target.x) < 0.5 &&
-    Math.abs(source.y - target.y) < 0.5
-  ) {
-    let startY = sourceY;
-    let endY = targetY;
-    if (Math.abs(startY - endY) < 1) {
-      const centerY = source.y + source.height / 2;
-      startY = centerY - 12;
-      endY = centerY + 12;
-    }
-    const rightX = source.x + source.width;
-    const loopX = rightX + SELF_LOOP_BULGE;
-    points = [
-      { x: rightX, y: startY },
-      { x: loopX, y: startY },
-      { x: loopX, y: endY },
-      { x: rightX, y: endY },
-    ];
-  } else if (target.x >= source.x + source.width + 18) {
-    const startX = source.x + source.width;
-    const endX = target.x;
-    const midX = startX + (endX - startX) / 2;
-    points =
-      Math.abs(sourceY - targetY) < 1
-        ? [
-            { x: startX, y: sourceY },
-            { x: endX, y: targetY },
-          ]
-        : [
-            { x: startX, y: sourceY },
-            { x: midX, y: sourceY },
-            { x: midX, y: targetY },
-            { x: endX, y: targetY },
-          ];
-  } else if (target.x + target.width + 18 <= source.x) {
-    const startX = source.x;
-    const endX = target.x + target.width;
-    const midX = (startX + endX) / 2;
-    points =
-      Math.abs(sourceY - targetY) < 1
-        ? [
-            { x: startX, y: sourceY },
-            { x: endX, y: targetY },
-          ]
-        : [
-            { x: startX, y: sourceY },
-            { x: midX, y: sourceY },
-            { x: midX, y: targetY },
-            { x: endX, y: targetY },
-          ];
-  } else {
-    const startX = source.x + source.width / 2;
-    const endX = target.x + target.width / 2;
-    if (target.y >= source.y + source.height / 2) {
-      const startY = source.y + source.height;
-      const endY = target.y;
-      const midY = (startY + endY) / 2;
-      points = [
-        { x: startX, y: startY },
-        { x: startX, y: midY },
-        { x: endX, y: midY },
-        { x: endX, y: endY },
-      ];
-    } else {
-      const startY = source.y;
-      const endY = target.y + target.height;
-      const midY = (startY + endY) / 2;
-      points = [
-        { x: startX, y: startY },
-        { x: startX, y: midY },
-        { x: endX, y: midY },
-        { x: endX, y: endY },
-      ];
-    }
-  }
-
-  let labelX = (points[0].x + points[points.length - 1].x) / 2;
-  let labelY = (points[0].y + points[points.length - 1].y) / 2;
-  if (points.length === 4) {
-    const verticalMiddle =
-      Math.abs(points[1].x - points[2].x) < 0.5 &&
-      Math.abs(points[1].y - points[2].y) > 0.5;
-    const horizontalMiddle =
-      Math.abs(points[1].y - points[2].y) < 0.5 &&
-      Math.abs(points[1].x - points[2].x) > 0.5;
-    if (verticalMiddle) {
-      labelX = points[1].x;
-      labelY = (points[1].y + points[2].y) / 2;
-    } else if (horizontalMiddle) {
-      labelX = (points[1].x + points[2].x) / 2;
-      labelY = points[1].y;
-    }
-  }
-
-  return {
-    path: roundedOrthogonalPath(points),
-    labelX,
-    labelY,
-  };
-}
 
 const tableMap = computed(() => {
   const result = new Map<string, SQLCompletionTable>();
@@ -1870,166 +1365,6 @@ function nodeStyle(node: LayoutNode) {
     width: `${node.width}px`,
     height: `${node.height}px`,
   };
-}
-
-let exportMeasureCanvas: HTMLCanvasElement | null = null;
-
-function svgNumber(value: number) {
-  return Number.isFinite(value)
-    ? Number(value.toFixed(2)).toString()
-    : "0";
-}
-
-function escapeXml(value: string) {
-  const entities: Record<string, string> = {
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&apos;",
-  };
-  return value.replace(/[&<>"']/g, (character) => entities[character] ?? character);
-}
-
-function measureExportText(text: string, font: string) {
-  if (!exportMeasureCanvas) {
-    exportMeasureCanvas = document.createElement("canvas");
-  }
-  const context = exportMeasureCanvas.getContext("2d");
-  if (!context) return text.length * 8;
-  context.font = font;
-  return context.measureText(text).width;
-}
-
-function truncateExportText(text: string, maxWidth: number, font: string) {
-  if (!text || maxWidth <= 0) return "";
-  if (measureExportText(text, font) <= maxWidth) return text;
-  const ellipsis = "…";
-  let low = 0;
-  let high = text.length;
-  while (low < high) {
-    const middle = Math.ceil((low + high) / 2);
-    const candidate = `${text.slice(0, middle)}${ellipsis}`;
-    if (measureExportText(candidate, font) <= maxWidth) {
-      low = middle;
-    } else {
-      high = middle - 1;
-    }
-  }
-  return low > 0 ? `${text.slice(0, low)}${ellipsis}` : ellipsis;
-}
-
-function readExportPalette() {
-  const shell = document.querySelector<HTMLElement>(".er-shell");
-  const rootStyle = getComputedStyle(shell ?? document.documentElement);
-  const monoElement = shell?.querySelector<HTMLElement>(
-    ".er-column-row, .er-node-title strong, .er-edge-label, .er-group-label",
-  );
-  const read = (name: string, fallback: string) =>
-    rootStyle.getPropertyValue(name).trim() || fallback;
-  return {
-    bg: read("--bg-deep", "#0e0f10"),
-    panel: read("--panel", "#181a1c"),
-    panel2: read("--panel-2", "#1e2022"),
-    panel3: read("--panel-3", "#26292c"),
-    border: read("--border", "rgba(255,255,255,0.08)"),
-    borderStrong: read("--border-strong", "rgba(255,255,255,0.16)"),
-    text: read("--text", "#ececec"),
-    muted: read("--muted", "#a6abb2"),
-    subtle: read("--subtle", "#989fa8"),
-    blue: read("--blue", "#4daafc"),
-    teal: read("--teal", "#2dd4a3"),
-    orange: read("--orange", "#f09a47"),
-    red: read("--red", "#f17878"),
-    fkColors: [
-      read("--er-fk-0", "#2563eb"),
-      read("--er-fk-1", "#0f766e"),
-      read("--er-fk-2", "#b45309"),
-      read("--er-fk-3", "#7c3aed"),
-      read("--er-fk-4", "#be123c"),
-    ],
-    mono:
-      (monoElement ? getComputedStyle(monoElement).fontFamily : "") ||
-      rootStyle.getPropertyValue("--mono").trim() ||
-      '"SFMono-Regular", Menlo, Consolas, monospace',
-    fontScale:
-      Number.parseFloat(rootStyle.getPropertyValue("--ui-font-scale")) || 1,
-  };
-}
-
-type ExportPalette = ReturnType<typeof readExportPalette>;
-
-type ExportTextAlign = "start" | "middle" | "end";
-
-type ExportTextCommand = {
-  x: number;
-  y: number;
-  text: string;
-  fill: string;
-  fontSize: number;
-  fontWeight: number;
-  font: string;
-  align: ExportTextAlign;
-};
-
-function edgeExportColor(colorKey: EdgeColorKey, palette: ExportPalette) {
-  switch (colorKey) {
-    case "load":
-      return palette.blue;
-    case "map":
-    case "agg":
-      return palette.teal;
-    case "fill":
-      return palette.orange;
-    case "view":
-      return palette.blue;
-    case "fk-0":
-      return palette.fkColors[0];
-    case "fk-1":
-      return palette.fkColors[1];
-    case "fk-2":
-      return palette.fkColors[2];
-    case "fk-3":
-      return palette.fkColors[3];
-    case "fk-4":
-      return palette.fkColors[4];
-    default:
-      return palette.muted;
-  }
-}
-
-function columnExportColor(type: string, palette: ExportPalette) {
-  switch (columnTypeGroup(type)) {
-    case "number":
-      return palette.blue;
-    case "text":
-      return palette.teal;
-    case "date":
-      return palette.orange;
-    case "bool":
-      return palette.red;
-    default:
-      return palette.subtle;
-  }
-}
-
-type ExportLabelBox = {
-  left: number;
-  top: number;
-  right: number;
-  bottom: number;
-};
-
-function exportBoxesOverlap(
-  left: ExportLabelBox,
-  right: ExportLabelBox,
-) {
-  return (
-    left.left < right.right &&
-    left.right > right.left &&
-    left.top < right.bottom &&
-    left.bottom > right.top
-  );
 }
 
 function placeExportEdgeLabels(edgeFont: string) {

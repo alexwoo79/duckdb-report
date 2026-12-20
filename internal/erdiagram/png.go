@@ -59,6 +59,11 @@ type pngRenderer struct {
 	faces        map[pngFontFaceKey]xfont.Face
 }
 
+// PNG renders layout as a raster PNG image. A non-positive scale uses 2, and
+// scales are clamped to the range 0.5 through 4. fontPath optionally selects the
+// primary font; otherwise platform defaults and a fallback font are searched.
+// It returns an error if fonts cannot be loaded, the scaled image exceeds
+// 16384 pixels on either side, or PNG encoding fails.
 func PNG(layout Layout, scale float64, fontPath string) ([]byte, error) {
 	if scale <= 0 {
 		scale = 2

@@ -110,11 +110,12 @@ sql/                 SQL 源文件
 templates/           QMD 模板与资源
 runs/<run-id>/       报告、日志与分析快照
 query-pages.json     参数化查询页面
+workspace.format.json 工作区格式版本与迁移元数据
 ```
 
 ## 技术结构
 
-- `main.go` / `app.go`：Wails 桌面入口与前后端绑定
+- `main.go` / `app*.go`：Wails 桌面入口、长操作并发边界与前后端绑定
 - `internal/database`：DuckDB 会话、导入、SQL 执行与表编辑
 - `internal/report`：Quarto 渲染与报告快照
 - `internal/share`：局域网分享服务、访问控制、只读查询与导出
@@ -151,6 +152,7 @@ cp -R skill/. "${CODEX_HOME:-$HOME/.codex}/skills/"
 ## 文档
 
 - [安装与运行环境](docs/INSTALL.md)
+- [架构决策记录](docs/adr/README.md)
 - [更新日志](CHANGELOG.md)
 - [参与贡献](CONTRIBUTING.md)
 - [许可证](LICENSE)

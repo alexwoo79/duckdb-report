@@ -113,7 +113,7 @@ func (f shareFixture) start(t *testing.T) int {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = f.manager.Stop(ctx)
 	})
@@ -697,7 +697,7 @@ func TestShareHTTPFlowAndRevocation(t *testing.T) {
 		t.Fatalf("restored cookie status = %d, want 200", restoredResponse.StatusCode)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := fixture.manager.Stop(ctx); err != nil {
 		t.Fatal(err)

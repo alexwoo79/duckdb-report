@@ -155,6 +155,8 @@ func truncateText(text string, maxWidth, fontSize float64) string {
 	return string(runes[:low]) + ellipsis
 }
 
+// SVG renders layout as a standalone SVG document. Text and labels are
+// HTML-escaped, and all positions use the bounds already computed by [Build].
 func SVG(layout Layout) []byte {
 	theme := layout.Theme
 	width := int(math.Ceil(layout.Width))

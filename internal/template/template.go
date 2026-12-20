@@ -1,3 +1,5 @@
+// Package template resolves {{ variable }} placeholders for workflow, report,
+// and query templates.
 package template
 
 import (
@@ -10,8 +12,14 @@ import (
 
 var variablePattern = regexp.MustCompile(`\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}`)
 
+// ErrVariableMissing is returned when one or more placeholders have no supplied
+// value.
 var ErrVariableMissing = errors.New("template variable is missing")
 
+// Resolve replaces every {{ name }} placeholder in input with params[name].
+// Placeholders may contain letters, digits, underscores, dots, and hyphens.
+// Missing placeholders are reported together in sorted order in an error
+// wrapping [ErrVariableMissing]; an empty string supplied as a value is valid.
 func Resolve(input string, params map[string]string) (string, error) {
 	var missing []string
 	result := variablePattern.ReplaceAllStringFunc(input, func(match string) string {

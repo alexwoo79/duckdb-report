@@ -1,3 +1,5 @@
+// Package workflowbundle exports and imports portable ZIP packages containing a
+// workflow manifest and the workspace files referenced by its presets.
 package workflowbundle
 
 import (
@@ -27,6 +29,12 @@ type assetRoot struct {
 	prefix string
 }
 
+// Export writes a ZIP workflow package to output. It clones value, packages
+// files referenced by path parameters and the containing roots for file,
+// query_file, and template parameters, rewrites those parameters to archive
+// paths, and writes workflow.json. References that cannot be resolved in store
+// are left unchanged. It returns an error if an asset cannot be written or the
+// archive cannot be closed.
 func Export(output io.Writer, store *workspace.Store, value model.Workflow) error {
 	packaged, err := cloneWorkflow(value)
 	if err != nil {
@@ -104,6 +112,12 @@ func Export(output io.Writer, store *workspace.Store, value model.Workflow) erro
 	return nil
 }
 
+// Import extracts a workflow ZIP from path into the workspace, rewrites packaged
+// asset paths to the imported directory, validates the workflow, saves a
+// timestamped workflow definition, and makes it the active workflow. It rejects
+// absolute or parent-escaping archive paths and packages exceeding 10,000
+// entries or 512 MiB uncompressed. It returns an error if the manifest is
+// missing, malformed, unsafe, or fails workflow validation.
 func Import(path string, store *workspace.Store) (model.Workflow, error) {
 	reader, err := zip.OpenReader(path)
 	if err != nil {

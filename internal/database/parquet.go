@@ -35,6 +35,10 @@ type parquetOutputWriter struct {
 	io.Writer
 }
 
+// WriteQueryParquet writes result to writer as a Snappy-compressed Parquet
+// file. Column types are inferred from the values as boolean, int64, float64,
+// or string; incompatible mixed values fall back to string. It returns an
+// error when the result has no columns or Arrow/Parquet encoding fails.
 func WriteQueryParquet(writer io.Writer, result model.QueryResult) error {
 	if len(result.Columns) == 0 {
 		return errors.New("query result has no columns")

@@ -1,3 +1,4 @@
+// Package exportbundle creates portable report packages for workflow exports.
 package exportbundle
 
 import (
@@ -12,6 +13,12 @@ import (
 	"strings"
 )
 
+// ExportReport creates a ZIP package containing the report artifacts selected
+// by params. The include_report, include_database, and include_source options
+// default to true. A report selection includes available HTML/PDF outputs, a
+// database selection requires analysis.duckdb, and a source selection includes
+// report.qmd plus the assets directory. It returns an error when no content is
+// selected or a required artifact is missing.
 func ExportReport(reportDir, destination string, params map[string]string) error {
 	includeReport := boolParam(params["include_report"], true)
 	includeDatabase := boolParam(params["include_database"], true)

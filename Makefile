@@ -23,8 +23,9 @@ GO_TEST_TAGS :=
 ifeq ($(UNAME_S),Linux)
 GO_TEST_TAGS := $(LINUX_WEBKIT_TAGS)
 endif
+COVERAGE_MIN ?= 65
 
-.PHONY: all test frontend build build-cli build-linux build-windows build-windows-cli dev run
+.PHONY: all test coverage frontend build build-cli build-linux build-windows build-windows-cli dev run
 
 all: test build build-cli
 
@@ -35,6 +36,14 @@ else
 	go test -tags "$(GO_TEST_TAGS)" ./...
 endif
 	cd frontend && $(NPM) run build
+
+coverage:
+ifeq ($(GO_TEST_TAGS),)
+	go test -race -shuffle=on -covermode=atomic -coverprofile=coverage.out ./...
+else
+	go test -race -shuffle=on -covermode=atomic -coverprofile=coverage.out -tags "$(GO_TEST_TAGS)" ./...
+endif
+	bash scripts/check-coverage.sh coverage.out $(COVERAGE_MIN)
 
 frontend:
 	cd frontend && $(NPM) ci

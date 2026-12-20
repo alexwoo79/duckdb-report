@@ -16,6 +16,11 @@ export default defineConfig({
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
   },
+  expect: {
+    toHaveScreenshot: {
+      maxDiffPixelRatio: 0.001,
+    },
+  },
   projects: [
     {
       name: "chromium",

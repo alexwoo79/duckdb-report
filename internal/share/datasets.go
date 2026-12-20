@@ -15,6 +15,10 @@ import (
 	"github.com/alexwoo79/duckdb-report/internal/model"
 )
 
+// InspectShareSource returns metadata for the HTML report in runID together
+// with the datasets currently available for sharing from a temporary snapshot
+// of the active workspace database. It returns an error when the run has no
+// HTML report or the snapshot cannot be inspected.
 func (m *Manager) InspectShareSource(ctx context.Context, runID string) (model.ShareSourceInfo, error) {
 	m.mu.Lock()
 	if m.initErr != nil {
@@ -45,6 +49,9 @@ func (m *Manager) InspectShareSource(ctx context.Context, runID string) (model.S
 	}, nil
 }
 
+// InspectWorkspaceShareSource returns the datasets and snapshot timestamp
+// available for sharing from a temporary snapshot of the active workspace
+// database.
 func (m *Manager) InspectWorkspaceShareSource(ctx context.Context) (model.ShareSourceInfo, error) {
 	datasets, dataSnapshotAt, err := m.inspectWorkspaceShareSource(ctx)
 	if err != nil {

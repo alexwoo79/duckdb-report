@@ -2,11 +2,8 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -27,35 +24,56 @@ import (
 	"github.com/alexwoo79/duckdb-report/internal/share"
 	"github.com/alexwoo79/duckdb-report/internal/update"
 	appversion "github.com/alexwoo79/duckdb-report/internal/version"
-	"github.com/alexwoo79/duckdb-report/internal/workflow"
-	"github.com/alexwoo79/duckdb-report/internal/workflowbundle"
 	"github.com/alexwoo79/duckdb-report/internal/workspace"
-
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
+// App coordinates the desktop application's workspace, DuckDB service, report
+// renderer, workflow runner, share manager, settings, and updater. Its exported
+// methods are bound to the Wails frontend; short workspace and database
+// operations are serialized through mu, while long-running render and workflow
+// operations use workspaceLifecycleMu so they do not block unrelated UI calls.
 type App struct {
-	ctx               context.Context
-	store             *workspace.Store
-	database          *database.Service
-	renderer          *report.Renderer
-	runner            *runner.Runner
-	shares            *share.Manager
-	settings          *settings.Store
-	config            model.AppSettings
-	defaultWorkspace  string
-	workspaceOverride bool
-	exampleFS         fs.FS
-	quarto            string
-	seedData          bool
-	initErr           error
-	updater           *update.Checker
-	updates           updateState
-	mu                sync.Mutex
-	watchMu           sync.Mutex
-	fileWatcher       *workspace.FileWatcher
+	ctx                  context.Context
+	store                *workspace.Store
+	database             *database.Service
+	renderer             reportService
+	runner               workflowService
+	shares               *share.Manager
+	settings             *settings.Store
+	config               model.AppSettings
+	defaultWorkspace     string
+	workspaceOverride    bool
+	exampleFS            fs.FS
+	quarto               string
+	seedData             bool
+	initErr              error
+	updater              *update.Checker
+	updates              updateState
+	mu                   sync.Mutex
+	workspaceLifecycleMu sync.RWMutex
+	longOperationMu      sync.Mutex
+	watchMu              sync.Mutex
+	fileWatcher          *workspace.FileWatcher
 }
 
+type reportService interface {
+	Environments(ctx context.Context) model.Environment
+	Render(ctx context.Context, request model.RenderRequest) (model.RenderResult, error)
+}
+
+type workflowService interface {
+	Run(
+		ctx context.Context,
+		request model.WorkflowRequest,
+		emit runner.EventSink,
+	) (model.WorkflowResult, error)
+}
+
+// NewApp loads persisted settings, opens the configured workspace and DuckDB
+// database, and constructs the desktop services used by App. Initialization
+// failures are retained and returned by exported methods so the frontend can
+// report them after startup.
 func NewApp(exampleFS fs.FS) *App {
 	app := &App{
 		updater: newUpdateChecker(),
@@ -186,6 +204,10 @@ func (a *App) stopWorkspaceFileWatcher() {
 	}
 }
 
+// Bootstrap returns the initial workspace snapshot needed by the frontend:
+// workflow, SQL and template files, saved workflows, databases, tables,
+// sources, runs, query pages, runtime environment, and settings. It returns any
+// retained initialization error.
 func (a *App) Bootstrap() (model.Bootstrap, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -270,6 +292,7 @@ func (a *App) Bootstrap() (model.Bootstrap, error) {
 	}, nil
 }
 
+// ListRuns returns the report runs recorded in the active workspace.
 func (a *App) ListRuns() ([]model.RunInfo, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -286,32 +309,6 @@ func (a *App) ListRuns() ([]model.RunInfo, error) {
 	return runs, nil
 }
 
-func (a *App) LoadSQLCompletions() (model.SQLCompletionCatalog, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return model.SQLCompletionCatalog{}, a.initErr
-	}
-	ctx, cancel := context.WithTimeout(a.operationContext(), 30*time.Second)
-	defer cancel()
-	catalog, err := a.database.SQLCompletions(ctx)
-	if err != nil {
-		return model.SQLCompletionCatalog{}, err
-	}
-	if !a.hideLegacySampleTables() {
-		return catalog, nil
-	}
-	filtered := make([]model.SQLCompletionTable, 0, len(catalog.Tables))
-	for _, table := range catalog.Tables {
-		if isLegacySampleTable(table.Catalog, table.Schema, table.Name) {
-			continue
-		}
-		filtered = append(filtered, table)
-	}
-	catalog.Tables = filtered
-	return catalog, nil
-}
-
 func (a *App) displayName() string {
 	if strings.TrimSpace(a.config.DisplayName) == "" {
 		return "DuckDB Report Studio"
@@ -319,795 +316,39 @@ func (a *App) displayName() string {
 	return a.config.DisplayName
 }
 
-func (a *App) PickDataFile() (string, error) {
-	if a.initErr != nil {
-		return "", a.initErr
-	}
-	return runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
-		Title: "选择 CSV、Excel、Parquet 或 DuckDB 文件",
-		Filters: []runtime.FileFilter{
-			{DisplayName: "数据文件", Pattern: "*.csv;*.xlsx;*.xlsm;*.json;*.parquet;*.duckdb;*.db"},
-			{DisplayName: "所有文件", Pattern: "*.*"},
-		},
-	})
-}
-
-func (a *App) PickSQLFile() (string, error) {
+// beginLongOperation captures workspace-bound services under mu, then releases
+// mu before waiting on the long-operation mutex or running the task. The
+// lifecycle read lock keeps the captured database and renderer alive while
+// SaveSettings waits for a workspace switch. Lock order is always mu, then
+// workspaceLifecycleMu; long operations never reacquire mu while holding the
+// lifecycle lock.
+func (a *App) beginLongOperation(
+	timeout time.Duration,
+	prepare func() error,
+) (context.Context, func(), error) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if a.initErr != nil {
-		return "", a.initErr
+		err := a.initErr
+		a.mu.Unlock()
+		return nil, nil, err
 	}
-	path, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
-		Title:            "选择 SQL 文件",
-		DefaultDirectory: a.store.SQL,
-		Filters: []runtime.FileFilter{
-			{DisplayName: "SQL 文件", Pattern: "*.sql"},
-		},
-	})
-	if err != nil {
-		return "", fmt.Errorf("choose sql file: %w", err)
+	if prepare != nil {
+		if err := prepare(); err != nil {
+			a.mu.Unlock()
+			return nil, nil, err
+		}
 	}
-	if path == "" {
-		return "", nil
-	}
-	relative, err := filepath.Rel(a.store.Root, path)
-	if err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-		return filepath.ToSlash(relative), nil
-	}
-	return path, nil
-}
+	a.workspaceLifecycleMu.RLock()
+	baseContext := a.operationContext()
+	a.mu.Unlock()
 
-func (a *App) PickWorkspaceDirectory() (string, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return "", a.initErr
-	}
-	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
-		Title:                "选择 DuckDB Report Studio 工作区",
-		DefaultDirectory:     a.store.Root,
-		CanCreateDirectories: true,
-	})
-}
-
-func (a *App) OpenWorkspace() error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return a.initErr
-	}
-	return openWithSystem(a.store.Root)
-}
-
-func (a *App) ExportWorkspaceDuckDB() (string, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return "", a.initErr
-	}
-	destination, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
-		Title:           "导出工作空间 DuckDB",
-		DefaultFilename: "duckdb-report-workspace-" + time.Now().Format("20060102-150405") + ".duckdb",
-		Filters: []runtime.FileFilter{
-			{DisplayName: "DuckDB 数据库", Pattern: "*.duckdb"},
-		},
-	})
-	if err != nil {
-		return "", fmt.Errorf("choose duckdb export destination: %w", err)
-	}
-	if destination == "" {
-		return "", nil
-	}
-	if !strings.HasSuffix(strings.ToLower(destination), ".duckdb") {
-		destination += ".duckdb"
-	}
-	if sameFilePath(destination, a.store.Database) {
-		return "", errors.New("cannot overwrite the active workspace database")
-	}
-	temporary := filepath.Join(
-		filepath.Dir(destination),
-		"."+filepath.Base(destination)+".tmp-"+time.Now().Format("20060102150405.000000000"),
-	)
-	if err := os.Remove(temporary); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("clear temporary duckdb export: %w", err)
-	}
-	ctx, cancel := context.WithTimeout(a.operationContext(), 10*time.Minute)
-	defer cancel()
-	if err := a.database.Snapshot(ctx, temporary); err != nil {
-		return "", fmt.Errorf("export workspace duckdb: %w", err)
-	}
-	if err := replaceFile(temporary, destination); err != nil {
-		os.Remove(temporary)
-		return "", err
-	}
-	return destination, nil
-}
-
-func (a *App) SaveSettings(value model.AppSettings) (model.SettingsInfo, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return model.SettingsInfo{}, a.initErr
-	}
-	if a.settings == nil {
-		return model.SettingsInfo{}, errors.New("settings store is not available")
-	}
-	workspacePath := strings.TrimSpace(value.Workspace)
-	if workspacePath == "" {
-		return model.SettingsInfo{}, errors.New("workspace path is empty")
-	}
-	workspaceRoot, err := filepath.Abs(workspacePath)
-	if err != nil {
-		return model.SettingsInfo{}, fmt.Errorf("resolve workspace path: %w", err)
-	}
-	value.Workspace = workspaceRoot
-	switchWorkspace := !sameFilePath(workspaceRoot, a.store.Root)
-	if switchWorkspace && a.workspaceOverride {
-		return model.SettingsInfo{}, errors.New("workspace is controlled by DUCKDB_REPORT_HOME")
-	}
-
-	var candidate *appWorkspaceRuntime
-	nextSeedData := a.seedData
-	if switchWorkspace {
-		seedData := sameFilePath(workspaceRoot, a.defaultWorkspace)
-		ctx, cancel := context.WithTimeout(a.operationContext(), 5*time.Minute)
-		prepared, prepareErr := openWorkspaceRuntime(ctx, workspaceRoot, a.exampleFS, a.quarto, seedData)
+	a.longOperationMu.Lock()
+	ctx, cancel := context.WithTimeout(baseContext, timeout)
+	return ctx, func() {
 		cancel()
-		if prepareErr != nil {
-			return model.SettingsInfo{}, fmt.Errorf("switch workspace: %w", prepareErr)
-		}
-		value.Workspace = prepared.store.Root
-		candidate = &prepared
-		nextSeedData = seedData
-	}
-
-	if err := a.settings.Save(value); err != nil {
-		if candidate != nil {
-			if closeErr := candidate.database.Close(); closeErr != nil {
-				return model.SettingsInfo{}, errors.Join(
-					err,
-					fmt.Errorf("close candidate workspace database: %w", closeErr),
-				)
-			}
-		}
-		return model.SettingsInfo{}, err
-	}
-	normalized, err := a.settings.Load()
-	if err != nil {
-		if candidate != nil {
-			if closeErr := candidate.database.Close(); closeErr != nil {
-				return model.SettingsInfo{}, errors.Join(
-					err,
-					fmt.Errorf("close candidate workspace database: %w", closeErr),
-				)
-			}
-		}
-		return model.SettingsInfo{}, err
-	}
-
-	previousDatabase := a.database
-	if candidate != nil {
-		a.store = candidate.store
-		a.database = candidate.database
-		a.renderer = candidate.renderer
-		a.runner = candidate.runner
-		a.seedData = nextSeedData
-		a.stopWorkspaceFileWatcher()
-		a.startWorkspaceFileWatcher()
-	}
-	a.config = normalized
-	if a.ctx != nil {
-		runtime.WindowSetTitle(a.ctx, a.displayName())
-	}
-	if candidate != nil && previousDatabase != nil {
-		if err := previousDatabase.Close(); err != nil {
-			slog.Warn("close previous workspace database", "error", err)
-		}
-	}
-	return a.settingsInfoLocked(), nil
-}
-
-func (a *App) ListSheets(path string) ([]string, error) {
-	extension := strings.ToLower(filepath.Ext(path))
-	if extension != ".xlsx" && extension != ".xlsm" {
-		return nil, nil
-	}
-	return database.SortedSheets(path)
-}
-
-func (a *App) ImportData(request model.ImportRequest) (model.ImportResult, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return model.ImportResult{}, a.initErr
-	}
-	result, err := a.database.Import(a.operationContext(), request)
-	if err != nil {
-		return model.ImportResult{}, err
-	}
-	if err := a.store.SaveSource(result.Source); err != nil {
-		return model.ImportResult{}, err
-	}
-	return result, nil
-}
-
-func (a *App) LoadDataCatalog() (model.DataCatalog, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return model.DataCatalog{}, a.initErr
-	}
-	return a.dataCatalogLocked()
-}
-
-func (a *App) DeleteSource(source model.Source) (model.DataCatalog, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return model.DataCatalog{}, a.initErr
-	}
-	if err := a.database.DeleteSource(a.operationContext(), source); err != nil {
-		return model.DataCatalog{}, err
-	}
-	if err := a.store.RemoveSource(source); err != nil {
-		return model.DataCatalog{}, err
-	}
-	return a.dataCatalogLocked()
-}
-
-func (a *App) ResetUserData() (model.DataCatalog, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return model.DataCatalog{}, a.initErr
-	}
-	sources, err := a.store.LoadSources()
-	if err != nil {
-		return model.DataCatalog{}, err
-	}
-	if err := a.database.ResetUserData(a.operationContext(), sources); err != nil {
-		return model.DataCatalog{}, err
-	}
-	if err := a.store.ClearSources(); err != nil {
-		return model.DataCatalog{}, err
-	}
-	return a.dataCatalogLocked()
-}
-
-func (a *App) RunSQL(query string, limit int, basePath string) (model.QueryResult, error) {
-	return a.runSQL(query, limit, basePath, nil)
-}
-
-func (a *App) RunSQLWithParams(
-	query string,
-	limit int,
-	basePath string,
-	params map[string]string,
-) (model.QueryResult, error) {
-	values := make(map[string]any, len(params))
-	for key, value := range params {
-		values[key] = value
-	}
-	return a.runSQL(query, limit, basePath, values)
-}
-
-func (a *App) runSQL(
-	query string,
-	limit int,
-	basePath string,
-	params map[string]any,
-) (model.QueryResult, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return model.QueryResult{}, a.initErr
-	}
-	baseDir := a.store.Root
-	if strings.TrimSpace(basePath) != "" {
-		resolved, err := a.store.ResolveExisting(basePath)
-		if err != nil {
-			return model.QueryResult{}, err
-		}
-		baseDir = filepath.Dir(resolved)
-	}
-	expanded, err := database.ExpandScript(query, baseDir)
-	if err != nil {
-		return model.QueryResult{}, err
-	}
-	ctx, cancel := context.WithTimeout(a.operationContext(), 3*time.Minute)
-	defer cancel()
-	return a.database.QueryWithNamed(ctx, expanded, limit, params)
-}
-
-func (a *App) WriteTableRow(
-	request model.TableWriteRequest,
-) (model.TableWriteResult, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return model.TableWriteResult{}, a.initErr
-	}
-	ctx, cancel := context.WithTimeout(a.operationContext(), 30*time.Second)
-	defer cancel()
-	return a.database.WriteTableRow(ctx, request)
-}
-
-func (a *App) LoadTableEditorInfo(
-	table model.TableRef,
-) (model.TableEditorInfo, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return model.TableEditorInfo{}, a.initErr
-	}
-	ctx, cancel := context.WithTimeout(a.operationContext(), 30*time.Second)
-	defer cancel()
-	return a.database.LoadTableEditorInfo(ctx, table)
-}
-
-func (a *App) LoadERDiagramInfo(
-	scope model.TableRef,
-) (model.ERDiagramInfo, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return model.ERDiagramInfo{}, a.initErr
-	}
-	ctx, cancel := context.WithTimeout(a.operationContext(), 30*time.Second)
-	defer cancel()
-	return a.database.LoadERDiagramInfo(ctx, scope)
-}
-
-func (a *App) PreviewTableStructure(
-	request model.TableStructureRequest,
-) (model.TableStructurePreview, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return model.TableStructurePreview{}, a.initErr
-	}
-	ctx, cancel := context.WithTimeout(a.operationContext(), 30*time.Second)
-	defer cancel()
-	return a.database.PreviewTableStructure(ctx, request)
-}
-
-func (a *App) AlterTableStructure(
-	request model.TableStructureRequest,
-) (model.TableStructureResult, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return model.TableStructureResult{}, a.initErr
-	}
-	ctx, cancel := context.WithTimeout(a.operationContext(), 3*time.Minute)
-	defer cancel()
-	return a.database.AlterTableStructure(ctx, request)
-}
-
-func (a *App) ReadText(path string) (model.FileContent, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return model.FileContent{}, a.initErr
-	}
-	return a.store.ReadText(path)
-}
-
-func (a *App) SaveText(path, content string) (model.FileContent, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return model.FileContent{}, a.initErr
-	}
-	return a.store.WriteText(path, content)
-}
-
-type workspaceTextFormat struct {
-	extension   string
-	title       string
-	prefix      string
-	displayName string
-}
-
-func (a *App) SaveSQLAs(content string) (model.FileContent, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return model.FileContent{}, a.initErr
-	}
-	return a.saveWorkspaceTextAs(content, workspaceTextFormat{
-		extension:   ".sql",
-		title:       "新建或另存 SQL 文件",
-		prefix:      "query-",
-		displayName: "SQL 文件",
-	}, a.store.SQL)
-}
-
-func (a *App) SaveQMDAs(content string) (model.FileContent, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return model.FileContent{}, a.initErr
-	}
-	return a.saveWorkspaceTextAs(content, workspaceTextFormat{
-		extension:   ".qmd",
-		title:       "新建或另存 QMD 文件",
-		prefix:      "report-",
-		displayName: "Quarto QMD 文件",
-	}, a.store.Templates)
-}
-
-func (a *App) saveWorkspaceTextAs(
-	content string,
-	format workspaceTextFormat,
-	defaultDirectory string,
-) (model.FileContent, error) {
-	kind := strings.ToUpper(strings.TrimPrefix(format.extension, "."))
-	path, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
-		Title:            format.title,
-		DefaultDirectory: defaultDirectory,
-		DefaultFilename:  format.prefix + time.Now().Format("20060102-150405") + format.extension,
-		Filters: []runtime.FileFilter{
-			{DisplayName: format.displayName, Pattern: "*" + format.extension},
-		},
-	})
-	if err != nil {
-		return model.FileContent{}, fmt.Errorf("choose %s destination: %w", kind, err)
-	}
-	if path == "" {
-		return model.FileContent{}, nil
-	}
-	if !strings.HasSuffix(strings.ToLower(path), format.extension) {
-		path += format.extension
-	}
-	relative, err := filepath.Rel(a.store.Root, path)
-	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-		return model.FileContent{}, fmt.Errorf("%s 文件必须保存在当前工作区内", kind)
-	}
-	return a.store.WriteText(filepath.ToSlash(relative), content)
-}
-
-func (a *App) SaveWorkflow(value model.Workflow) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return a.initErr
-	}
-	return a.store.SaveWorkflow(value)
-}
-
-func (a *App) ExportWorkflowPackage() (string, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return "", a.initErr
-	}
-	current, err := a.store.LoadWorkflow()
-	if err != nil {
-		return "", err
-	}
-	destination, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
-		Title:           "导出工作流包",
-		DefaultFilename: current.ID + "-workflow.zip",
-		Filters: []runtime.FileFilter{
-			{DisplayName: "DuckDB Report Workflow", Pattern: "*.zip"},
-		},
-	})
-	if err != nil {
-		return "", fmt.Errorf("choose workflow package destination: %w", err)
-	}
-	if destination == "" {
-		return "", nil
-	}
-	if !strings.HasSuffix(strings.ToLower(destination), ".zip") {
-		destination += ".zip"
-	}
-	temporary := destination + ".tmp-" + time.Now().Format("20060102150405.000000000")
-	file, err := os.Create(temporary)
-	if err != nil {
-		return "", fmt.Errorf("create workflow package: %w", err)
-	}
-	exportErr := workflowbundle.Export(file, a.store, current)
-	closeErr := file.Close()
-	if exportErr != nil {
-		os.Remove(temporary)
-		return "", exportErr
-	}
-	if closeErr != nil {
-		os.Remove(temporary)
-		return "", fmt.Errorf("close workflow package: %w", closeErr)
-	}
-	if err := replaceFile(temporary, destination); err != nil {
-		os.Remove(temporary)
-		return "", err
-	}
-	return destination, nil
-}
-
-func (a *App) ImportWorkflowPackage() (model.Workflow, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return model.Workflow{}, a.initErr
-	}
-	path, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
-		Title: "导入工作流包",
-		Filters: []runtime.FileFilter{
-			{DisplayName: "工作流文件", Pattern: "*.zip;*.json"},
-		},
-	})
-	if err != nil {
-		return model.Workflow{}, fmt.Errorf("choose workflow package: %w", err)
-	}
-	if path == "" {
-		return model.Workflow{}, nil
-	}
-	if strings.HasSuffix(strings.ToLower(path), ".json") {
-		data, readErr := os.ReadFile(path)
-		if readErr != nil {
-			return model.Workflow{}, fmt.Errorf("read workflow JSON: %w", readErr)
-		}
-		var imported model.Workflow
-		if decodeErr := json.Unmarshal(data, &imported); decodeErr != nil {
-			return model.Workflow{}, fmt.Errorf("decode workflow JSON: %w", decodeErr)
-		}
-		if validateErr := workflow.Validate(imported); validateErr != nil {
-			return model.Workflow{}, validateErr
-		}
-		if saveErr := a.store.SaveWorkflow(imported); saveErr != nil {
-			return model.Workflow{}, saveErr
-		}
-		return imported, nil
-	}
-	return workflowbundle.Import(path, a.store)
-}
-
-func (a *App) RenderReport(request model.RenderRequest) (model.RenderResult, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return model.RenderResult{}, a.initErr
-	}
-	ctx, cancel := context.WithTimeout(a.operationContext(), 8*time.Minute)
-	defer cancel()
-	return a.renderer.Render(ctx, request)
-}
-
-type queryExportFormat struct {
-	extension   string
-	title       string
-	displayName string
-	write       func(io.Writer, model.QueryResult) error
-}
-
-const maxERDiagramExportBytes = 128 << 20
-
-type erDiagramExportFormat struct {
-	extension   string
-	displayName string
-}
-
-func (a *App) SaveERDiagram(filename, contentBase64 string) (string, error) {
-	if a.initErr != nil {
-		return "", a.initErr
-	}
-	defaultFilename, format, err := parseERDiagramExportFilename(filename)
-	if err != nil {
-		return "", err
-	}
-	data, err := decodeERDiagramExport(contentBase64)
-	if err != nil {
-		return "", err
-	}
-	destination, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
-		Title:           "导出 ER 图",
-		DefaultFilename: defaultFilename,
-		Filters: []runtime.FileFilter{
-			{DisplayName: format.displayName, Pattern: "*" + format.extension},
-		},
-	})
-	if err != nil {
-		return "", fmt.Errorf("choose er diagram destination: %w", err)
-	}
-	if destination == "" {
-		return "", nil
-	}
-	if !strings.EqualFold(filepath.Ext(destination), format.extension) {
-		destination += format.extension
-	}
-	if err := os.WriteFile(destination, data, 0o644); err != nil {
-		return "", fmt.Errorf("write er diagram export: %w", err)
-	}
-	return destination, nil
-}
-
-func parseERDiagramExportFilename(raw string) (string, erDiagramExportFormat, error) {
-	name := strings.TrimSpace(filepath.Base(strings.ReplaceAll(raw, "\\", "/")))
-	name = strings.Map(func(value rune) rune {
-		if value < 32 || strings.ContainsRune(`<>:"/\|?*`, value) {
-			return '_'
-		}
-		return value
-	}, name)
-	if name == "" || name == "." {
-		name = "er-diagram.svg"
-	}
-	extension := strings.ToLower(filepath.Ext(name))
-	if extension == "" {
-		extension = ".svg"
-	}
-	format := erDiagramExportFormat{extension: extension}
-	switch extension {
-	case ".svg":
-		format.displayName = "SVG 矢量图"
-	case ".png":
-		format.displayName = "PNG 高清图片"
-	default:
-		return "", erDiagramExportFormat{}, fmt.Errorf(
-			"unsupported er diagram export extension %q",
-			extension,
-		)
-	}
-	base := strings.TrimSpace(strings.TrimSuffix(name, filepath.Ext(name)))
-	if base == "" {
-		base = "er-diagram"
-	}
-	if runes := []rune(base); len(runes) > 100 {
-		base = string(runes[:100])
-	}
-	return base + extension, format, nil
-}
-
-func decodeERDiagramExport(contentBase64 string) ([]byte, error) {
-	payload := strings.TrimSpace(contentBase64)
-	if payload == "" {
-		return nil, errors.New("er diagram export is empty")
-	}
-	if int64(len(payload)) > (maxERDiagramExportBytes*4)/3+8 {
-		return nil, fmt.Errorf(
-			"er diagram export exceeds %d bytes",
-			maxERDiagramExportBytes,
-		)
-	}
-	data, err := base64.StdEncoding.DecodeString(payload)
-	if err != nil {
-		return nil, fmt.Errorf("decode er diagram export: %w", err)
-	}
-	if len(data) == 0 {
-		return nil, errors.New("er diagram export is empty")
-	}
-	if len(data) > maxERDiagramExportBytes {
-		return nil, fmt.Errorf(
-			"er diagram export exceeds %d bytes",
-			maxERDiagramExportBytes,
-		)
-	}
-	return data, nil
-}
-
-func (a *App) ExportQueryCSV(result model.QueryResult) (string, error) {
-	return a.exportQueryResult(result, queryExportFormat{
-		extension:   ".csv",
-		title:       "导出查询结果为 CSV",
-		displayName: "CSV 文件",
-		write:       database.WriteQueryCSV,
-	})
-}
-
-func (a *App) ExportQueryParquet(result model.QueryResult) (string, error) {
-	return a.exportQueryResult(result, queryExportFormat{
-		extension:   ".parquet",
-		title:       "导出查询结果为 Parquet",
-		displayName: "Parquet 文件",
-		write:       database.WriteQueryParquet,
-	})
-}
-
-func (a *App) exportQueryResult(result model.QueryResult, format queryExportFormat) (string, error) {
-	if len(result.Columns) == 0 {
-		return "", errors.New("query result has no columns to export")
-	}
-	path, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
-		Title:           format.title,
-		DefaultFilename: "query-result-" + time.Now().Format("20060102-150405") + format.extension,
-		Filters: []runtime.FileFilter{
-			{DisplayName: format.displayName, Pattern: "*" + format.extension},
-		},
-	})
-	if err != nil {
-		return "", fmt.Errorf("choose %s output: %w", strings.TrimPrefix(format.extension, "."), err)
-	}
-	if path == "" {
-		return "", nil
-	}
-	if !strings.HasSuffix(strings.ToLower(path), format.extension) {
-		path += format.extension
-	}
-	file, err := os.Create(path)
-	if err != nil {
-		return "", fmt.Errorf("create %s output: %w", strings.TrimPrefix(format.extension, "."), err)
-	}
-	writeErr := format.write(file, result)
-	closeErr := file.Close()
-	if writeErr != nil || closeErr != nil {
-		return "", fmt.Errorf(
-			"write %s output: %w",
-			strings.TrimPrefix(format.extension, "."),
-			errors.Join(writeErr, closeErr),
-		)
-	}
-	return path, nil
-}
-
-func (a *App) RunWorkflow(request model.WorkflowRequest) (model.WorkflowResult, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return model.WorkflowResult{}, a.initErr
-	}
-	if err := a.store.SaveWorkflow(request.Workflow); err != nil {
-		return model.WorkflowResult{}, err
-	}
-	ctx, cancel := context.WithTimeout(a.operationContext(), 20*time.Minute)
-	defer cancel()
-	return a.runner.Run(ctx, request, func(event model.StepEvent) {
-		runtime.EventsEmit(a.ctx, "workflow:event", event)
-	})
-}
-
-func (a *App) OpenOutput(runID, format string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return a.initErr
-	}
-	runDir, err := a.store.RunDir(runID)
-	if err != nil {
-		return err
-	}
-	output, err := outputPath(runDir, format)
-	if err != nil {
-		return err
-	}
-	return openWithSystem(output)
-}
-
-func (a *App) SaveOutput(runID, format string) (string, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.initErr != nil {
-		return "", a.initErr
-	}
-	runDir, err := a.store.RunDir(runID)
-	if err != nil {
-		return "", err
-	}
-	source, err := outputPath(runDir, format)
-	if err != nil {
-		return "", err
-	}
-	extension := strings.ToLower(strings.TrimPrefix(filepath.Ext(source), "."))
-	destination, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
-		Title:           "保存报告文件",
-		DefaultFilename: "duckdb-report-" + runID + "." + extension,
-		Filters: []runtime.FileFilter{
-			{DisplayName: strings.ToUpper(extension) + " 文件", Pattern: "*." + extension},
-		},
-	})
-	if err != nil {
-		return "", fmt.Errorf("choose report destination: %w", err)
-	}
-	if destination == "" {
-		return "", nil
-	}
-	if !strings.EqualFold(filepath.Ext(destination), "."+extension) {
-		destination += "." + extension
-	}
-	if err := copyFile(source, destination); err != nil {
-		return "", err
-	}
-	return destination, nil
+		a.longOperationMu.Unlock()
+		a.workspaceLifecycleMu.RUnlock()
+	}, nil
 }
 
 func (a *App) previewHandler() *preview.Handler {
@@ -1128,8 +369,8 @@ func (a *App) operationContext() context.Context {
 type appWorkspaceRuntime struct {
 	store    *workspace.Store
 	database *database.Service
-	renderer *report.Renderer
-	runner   *runner.Runner
+	renderer reportService
+	runner   workflowService
 }
 
 func openWorkspaceRuntime(
@@ -1224,7 +465,10 @@ func ensureDemoData(ctx context.Context, store *workspace.Store, db *database.Se
 		return nil
 	}
 	if _, err := os.Stat(samplePath); err != nil {
-		return nil
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("inspect starter sales data: %w", err)
 	}
 	imported, err := db.Import(ctx, model.ImportRequest{
 		Path: samplePath, Table: "sales",
@@ -1317,87 +561,6 @@ func ensureExampleData(ctx context.Context, store *workspace.Store, db *database
 	return nil
 }
 
-func (a *App) ValidateWorkflow(value model.Workflow) error {
-	return workflow.Validate(value)
-}
-
-func (a *App) dataCatalogLocked() (model.DataCatalog, error) {
-	databases, err := a.database.ListDatabases(a.operationContext())
-	if err != nil {
-		return model.DataCatalog{}, err
-	}
-	tables, err := a.database.ListTables(a.operationContext())
-	if err != nil {
-		return model.DataCatalog{}, err
-	}
-	if tables == nil {
-		tables = []model.TableRef{}
-	}
-	tables = a.filterLegacySampleTables(tables)
-	if databases == nil {
-		databases = []model.DatabaseRef{}
-	}
-	sources, err := a.store.LoadSources()
-	if err != nil {
-		return model.DataCatalog{}, err
-	}
-	if sources == nil {
-		sources = []model.Source{}
-	}
-	return model.DataCatalog{
-		Databases: databases,
-		Tables:    tables,
-		Sources:   sources,
-	}, nil
-}
-
-var legacySampleTableNames = map[string]struct{}{
-	"sales":                 {},
-	"customers":             {},
-	"products":              {},
-	"orders":                {},
-	"order_items":           {},
-	"order_detail":          {},
-	"monthly_summary":       {},
-	"monthly_kpi_summary":   {},
-	"sales_summary":         {},
-	"kpi_summary":           {},
-	"region_category_pivot": {},
-	"validation_results":    {},
-	"monthly_trend":         {},
-	"product_ranking":       {},
-}
-
-func (a *App) filterLegacySampleTables(tables []model.TableRef) []model.TableRef {
-	if !a.hideLegacySampleTables() {
-		return tables
-	}
-	filtered := make([]model.TableRef, 0, len(tables))
-	for _, table := range tables {
-		if isLegacySampleTable(table.Catalog, table.Schema, table.Name) {
-			continue
-		}
-		filtered = append(filtered, table)
-	}
-	return filtered
-}
-
-func (a *App) hideLegacySampleTables() bool {
-	if a.seedData || a.store == nil {
-		return false
-	}
-	_, err := os.Stat(filepath.Join(a.store.Root, ".monthly-sales-example-v1"))
-	return err == nil
-}
-
-func isLegacySampleTable(catalog, schema, name string) bool {
-	if catalog != "workspace" || schema != "main" {
-		return false
-	}
-	_, ok := legacySampleTableNames[strings.ToLower(name)]
-	return ok
-}
-
 func (a *App) settingsInfoLocked() model.SettingsInfo {
 	settingsPath := ""
 	if a.settings != nil {
@@ -1419,22 +582,6 @@ func (a *App) settingsInfoLocked() model.SettingsInfo {
 	}
 }
 
-func outputPath(runDir, format string) (string, error) {
-	format = strings.ToLower(strings.TrimSpace(format))
-	if format != "html" && format != "pdf" {
-		return "", fmt.Errorf("unsupported report format %q", format)
-	}
-	path := filepath.Join(runDir, "report."+format)
-	info, err := os.Stat(path)
-	if err != nil {
-		return "", fmt.Errorf("report %s output was not found: %w", format, err)
-	}
-	if info.IsDir() {
-		return "", errors.New("report output is a directory")
-	}
-	return path, nil
-}
-
 func openWithSystem(path string) error {
 	var command *exec.Cmd
 	switch goruntime.GOOS {
@@ -1448,26 +595,6 @@ func openWithSystem(path string) error {
 	output, err := command.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("open with system application: %w: %s", err, strings.TrimSpace(string(output)))
-	}
-	return nil
-}
-
-func copyFile(source, destination string) error {
-	input, err := os.Open(source)
-	if err != nil {
-		return fmt.Errorf("open report output: %w", err)
-	}
-	defer input.Close()
-	output, err := os.Create(destination)
-	if err != nil {
-		return fmt.Errorf("create report destination: %w", err)
-	}
-	if _, err := io.Copy(output, input); err != nil {
-		output.Close()
-		return fmt.Errorf("copy report output: %w", err)
-	}
-	if err := output.Close(); err != nil {
-		return fmt.Errorf("close report destination: %w", err)
 	}
 	return nil
 }

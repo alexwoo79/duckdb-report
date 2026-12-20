@@ -44,6 +44,10 @@ func safeIDPattern(value string) bool {
 	return true
 }
 
+// Manager coordinates persisted share definitions, isolated data snapshots,
+// recipient access links, and the embedded read-only HTTP server. It is safe
+// for concurrent use. If workspace or state initialization fails, the error is
+// retained and returned by methods that require the manager to be ready.
 type Manager struct {
 	mu              sync.Mutex
 	dataMu          sync.RWMutex
@@ -73,6 +77,10 @@ type Manager struct {
 	stateListener   func(model.ShareState)
 }
 
+// New creates a share Manager backed by store and database and loads persisted
+// share state and recipient-token encryption material from the workspace. A nil
+// store or initialization failure is retained and reported by later operations
+// instead of panicking.
 func New(store *workspace.Store, database *database.Service) *Manager {
 	manager := &Manager{
 		store:           store,
@@ -97,12 +105,19 @@ func New(store *workspace.Store, database *database.Service) *Manager {
 	return manager
 }
 
+// SetStateListener replaces the callback invoked when Manager publishes a state
+// update, such as after Start, Stop, SaveShare, RefreshShareData, DeleteShare,
+// DeleteRecipient, DeleteInactiveRecipients, RestoreRecipient, or
+// SetShareEnabled. The callback runs synchronously outside the manager mutex;
+// passing nil removes it.
 func (m *Manager) SetStateListener(listener func(model.ShareState)) {
 	m.mu.Lock()
 	m.stateListener = listener
 	m.mu.Unlock()
 }
 
+// State returns a snapshot of the service status, bound address and port,
+// available interfaces, recent error, and configured shares.
 func (m *Manager) State() model.ShareState {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -157,6 +172,11 @@ func (m *Manager) emitState() {
 	listener(state)
 }
 
+// Start binds the sharing server to a currently available LAN interface and
+// begins serving read-only content. A zero port uses the default 41735, and
+// explicit ports must be between 1024 and 65535. Start rejects an already
+// running service, persists the selected bind settings, and monitors the
+// interface so the server stops if the address disappears.
 func (m *Manager) Start(ctx context.Context, request model.ShareServiceStartRequest) (model.ShareState, error) {
 	m.mu.Lock()
 	if m.initErr != nil {
@@ -258,10 +278,16 @@ func (m *Manager) Start(ctx context.Context, request model.ShareServiceStartRequ
 	return m.State(), nil
 }
 
+// Stop gracefully shuts down the sharing server, waiting for active requests
+// until ctx is done. It is a no-op when the service is already stopped and
+// returns the shutdown error if the listener does not stop cleanly.
 func (m *Manager) Stop(ctx context.Context) error {
 	return m.stop(ctx, "")
 }
 
+// Close stops the sharing server using a background shutdown timeout of three
+// seconds and discards the shutdown error. It is intended for application
+// cleanup paths such as deferred calls.
 func (m *Manager) Close() {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -344,6 +370,13 @@ func (m *Manager) monitorInterface(address string, stopCh <-chan struct{}) {
 	}
 }
 
+// SaveShare creates or updates a share. A share must include a rendered report
+// run, at least one dataset, or at least one saved query. When data is selected,
+// SaveShare snapshots the active workspace database and materializes an
+// isolated copy for the share. Setting PasswordEnabled to false removes any
+// password; enabling it with an empty password preserves an existing password,
+// while a non-empty value replaces the stored hash. An empty ID creates a new
+// share.
 func (m *Manager) SaveShare(ctx context.Context, request model.SaveShareRequest) (model.Share, error) {
 	m.mu.Lock()
 	if m.initErr != nil {
@@ -521,6 +554,9 @@ func (m *Manager) SaveShare(ctx context.Context, request model.SaveShareRequest)
 	return view, nil
 }
 
+// RefreshShareData snapshots the active workspace database and rebuilds the
+// share's selected datasets and query snapshot, preserving the share's report,
+// name, password, and recipient records. The updated share is returned.
 func (m *Manager) RefreshShareData(ctx context.Context, id string) (model.Share, error) {
 	if err := m.refreshShare(ctx, strings.TrimSpace(id)); err != nil {
 		return model.Share{}, err
@@ -535,6 +571,8 @@ func (m *Manager) RefreshShareData(ctx context.Context, id string) (model.Share,
 	return m.shareViewLocked(record), nil
 }
 
+// DeleteShare removes a share definition and deletes its generated snapshot
+// data. It returns an error when the share does not exist.
 func (m *Manager) DeleteShare(id string) error {
 	id = strings.TrimSpace(id)
 	m.dataMu.Lock()
@@ -561,6 +599,10 @@ func (m *Manager) DeleteShare(id string) error {
 	return nil
 }
 
+// AddRecipient creates a personal access link for a share and returns its URL
+// and restrictions. The sharing service must be running. Names are limited to
+// 60 characters, ExpiresAt must be an RFC3339 timestamp more than one minute in
+// the future, and AllowedCIDRs must contain valid network ranges.
 func (m *Manager) AddRecipient(request model.AddShareRecipientRequest) (model.ShareRecipientLink, error) {
 	name := strings.TrimSpace(request.Name)
 	if name == "" {
@@ -625,6 +667,10 @@ func (m *Manager) AddRecipient(request model.AddShareRecipientRequest) (model.Sh
 	return publicRecipientLink(baseURL, record.ID, recipientID, name, token, expiresAt, allowed), nil
 }
 
+// GetRecipientLink returns the personal access URL for a recipient, using the
+// live bind address when running or the last configured interface and port
+// otherwise. It returns an error for missing, revoked, expired, or unrecoverable
+// links.
 func (m *Manager) GetRecipientLink(shareID, recipientID string) (model.ShareRecipientLink, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -672,6 +718,9 @@ func (m *Manager) GetRecipientLink(shareID, recipientID string) (model.ShareReci
 	return model.ShareRecipientLink{}, errors.New("接收人链接不存在")
 }
 
+// RotateRecipientToken replaces an active recipient's access token and returns
+// the new personal URL. The previous URL stops working. Revoked, expired, or
+// missing recipients return an error.
 func (m *Manager) RotateRecipientToken(shareID, recipientID string) (model.ShareRecipientLink, error) {
 	token, err := newToken()
 	if err != nil {
@@ -730,6 +779,8 @@ func (m *Manager) RotateRecipientToken(shareID, recipientID string) (model.Share
 	return model.ShareRecipientLink{}, errors.New("接收人链接不存在")
 }
 
+// DeleteRecipient removes a revoked or expired recipient record. Active links
+// must be revoked before deletion.
 func (m *Manager) DeleteRecipient(shareID, recipientID string) error {
 	shareID = strings.TrimSpace(shareID)
 	recipientID = strings.TrimSpace(recipientID)
@@ -766,6 +817,8 @@ func (m *Manager) DeleteRecipient(shareID, recipientID string) error {
 	return nil
 }
 
+// DeleteInactiveRecipients removes all revoked and expired recipients from a
+// share and returns the number of records removed.
 func (m *Manager) DeleteInactiveRecipients(shareID string) (int, error) {
 	shareID = strings.TrimSpace(shareID)
 	m.mu.Lock()
@@ -800,6 +853,9 @@ func (m *Manager) DeleteInactiveRecipients(shareID string) (int, error) {
 	return removed, nil
 }
 
+// RestoreRecipient clears the revocation state of an unexpired recipient link.
+// Restoring an active link is a no-op; expired or missing links return an
+// error.
 func (m *Manager) RestoreRecipient(shareID, recipientID string) error {
 	shareID = strings.TrimSpace(shareID)
 	recipientID = strings.TrimSpace(recipientID)
@@ -843,6 +899,9 @@ func (m *Manager) RestoreRecipient(shareID, recipientID string) error {
 	return errors.New("接收人链接不存在")
 }
 
+// SetShareEnabled enables or disables access to a share without deleting its
+// report, datasets, queries, or recipient records. Calling it with the current
+// state is a no-op.
 func (m *Manager) SetShareEnabled(shareID string, enabled bool) error {
 	shareID = strings.TrimSpace(shareID)
 	m.mu.Lock()
@@ -870,6 +929,9 @@ func (m *Manager) SetShareEnabled(shareID string, enabled bool) error {
 	return nil
 }
 
+// RevokeRecipient revokes a recipient link without deleting its records. The
+// operation is idempotent and returns an error only when the share or recipient
+// does not exist or persistence fails.
 func (m *Manager) RevokeRecipient(request model.RevokeShareRecipientRequest) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -21,6 +21,9 @@ type pendingFileEvent struct {
 	updatedAt time.Time
 }
 
+// FileWatcher watches SQL files, QMD templates, and report artifacts under a
+// workspace and emits debounced change events. Call [FileWatcher.Close] when
+// the watcher is no longer needed.
 type FileWatcher struct {
 	root         string
 	sqlRoot      string
@@ -32,6 +35,10 @@ type FileWatcher struct {
 	closeOnce    sync.Once
 }
 
+// NewFileWatcher starts watching root and the recursive SQL, template, and runs
+// subtrees. Missing subtrees are ignored and added if they appear later. The
+// watcher emits events after a short debounce interval and buffers up to 64
+// pending events.
 func NewFileWatcher(root, sqlRoot, templateRoot, runsRoot string) (*FileWatcher, error) {
 	native, err := fsnotify.NewWatcher()
 	if err != nil {
@@ -60,10 +67,16 @@ func NewFileWatcher(root, sqlRoot, templateRoot, runsRoot string) (*FileWatcher,
 	return watcher, nil
 }
 
+// Events returns the channel on which debounced workspace file events are
+// delivered. The channel is closed when the watcher stops. Callers must not
+// close it.
 func (w *FileWatcher) Events() <-chan model.WorkspaceFileEvent {
 	return w.events
 }
 
+// Close stops the watcher and releases its filesystem resources. It is
+// idempotent; the first call returns any error from closing the underlying
+// watch mechanism.
 func (w *FileWatcher) Close() error {
 	var closeErr error
 	w.closeOnce.Do(func() {

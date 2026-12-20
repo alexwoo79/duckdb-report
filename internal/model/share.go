@@ -1,16 +1,20 @@
 package model
 
+// ShareColumn describes one column exposed by a shared dataset.
 type ShareColumn struct {
 	Name     string `json:"name"`
 	Type     string `json:"type"`
 	Nullable bool   `json:"nullable"`
 }
 
+// ShareDatasetSelection chooses a table or view to include in a share.
 type ShareDatasetSelection struct {
 	Schema string `json:"schema"`
 	Name   string `json:"name"`
 }
 
+// ShareDatasetCandidate describes a table or view available for sharing from a
+// report run or workspace snapshot.
 type ShareDatasetCandidate struct {
 	Schema  string        `json:"schema"`
 	Name    string        `json:"name"`
@@ -18,6 +22,8 @@ type ShareDatasetCandidate struct {
 	Columns []ShareColumn `json:"columns"`
 }
 
+// ShareSourceInfo describes the report and data snapshot from which a share can
+// be created, together with its available datasets.
 type ShareSourceInfo struct {
 	RunID            string                  `json:"runId"`
 	ReportFile       string                  `json:"reportFile"`
@@ -26,6 +32,7 @@ type ShareSourceInfo struct {
 	Datasets         []ShareDatasetCandidate `json:"datasets"`
 }
 
+// ShareDataset is a materialized table or view exposed through a share.
 type ShareDataset struct {
 	ID      string        `json:"id"`
 	Label   string        `json:"label"`
@@ -34,6 +41,8 @@ type ShareDataset struct {
 	Columns []ShareColumn `json:"columns"`
 }
 
+// ShareQuery is a saved read-only query exposed to share recipients with
+// declared parameters and a row limit.
 type ShareQuery struct {
 	ID          string               `json:"id"`
 	Name        string               `json:"name"`
@@ -42,6 +51,8 @@ type ShareQuery struct {
 	MaxRows     int                  `json:"maxRows"`
 }
 
+// ShareRecipient describes one recipient link, including its expiry, network
+// restrictions, revocation state, and whether its access link is recoverable.
 type ShareRecipient struct {
 	ID           string   `json:"id"`
 	Name         string   `json:"name"`
@@ -53,6 +64,9 @@ type ShareRecipient struct {
 	Recoverable  bool     `json:"recoverable"`
 }
 
+// Share is a persisted read-only sharing configuration for a report run or
+// workspace snapshot, including its exposed datasets, queries, and recipient
+// links.
 type Share struct {
 	ID                string           `json:"id"`
 	Name              string           `json:"name"`
@@ -69,12 +83,16 @@ type Share struct {
 	DataUpdatedAt     string           `json:"dataUpdatedAt"`
 }
 
+// ShareInterface describes a local network interface available for binding the
+// sharing server.
 type ShareInterface struct {
 	Name    string `json:"name"`
 	Address string `json:"address"`
 	Label   string `json:"label"`
 }
 
+// ShareState reports the live sharing server configuration, bound address,
+// interfaces, recent error, and configured shares.
 type ShareState struct {
 	Running          bool             `json:"running"`
 	BindIP           string           `json:"bindIp"`
@@ -88,11 +106,14 @@ type ShareState struct {
 	Shares           []Share          `json:"shares"`
 }
 
+// ShareServiceStartRequest selects the network interface and port used to start
+// the local sharing server.
 type ShareServiceStartRequest struct {
 	InterfaceAddress string `json:"interfaceAddress"`
 	Port             int    `json:"port"`
 }
 
+// SaveShareRequest creates or updates a share and optionally sets its password.
 type SaveShareRequest struct {
 	ID              string                  `json:"id"`
 	Name            string                  `json:"name"`
@@ -103,6 +124,7 @@ type SaveShareRequest struct {
 	QueryIDs        []string                `json:"queryIds"`
 }
 
+// AddShareRecipientRequest creates a personal access link for a share.
 type AddShareRecipientRequest struct {
 	ShareID      string   `json:"shareId"`
 	Name         string   `json:"name"`
@@ -110,6 +132,8 @@ type AddShareRecipientRequest struct {
 	AllowedCIDRs []string `json:"allowedCidrs"`
 }
 
+// ShareRecipientLink contains a recipient's personal share URL and access
+// restrictions.
 type ShareRecipientLink struct {
 	ShareID      string   `json:"shareId"`
 	RecipientID  string   `json:"recipientId"`
@@ -119,11 +143,13 @@ type ShareRecipientLink struct {
 	AllowedCIDRs []string `json:"allowedCidrs"`
 }
 
+// RevokeShareRecipientRequest identifies a recipient link to revoke.
 type RevokeShareRecipientRequest struct {
 	ShareID     string `json:"shareId"`
 	RecipientID string `json:"recipientId"`
 }
 
+// DeleteShareRequest identifies a share to remove.
 type DeleteShareRequest struct {
 	ShareID string `json:"shareId"`
 }

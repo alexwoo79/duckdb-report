@@ -45,6 +45,39 @@ import type {
 } from "./types";
 import appIcon from "./assets/images/app-icon.svg";
 import { extractSQLParameters } from "./sqlParameters";
+import { buildDatabaseTree } from "./workbench/databaseTree";
+import {
+  formatBytes,
+  formatReleaseDate,
+  friendlyUpdateError,
+  releaseVersion,
+  templateSupportsPDF,
+} from "./workbench/formatting";
+import {
+  analysisFlowSteps,
+  newQMDContent,
+  presetTypeOptions,
+  themeOptions,
+  uiFontSizeOptions,
+  type AssetDatabaseNode,
+  type AssetSchemaNode,
+  type LogEntry,
+  type StepState,
+  type ThemeName,
+} from "./workbench/model";
+import {
+  loadSidebarWidth,
+  loadTreeExpansion,
+  sidebarWidthStorageKey,
+  treeExpansionStorageKey,
+} from "./workbench/storage";
+import {
+  clone,
+  defaultPreset,
+  presetIcon,
+  presetTypeLabel,
+  stepKindForPreset,
+} from "./workbench/workflow";
 
 const SqlEditor = defineAsyncComponent(() => import("./components/SqlEditor.vue"));
 const QmdEditor = defineAsyncComponent(() => import("./components/QmdEditor.vue"));
@@ -57,26 +90,6 @@ const QueryPagesPage = defineAsyncComponent(
 const SharePage = defineAsyncComponent(
   () => import("./components/SharePage.vue"),
 );
-
-interface LogEntry {
-  time: string;
-  level: "info" | "success" | "error";
-  text: string;
-}
-
-interface StepState {
-  status: "idle" | "running" | "success" | "error";
-  message: string;
-  duration: number;
-}
-
-const themeOptions = [
-  { id: "dark", label: "石墨", description: "低干扰，适合长时间分析" },
-  { id: "light", label: "明亮", description: "清晰通透，适合展示" },
-  { id: "abyss", label: "深海", description: "冷调深蓝，适合夜间分析" },
-  { id: "paper", label: "暖纸", description: "柔和暖色，适合文档阅读" },
-] as const;
-type ThemeName = (typeof themeOptions)[number]["id"];
 
 const loading = ref(true);
 const fatalError = ref("");
@@ -148,7 +161,6 @@ const sqlEditorCollapsed = ref(false);
 const sqlResultCollapsed = ref(false);
 const reportEditorCollapsed = ref(false);
 const reportPreviewCollapsed = ref(false);
-const sidebarWidthStorageKey = "duckdb-report-sidebar-width";
 const sidebarWidth = ref(loadSidebarWidth());
 const sqlSplitRef = ref<HTMLElement | null>(null);
 const reportSplitRef = ref<HTMLElement | null>(null);
@@ -164,26 +176,6 @@ let stopWorkspaceFileEvents: (() => void) | undefined;
 const sqlDisplayName = computed(
   () => selectedSQL.value || "临时查询（未保存）",
 );
-const newQMDContent = `---
-title: "{{title}}"
-subtitle: "Quarto 分析报告"
-date: today
-lang: zh-CN
-format:
-  html:
-    toc: true
-    embed-resources: true
-execute:
-  echo: false
-  warning: false
-  message: false
----
-
-## 分析说明
-
-在新的 QMD 文件中编写报告内容。
-`;
-
 const importOpen = ref(false);
 const importPath = ref("");
 const importKind = ref("csv");
@@ -199,157 +191,21 @@ const presetDraft = ref<Preset | null>(null);
 const presetOriginalID = ref("");
 const presetParamRows = ref<Array<{ key: string; value: string }>>([]);
 const presetIsNew = ref(false);
-const presetTypeOptions: Array<{ value: PresetType; label: string }> = [
-  { value: "datasource", label: "数据源" },
-  { value: "sqlset", label: "SQL 参数集" },
-  { value: "report", label: "报告模板" },
-  { value: "output", label: "输出配置" },
-];
-const uiFontSizeOptions = [
-  { value: 11, label: "小" },
-  { value: 13, label: "标准" },
-  { value: 15, label: "大" },
-  { value: 17, label: "特大" },
-];
-
-interface AssetSchemaNode {
-  name: string;
-  tables: TableRef[];
-}
-
-interface AssetDatabaseNode {
-  database: DatabaseRef;
-  schemas: AssetSchemaNode[];
-  tableCount: number;
-}
-
-const treeExpansionStorageKey = "duckdb-report-database-tree-expansion";
-
-function loadSidebarWidth(): number {
-  const value = Number(localStorage.getItem(sidebarWidthStorageKey));
-  return Number.isFinite(value) && value >= 240 ? value : 264;
-}
-
 function clampSidebarWidth(width: number): number {
   const inspectorWidth = inspectorOpen.value ? 294 : 0;
   const available = window.innerWidth - 72 - inspectorWidth - 420;
   return Math.round(Math.min(Math.max(240, available), 640, Math.max(240, width)));
 }
 
-function loadTreeExpansion(): Record<string, boolean> {
-  try {
-    const value = JSON.parse(localStorage.getItem(treeExpansionStorageKey) ?? "{}");
-    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-    return value as Record<string, boolean>;
-  } catch {
-    return {};
-  }
-}
-
 const expandedTreeNodes = ref<Record<string, boolean>>(loadTreeExpansion());
 
-const databaseTree = computed<AssetDatabaseNode[]>(() => {
-  const query = sqlFilter.value.trim().toLocaleLowerCase();
-  const databases = new Map<string, AssetDatabaseNode>();
-
-  for (const database of state.value?.databases ?? []) {
-    databases.set(database.name, {
-      database,
-      schemas: [],
-      tableCount: 0,
-    });
-  }
-
-  const schemaMaps = new Map<string, Map<string, AssetSchemaNode>>();
-  for (const table of tables.value) {
-    let databaseNode = databases.get(table.catalog);
-    if (!databaseNode) {
-      databaseNode = {
-        database: {
-          name: table.catalog,
-          path: "",
-          type: "catalog",
-          readOnly: false,
-          isCurrent: table.catalog === "workspace",
-        },
-        schemas: [],
-        tableCount: 0,
-      };
-      databases.set(table.catalog, databaseNode);
-    }
-    let schemaMap = schemaMaps.get(table.catalog);
-    if (!schemaMap) {
-      schemaMap = new Map();
-      schemaMaps.set(table.catalog, schemaMap);
-    }
-    let schemaNode = schemaMap.get(table.schema);
-    if (!schemaNode) {
-      schemaNode = { name: table.schema, tables: [] };
-      schemaMap.set(table.schema, schemaNode);
-      databaseNode.schemas.push(schemaNode);
-    }
-    schemaNode.tables.push(table);
-    databaseNode.tableCount += 1;
-  }
-
-  const result = [...databases.values()]
-    .map((databaseNode) => {
-      databaseNode.schemas.sort((left, right) => {
-        if ((left.name === "main") !== (right.name === "main")) {
-          return left.name === "main" ? -1 : 1;
-        }
-        return left.name.localeCompare(right.name, "zh-CN");
-      });
-      for (const schema of databaseNode.schemas) {
-        schema.tables.sort((left, right) =>
-          left.name.localeCompare(right.name, "zh-CN", {
-            numeric: true,
-            sensitivity: "base",
-          }),
-        );
-      }
-      if (!query) return databaseNode;
-
-      const databaseText = [
-        databaseNode.database.name,
-        databaseNode.database.path,
-        databaseNode.database.type,
-      ]
-        .join(" ")
-        .toLocaleLowerCase();
-      if (databaseText.includes(query)) return databaseNode;
-
-      const matchingSchemas = databaseNode.schemas
-        .map((schema) => {
-          if (schema.name.toLocaleLowerCase().includes(query)) return schema;
-          const matchingTables = schema.tables.filter((table) =>
-            `${schema.name}.${table.name}`.toLocaleLowerCase().includes(query),
-          );
-          return matchingTables.length > 0
-            ? { ...schema, tables: matchingTables }
-            : null;
-        })
-        .filter((schema): schema is AssetSchemaNode => schema !== null);
-      if (matchingSchemas.length === 0) return null;
-      return {
-        ...databaseNode,
-        schemas: matchingSchemas,
-        tableCount: matchingSchemas.reduce(
-          (total, schema) => total + schema.tables.length,
-          0,
-        ),
-      };
-    })
-    .filter((databaseNode): databaseNode is AssetDatabaseNode => databaseNode !== null)
-    .sort((left, right) => {
-      if (left.database.isCurrent !== right.database.isCurrent) {
-        return left.database.isCurrent ? -1 : 1;
-      }
-      return left.database.name.localeCompare(right.database.name, "zh-CN");
-    });
-
-  return result;
-});
+const databaseTree = computed(() =>
+  buildDatabaseTree(
+    state.value?.databases ?? [],
+    tables.value,
+    sqlFilter.value.trim().toLocaleLowerCase(),
+  ),
+);
 
 function databaseNodeKey(database: DatabaseRef): string {
   return `database:${database.name}`;
@@ -539,43 +395,6 @@ const latestRun = computed(() => runs.value[0] ?? null);
 const brandPrimary = computed(
   () => state.value?.settings.displayName || "DuckDB Report Studio",
 );
-const analysisFlowSteps: Array<{
-  number: string;
-  view: ViewName;
-  title: string;
-  description: string;
-}> = [
-  {
-    number: "01",
-    view: "data",
-    title: "导入与检查数据",
-    description: "导入 CSV / Excel 或连接数据库，在表编辑器中检查字段、结构与数据。",
-  },
-  {
-    number: "02",
-    view: "sql",
-    title: "SQL 分析",
-    description: "运行只读查询并沉淀结果表，逐步核查数据口径与质量问题。",
-  },
-  {
-    number: "03",
-    view: "report",
-    title: "生成报告",
-    description: "在 QMD 中编排分析内容，渲染可复用的 HTML 或 PDF 报告。",
-  },
-  {
-    number: "04",
-    view: "query",
-    title: "参数化查询",
-    description: "保存只读 SELECT / WITH 页面，按参数重复执行下钻查询。",
-  },
-  {
-    number: "05",
-    view: "share",
-    title: "局域网分享",
-    description: "发布报告、数据表和参数化查询，管理接收人与访问链接。",
-  },
-];
 const activeDocumentLabel = computed(() => {
   if (activeView.value === "report") return selectedTemplate.value || "临时报告";
   if (activeView.value === "sql") return selectedSQL.value || "临时 SQL";
@@ -623,62 +442,12 @@ const updateProgressLabel = computed(() => {
   }
 });
 
-function clone<T>(value: T): T {
-  // Workflow models are plain JSON data; JSON cloning also unwraps Vue proxies.
-  return JSON.parse(JSON.stringify(value)) as T;
-}
-
 function currentStepState(step: WorkflowStep): StepState {
   return stepStates[step.id] ?? { status: "idle", message: "", duration: 0 };
 }
 
 function presetFor(step: WorkflowStep): Preset | undefined {
   return presets.value.find((preset) => preset.id === step.presetId);
-}
-
-function presetIcon(type: PresetType): string {
-  if (type === "datasource") return "database";
-  if (type === "sqlset") return "terminal";
-  if (type === "report") return "report";
-  return "file";
-}
-
-function presetTypeLabel(type: PresetType): string {
-  return {
-    datasource: "数据源",
-    sqlset: "SQL",
-    report: "报告",
-    output: "输出",
-  }[type];
-}
-
-function stepKindForPreset(preset: Preset): WorkflowStep["kind"] {
-  if (preset.type === "datasource") return "import";
-  if (preset.type === "report") return "render";
-  if (preset.type === "output") return "export";
-  return "sql";
-}
-
-function defaultPreset(type: PresetType): Preset {
-  const params: Record<PresetType, Record<string, string>> = {
-    datasource: { kind: "csv", path: "", table: "" },
-    sqlset: { mode: "file", file: "", inline_sql: "", query_file: "", limit: "500" },
-    report: { template: "", format: "html", query: "" },
-    output: {
-      filename: "report-package",
-      directory: "exports",
-      include_report: "true",
-      include_database: "true",
-      include_source: "true",
-    },
-  };
-  return {
-    id: `${type}-${Date.now().toString(36)}`,
-    type,
-    name: "新 Preset",
-    description: "",
-    params: clone(params[type]),
-  };
 }
 
 function syncPresetParamRows() {
@@ -1816,53 +1585,6 @@ function renderReportFromEditor(format: "html" | "pdf", content: string) {
   void renderReport(format, content);
 }
 
-function templateSupportsPDF(content: string): boolean {
-  const lines = content.replace(/\r\n?/g, "\n").replace(/^\uFEFF/, "").split("\n");
-  if (lines.length < 3 || lines[0]?.trim() !== "---") return false;
-
-  const frontMatterEnd = lines.findIndex(
-    (line, index) => index > 0 && line.trim() === "---",
-  );
-  if (frontMatterEnd < 0) return false;
-
-  let formatIndent = -1;
-  let formatChildIndent = -1;
-  for (let index = 1; index < frontMatterEnd; index += 1) {
-    const line = lines[index] ?? "";
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-
-    const indent = line.length - line.trimStart().length;
-    if (formatIndent < 0) {
-      const separator = trimmed.indexOf(":");
-      if (separator < 0 || trimmed.slice(0, separator).trim() !== "format") {
-        continue;
-      }
-      if (outputFormatsContainPDF(trimmed.slice(separator + 1))) return true;
-      formatIndent = indent;
-      continue;
-    }
-
-    if (indent <= formatIndent) break;
-    if (formatChildIndent < 0) formatChildIndent = indent;
-    if (
-      indent === formatChildIndent &&
-      outputFormatsContainPDF(trimmed)
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function outputFormatsContainPDF(value: string): boolean {
-  return value
-    .replace(/[\[\]{},'"]/g, " ")
-    .split(/\s+/)
-    .map((field) => field.toLowerCase().replace(/^[-:]+|[-:]+$/g, ""))
-    .some((field) => field === "pdf" || field === "typst");
-}
-
 async function saveTemplate(contentOverride?: string) {
   const content = contentOverride ?? currentReportContent();
   if (
@@ -1971,68 +1693,6 @@ async function saveSettings() {
   } finally {
     settingsBusy.value = false;
   }
-}
-
-function releaseVersion(value: string | undefined): string {
-  if (!value) return "未知";
-  return value.startsWith("v") ? value : `v${value}`;
-}
-
-function formatBytes(value: number): string {
-  if (!Number.isFinite(value) || value < 0) return "大小未知";
-  if (value === 0) return "0 B";
-  if (value >= 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MB`;
-  if (value >= 1024) return `${Math.round(value / 1024)} KB`;
-  return `${value} B`;
-}
-
-function formatReleaseDate(value: string): string {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat("zh-CN", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(date);
-}
-
-function friendlyUpdateError(
-  error: unknown,
-  action: "check" | "download",
-): string {
-  const message = errorMessage(error).toLowerCase();
-  if (message.includes("checksum")) {
-    return "更新包校验失败，请重新下载。";
-  }
-  if (
-    message.includes("has no package") ||
-    message.includes("checksums are not available")
-  ) {
-    return "当前版本暂无可用的安装包，请前往 Release 页面手动下载。";
-  }
-  if (
-    message.includes("timeout") ||
-    message.includes("deadline exceeded") ||
-    message.includes("timed out")
-  ) {
-    return "更新服务器响应超时，请检查网络后重试。";
-  }
-  if (
-    message.includes("no such host") ||
-    message.includes("connection") ||
-    message.includes("network is unreachable") ||
-    message.includes("networkerror") ||
-    message.includes("tls") ||
-    message.includes("proxy") ||
-    message.includes("github") ||
-    message.includes("http 5")
-  ) {
-    return "无法连接更新服务器，请检查网络或代理设置后重试。";
-  }
-  return action === "check"
-    ? "检查更新失败，请稍后重试。"
-    : "下载更新失败，请稍后重试。";
 }
 
 async function checkForUpdates(showFeedback = true) {

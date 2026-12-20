@@ -19,6 +19,7 @@ var (
 	namedTable       = regexp.MustCompile(`\{\{\s*table_([a-zA-Z0-9_.-]+)\s*\}\}`)
 )
 
+// ScriptRequirements describes executable script runtimes required by a report.
 type ScriptRequirements struct {
 	NeedsR      bool `json:"needsR"`
 	NeedsPython bool `json:"needsPython"`
@@ -169,6 +170,8 @@ func mergePathEntries(current string, preferred []string) string {
 	return strings.Join(entries, string(os.PathListSeparator))
 }
 
+// DetectRequirements scans content for R and Python fenced code chunks. It only
+// detects declared chunk headers and does not verify that the runtimes exist.
 func DetectRequirements(content string) ScriptRequirements {
 	return ScriptRequirements{
 		NeedsR:      rCodeChunk.MatchString(content),

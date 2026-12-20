@@ -1,3 +1,5 @@
+// Package runner executes workflow steps sequentially, including data import,
+// SQL analysis, Quarto rendering, and portable report export.
 package runner
 
 import (
@@ -19,18 +21,30 @@ import (
 	"github.com/alexwoo79/duckdb-report/internal/workspace"
 )
 
+// EventSink receives step lifecycle events during a workflow run. Sinks are
+// called synchronously by [Runner.Run] and may be nil.
 type EventSink func(model.StepEvent)
 
+// Runner executes validated workflows against a workspace store, database
+// service, and report renderer. It does not own those dependencies and does not
+// coordinate concurrent runs; callers should serialize workspace mutations.
 type Runner struct {
 	store    *workspace.Store
 	database *database.Service
 	renderer *report.Renderer
 }
 
+// New creates a Runner from the workspace, database, and report services.
 func New(store *workspace.Store, database *database.Service, renderer *report.Renderer) *Runner {
 	return &Runner{store: store, database: database, renderer: renderer}
 }
 
+// Run validates request.Workflow, creates a run directory and workflow.log, and
+// executes enabled steps in order. Each step receives a seven-minute timeout
+// derived from ctx, and emit receives running, success, and error events.
+// Execution stops at the first failing step and returns the partial
+// [model.WorkflowResult] together with the wrapped error. Disabled steps are
+// skipped without emitting events.
 func (r *Runner) Run(ctx context.Context, request model.WorkflowRequest, emit EventSink) (model.WorkflowResult, error) {
 	if err := workflow.Validate(request.Workflow); err != nil {
 		return model.WorkflowResult{}, err
