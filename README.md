@@ -137,6 +137,10 @@ workspace.format.json 工作区格式版本与迁移元数据
 - [Excel Config Extractor Skill](skill/excel-config-extractor/SKILL.md)：复杂 Excel 只读探查、
   YAML 定位规则、跨工作簿提取、行级比对、合计校验和可复跑 R 批处理。它是专项工具，
   仅在用户明确提出复杂 Excel 特定收集或检查需求时调用；普通表格仍用 DuckDB/pandas/Polars。
+- [Excel Config Extractor Go Skill](skill/excel-config-extractor-go/SKILL.md)：同一
+  YAML 配置契约的 Go CLI + `excelize` 实现，提供 `inspect`、`validate`、`extract`
+  子命令，适用于需要单二进制分发和跨平台批处理的场景；与 R 版的逐项对比见
+  [go-vs-r-comparison.md](skill/excel-config-extractor-go/references/go-vs-r-comparison.md)。
 
 SQL 负责可信数据准备与结果底座，R/Python 在必要时承担复杂分析与模型验证。CLI、桌面
 应用和 Skill 共享同一套工作区契约；Agent 优先调用 `duckdb-report-cli`，创建或修改查询页、

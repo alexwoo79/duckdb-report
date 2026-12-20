@@ -42,3 +42,5 @@
   workspaces migrate sequentially, and newer unsupported formats are rejected.
 - Companion agent skill:
   https://github.com/alexwoo79/skills_plugins/tree/main/codex-skills/duckdb-sql-analytics
+- Go Excel config extractor skill: `skill/excel-config-extractor-go` implements
+  `inspect`, `validate`, and `extract` with Cobra and `excelize`.
