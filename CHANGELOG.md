@@ -1,18 +1,29 @@
 # Changelog
 
-## Unreleased
+## v3.1.0 - 2026-12-21
 
 ### Added
 
 - Record workspace compatibility in `workspace.format.json` and migrate legacy
   workspaces sequentially; reject workspaces written by newer application
   versions instead of modifying them.
+- Add full-viewport ER diagram editing with `Esc` exit, layer-aware node
+  snapping and alignment, and draggable/keyboard-adjustable edge bends that are
+  preserved in staged layouts and SVG/PNG exports.
+- Add a “当前表 / 全库” switch inside the field-relationship diagram so users can
+  view only the selected table's direct physical foreign keys or all physical
+  foreign-key relationships in the current database.
 
 ### Changed
 
 - Keep short UI requests responsive while long-running report renders and
   workflows execute, while still waiting for active work before switching
   workspaces or closing the previous DuckDB connection.
+- Give the ER diagram canvas more usable space with automatic layer alignment,
+  alignment guides, and one-click restoration of automatic edge routing.
+- Use compact 36px table headers in field-relationship views, align SVG and PNG
+  export typography with deterministic font weights, and use the same card
+  surface for light-theme export headers and bodies.
 
 ## v3.0.2 - 2026-12-19
 
