@@ -1,10 +1,19 @@
 import type { TableRef, TableRelation } from "../types";
 
 export type Point = { x: number; y: number };
+export type EdgeRouteOverride = {
+  /**
+   * 人工调整后的主折线位置：
+   * - 横向路由/自环：中央竖直段的 x 坐标；
+   * - 纵向路由：中央水平段的 y 坐标。
+   */
+  channel: number;
+};
 export type StoredLayoutSnapshot = {
   version: 1;
   signature: string;
   nodePositions: Record<string, Point>;
+  edgeRoutes?: Record<string, EdgeRouteOverride>;
   zoom: number;
   panX: number;
   panY: number;
@@ -65,12 +74,23 @@ export type BaseEdge = {
   colorKey: EdgeColorKey;
 };
 
+export type EdgeBendControl = {
+  axis: "x" | "y";
+  channel: number;
+  defaultChannel: number;
+  min: number;
+  max: number;
+};
+
 export type LayoutEdge = BaseEdge & {
   source: LayoutNode;
   target: LayoutNode;
+  points: Point[];
   path: string;
   labelX: number;
   labelY: number;
+  bend: EdgeBendControl | null;
+  routeOverridden: boolean;
   highlighted: boolean;
   dimmed: boolean;
 };
@@ -88,6 +108,7 @@ export type GroupBox = {
 
 export const NODE_WIDTH = 284;
 export const HEADER_HEIGHT = 46;
+export const FIELD_HEADER_HEIGHT = 36;
 export const COLUMNS_PADDING = 5;
 export const COLUMN_HEIGHT = 28;
 export const FOOTER_HEIGHT = 28;

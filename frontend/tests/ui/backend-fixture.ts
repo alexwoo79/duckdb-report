@@ -324,12 +324,22 @@ export async function installBackendFixture(
             },
           ]
         : tables;
-      const resolvedTables = resolvedSourceTables.map((table) => ({
+      const resolvedTablesBase = resolvedSourceTables.map((table) => ({
         ...table,
         columns: erDiagram
           ? (erColumns[table.name] ?? defaultColumns)
           : defaultColumns,
       }));
+      const resolvedTables = selfRelation
+        ? [
+            ...resolvedTablesBase.filter(
+              (table) => table.name === "customers",
+            ),
+            ...resolvedTablesBase.filter(
+              (table) => table.name !== "customers",
+            ),
+          ]
+        : resolvedTablesBase;
       const customers = resolvedTables.find((table) => table.name === "customers");
       const products = resolvedTables.find((table) => table.name === "products");
       const orders = resolvedTables.find((table) => table.name === "orders");
@@ -495,6 +505,21 @@ export async function installBackendFixture(
               ),
             }
           : tableInfo;
+      const fieldTableInfos = new Map<string, typeof diagramTableInfo>();
+      if (erDiagram) {
+        for (const table of resolvedTables) {
+          fieldTableInfos.set(table.name, {
+            ...diagramTableInfo,
+            table,
+            columns: table.columns ?? [],
+            relations: fieldRelations.filter(
+              (relation) =>
+                relation.source?.name === table.name ||
+                relation.target?.name === table.name,
+            ),
+          });
+        }
+      }
 
       const implementations: Record<string, (...args: unknown[]) => unknown> = {
         Bootstrap: () => bootstrap,
@@ -542,7 +567,10 @@ export async function installBackendFixture(
         RunSQL: (query: unknown) =>
           String(query).includes("SELECT *") ? tableResult : queryResult,
         RunSQLWithParams: () => queryResult,
-        LoadTableEditorInfo: () => diagramTableInfo,
+        LoadTableEditorInfo: (table: unknown) => {
+          const name = (table as { name?: string } | undefined)?.name;
+          return (name && fieldTableInfos.get(name)) || diagramTableInfo;
+        },
         ExportQueryCSV: () => "exports/sales.csv",
         ExportQueryParquet: () => "exports/sales.parquet",
         LoadERDiagramInfo: () => ({

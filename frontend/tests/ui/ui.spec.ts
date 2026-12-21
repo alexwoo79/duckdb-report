@@ -72,6 +72,12 @@ test.describe("workspace visual system", () => {
     await expect(page.locator(".er-edge-path")).toHaveCount(3);
     await expect(page.locator(".er-edge-flow")).toHaveCount(3);
     await expect(page.locator(".er-edge-cardinality")).toHaveCount(3);
+    expect(
+      await page
+        .locator(".er-node-head")
+        .first()
+        .evaluate((element) => getComputedStyle(element).height),
+    ).toBe("36px");
     const surfaceStyle = await page.locator(".er-table-node").first().evaluate(
       (element) => {
         const style = getComputedStyle(element);
@@ -141,6 +147,213 @@ test.describe("workspace visual system", () => {
     await expect(zoomValue).not.toHaveText(initialZoom ?? "");
 
     await expect(page.locator(".er-canvas")).toBeVisible();
+  });
+
+  test("field relations expand from the selected table to the full database", async ({
+    page,
+  }) => {
+    await openApp(page, { erDiagram: true });
+    await openPrimaryView(page, "数据");
+    await page.getByRole("tab", { name: "Diagram" }).click();
+
+    const currentScope = page.getByRole("tab", {
+      name: "当前表",
+      exact: true,
+    });
+    const allScope = page.getByRole("tab", {
+      name: "全库",
+      exact: true,
+    });
+    await expect(currentScope).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator(".er-table-node")).toHaveCount(4);
+    await expect(page.locator(".er-edge-path")).toHaveCount(3);
+
+    await allScope.click();
+    await expect(allScope).toHaveAttribute("aria-selected", "true");
+    await expect(
+      page.getByRole("heading", { name: "全库字段关系" }),
+    ).toBeVisible();
+    await expect(page.locator(".er-table-node")).toHaveCount(4);
+    await expect(page.locator(".er-edge-path")).toHaveCount(4);
+    await expect(page.locator(".er-table-node.selected")).toHaveCount(1);
+
+    await currentScope.click();
+    await expect(currentScope).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator(".er-edge-path")).toHaveCount(3);
+    await expect(
+      page.getByRole("heading", { name: "orders 字段关系" }),
+    ).toBeVisible();
+  });
+
+  test("ER diagram lets users tune and reset an edge bend", async ({
+    page,
+  }) => {
+    await openApp(page, { erDiagram: true });
+    await openPrimaryView(page, "数据");
+    await page.getByRole("tab", { name: "Diagram" }).click();
+    await page.getByRole("button", { name: "自动排布" }).click();
+
+    const label = page
+      .locator(".er-edge-label.is-adjustable:not(.is-vertical)")
+      .first();
+    await expect(label).toBeVisible();
+    const edgeId = await label.getAttribute("data-edge-id");
+    expect(edgeId).toBeTruthy();
+    const edgeIndex = await page
+      .locator(".er-edge-label")
+      .evaluateAll(
+        (elements, targetId) =>
+          elements.findIndex(
+            (element) => element.getAttribute("data-edge-id") === targetId,
+          ),
+        edgeId,
+      );
+    const edgePath = page
+      .locator(".er-edge-group")
+      .nth(edgeIndex)
+      .locator(".er-edge-path");
+    const beforePath = await edgePath.getAttribute("d");
+    const beforeBox = await label.boundingBox();
+    if (!beforeBox) {
+      throw new Error("Adjustable edge label is not visible");
+    }
+
+    await page.mouse.move(
+      beforeBox.x + beforeBox.width / 2,
+      beforeBox.y + beforeBox.height / 2,
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      beforeBox.x + beforeBox.width / 2 + 64,
+      beforeBox.y + beforeBox.height / 2,
+      { steps: 6 },
+    );
+    await page.mouse.up();
+
+    await expect(page.locator(".er-layout-note")).toContainText(
+      "折线位置已调整",
+    );
+    expect(await edgePath.getAttribute("d")).not.toBe(beforePath);
+    await expect(
+      page.getByRole("button", { name: "恢复自动连线" }),
+    ).toBeVisible();
+
+    await page
+      .getByRole("button", { name: "暂存布局", exact: true })
+      .click();
+    const storedChannel = await page.evaluate((targetEdgeId) => {
+      const key = Object.keys(localStorage).find((item) =>
+        item.startsWith("duckdb-report:er-layout:v1:"),
+      );
+      if (!key) return null;
+      const snapshot = JSON.parse(localStorage.getItem(key) ?? "null") as {
+        edgeRoutes?: Record<string, { channel: number }>;
+      };
+      return snapshot.edgeRoutes?.[targetEdgeId]?.channel ?? null;
+    }, edgeId);
+    expect(storedChannel).not.toBeNull();
+
+    await page
+      .getByRole("button", { name: "恢复自动连线", exact: true })
+      .click();
+    await expect(page.locator(".er-layout-note")).toContainText(
+      "已恢复全部自动折线",
+    );
+    expect(await edgePath.getAttribute("d")).toBe(beforePath);
+    await expect(
+      page.getByRole("button", { name: "恢复自动连线" }),
+    ).toHaveCount(0);
+  });
+
+  test("workflow view aligns nodes inside each layer", async ({ page }) => {
+    await openApp(page, { erDiagram: true });
+    await openPrimaryView(page, "数据");
+    await page.getByRole("tab", { name: "Diagram" }).click();
+    await page.getByRole("tab", { name: "整体流程", exact: true }).click();
+    await page.getByRole("button", { name: "自动排布" }).click();
+
+    const snapToggle = page.getByRole("button", { name: "层内吸附" });
+    await expect(snapToggle).toHaveAttribute("aria-pressed", "true");
+    await snapToggle.click();
+    await expect(snapToggle).toHaveAttribute("aria-pressed", "false");
+
+    const productsNode = page
+      .locator(".er-table-node")
+      .filter({ hasText: "products" });
+    const customersNode = page
+      .locator(".er-table-node")
+      .filter({ hasText: "customers" });
+    const productBox = await productsNode.boundingBox();
+    if (!productBox) throw new Error("products node is not visible");
+    await page.mouse.move(
+      productBox.x + productBox.width / 2,
+      productBox.y + 22,
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      productBox.x + productBox.width / 2 + 68,
+      productBox.y + 22,
+      { steps: 6 },
+    );
+    await page.mouse.up();
+
+    const readLeft = (locator: typeof productsNode) =>
+      locator.evaluate((element) =>
+        Number.parseFloat((element as HTMLElement).style.left),
+      );
+    expect(await readLeft(productsNode)).not.toBeCloseTo(
+      await readLeft(customersNode),
+      1,
+    );
+
+    await page.getByRole("button", { name: "层内对齐" }).click();
+    await expect(page.locator(".er-layout-note")).toContainText(
+      "各层内节点已对齐",
+    );
+    expect(await readLeft(productsNode)).toBeCloseTo(
+      await readLeft(customersNode),
+      3,
+    );
+  });
+
+  test("Diagram editor expands to the viewport and exits with Escape", async ({
+    page,
+  }) => {
+    await openApp(page, { erDiagram: true });
+    await openPrimaryView(page, "数据");
+    await page.getByRole("tab", { name: "Diagram" }).click();
+
+    const shell = page.locator(".er-shell");
+    const canvas = page.locator(".er-canvas");
+    const originalShell = await shell.boundingBox();
+    const originalCanvas = await canvas.boundingBox();
+    if (!originalShell || !originalCanvas) {
+      throw new Error("Diagram canvas is not visible");
+    }
+
+    await page.getByRole("button", { name: "全屏编辑" }).click();
+    await expect(
+      page.getByRole("button", { name: "退出全屏" }),
+    ).toBeVisible();
+    await expect(shell).toHaveClass(/is-fullscreen/);
+    const viewport = page.viewportSize();
+    if (!viewport) throw new Error("Missing viewport size");
+    await expect.poll(async () => (await shell.boundingBox())?.width).toBe(
+      viewport.width,
+    );
+    const expandedCanvas = await canvas.boundingBox();
+    expect(expandedCanvas?.width ?? 0).toBeGreaterThan(
+      originalCanvas.width + 100,
+    );
+
+    await page.keyboard.press("Escape");
+    await expect(
+      page.getByRole("button", { name: "全屏编辑" }),
+    ).toBeVisible();
+    await expect(shell).not.toHaveClass(/is-fullscreen/);
+    await expect
+      .poll(async () => (await shell.boundingBox())?.width)
+      .toBeLessThan(viewport.width);
   });
 
   test("ER diagram keeps moved nodes and restores a staged canvas", async ({
@@ -309,6 +522,12 @@ test.describe("workspace visual system", () => {
       page.locator(".er-edge-label").filter({ hasText: "月度汇总" }),
     ).toBeVisible();
     await expect(page.locator(".er-group-box")).toHaveCount(4);
+    expect(
+      await page
+        .locator(".er-node-head")
+        .first()
+        .evaluate((element) => getComputedStyle(element).height),
+    ).toBe("46px");
     const groupBorder = await page
       .locator(".er-group-box")
       .first()
@@ -680,6 +899,149 @@ test.describe("workspace visual system", () => {
         .filter((run) => /[A-Za-z]/.test(run.text))
         .every((run) => run.font.includes(primaryFamily)),
     ).toBe(true);
+  });
+
+  test("light ER exports share one header surface and deterministic font weights", async ({
+    page,
+  }) => {
+    await openApp(page, { theme: "light", erDiagram: true });
+    await openPrimaryView(page, "数据");
+    await page.getByRole("tab", { name: "Diagram" }).click();
+
+    await page.locator(".er-export-menu > button").click();
+    await page
+      .getByRole("menuitem", { name: /SVG 矢量图/ })
+      .click();
+    await expect(page.locator(".er-export-note")).toContainText(
+      "er-diagram-orders.svg",
+    );
+    const svg = await page.evaluate(() => {
+      const value = (
+        window as Window & {
+          __lastERDiagramExport?: {
+            filename: string;
+            content: string;
+          };
+        }
+      ).__lastERDiagramExport;
+      if (!value) return "";
+      return new TextDecoder().decode(
+        Uint8Array.from(atob(value.content), (character) =>
+          character.charCodeAt(0),
+        ),
+      );
+    });
+    const surfaceTag = svg.match(
+      /<rect data-role="node-surface"[^>]*>/,
+    )?.[0];
+    const headerTag = svg.match(
+      /<rect data-role="node-header"[^>]*>/,
+    )?.[0];
+    const attribute = (tag: string | undefined, name: string) =>
+      tag?.match(new RegExp(`${name}="([^"]+)"`))?.[1];
+    expect(surfaceTag).toBeTruthy();
+    expect(headerTag).toBeTruthy();
+    expect(attribute(headerTag, "fill")).toBe(
+      attribute(surfaceTag, "fill"),
+    );
+    expect(attribute(headerTag, "fill-opacity")).toBe("1");
+    expect(svg).toContain('font-synthesis="none"');
+    expect(svg).not.toContain('font-weight="500"');
+    expect(svg).not.toContain('font-weight="600"');
+    expect(svg).toContain('font-weight="700"');
+
+    const svgRoot = svg.match(
+      /<svg[^>]*width="(\d+)" height="(\d+)" viewBox="([^"]+)"/,
+    );
+    const surfaceX = Number(attribute(surfaceTag, "x"));
+    const surfaceY = Number(attribute(surfaceTag, "y"));
+    const surfaceWidth = Number(attribute(surfaceTag, "width"));
+    const surfaceHeight = Number(attribute(surfaceTag, "height"));
+    expect(svgRoot).not.toBeNull();
+    const [viewMinX, viewMinY, svgWidth, svgHeight] =
+      svgRoot![3].split(" ").map(Number);
+    const headerPoint = {
+      x: surfaceX + surfaceWidth - 18,
+      y: surfaceY + 23,
+    };
+    const bodyPoint = {
+      x: surfaceX + surfaceWidth - 18,
+      y: surfaceY + surfaceHeight - 9,
+    };
+
+    await page.locator(".er-export-menu > button").click();
+    await page
+      .getByRole("menuitem", { name: /PNG 高清图/ })
+      .click();
+    await expect(page.locator(".er-export-note")).toContainText(
+      "er-diagram-orders.png",
+    );
+    const pngPixels = await page.evaluate(
+      ({ header, body, minX, minY, width, height }) => {
+        const value = (
+          window as Window & {
+            __lastERDiagramExport?: {
+              filename: string;
+              content: string;
+            };
+          }
+        ).__lastERDiagramExport;
+        if (!value) return null;
+        return new Promise<{
+          image: [number, number, number, number];
+          header: [number, number, number, number];
+          body: [number, number, number, number];
+        } | null>((resolve) => {
+          const image = new Image();
+          image.onload = () => {
+            const canvas = document.createElement("canvas");
+            canvas.width = image.naturalWidth;
+            canvas.height = image.naturalHeight;
+            const context = canvas.getContext("2d");
+            if (!context) {
+              resolve(null);
+              return;
+            }
+            context.drawImage(image, 0, 0);
+            const sample = (point: { x: number; y: number }) =>
+              Array.from(
+                context.getImageData(
+                  Math.round(
+                    ((point.x - minX) / width) * canvas.width,
+                  ),
+                  Math.round(
+                    ((point.y - minY) / height) * canvas.height,
+                  ),
+                  1,
+                  1,
+                ).data,
+              ) as [number, number, number, number];
+            resolve({
+              image: [
+                image.naturalWidth,
+                image.naturalHeight,
+                0,
+                0,
+              ],
+              header: sample(header),
+              body: sample(body),
+            });
+          };
+          image.onerror = () => resolve(null);
+          image.src = `data:image/png;base64,${value.content}`;
+        });
+      },
+      {
+        header: headerPoint,
+        body: bodyPoint,
+        minX: viewMinX,
+        minY: viewMinY,
+        width: svgWidth,
+        height: svgHeight,
+      },
+    );
+    expect(pngPixels?.image[0]).toBeGreaterThan(0);
+    expect(pngPixels?.header).toEqual(pngPixels?.body);
   });
 
   test("ER diagram export stays reachable at the minimum desktop width", async ({

@@ -7,9 +7,12 @@ import {
   FOREIGN_KEY_COLOR_KEYS,
   HEADER_HEIGHT,
   SELF_LOOP_BULGE,
+  SELF_LOOP_LABEL_SPACE,
   type CardinalityMarkerKey,
+  type EdgeBendControl,
   type EdgeColorKey,
   type EdgeTypeKey,
+  type EdgeRouteOverride,
   type ForeignKeyColorKey,
   type LayoutEdge,
   type LayoutNode,
@@ -248,19 +251,27 @@ export function nodeKindClass(tableType: string, external: boolean) {
   return "kind-table";
 }
 
-export function nodeHeight(columnCount: number, hasFooter: boolean) {
+export function nodeHeight(
+  columnCount: number,
+  hasFooter: boolean,
+  headerHeight = HEADER_HEIGHT,
+) {
   if (columnCount === 0) {
-    return HEADER_HEIGHT + EMPTY_NODE_HEIGHT;
+    return headerHeight + EMPTY_NODE_HEIGHT;
   }
   return (
-    HEADER_HEIGHT +
+    headerHeight +
     COLUMNS_PADDING * 2 +
     columnCount * COLUMN_HEIGHT +
     (hasFooter ? FOOTER_HEIGHT : 0)
   );
 }
 
-export function columnAnchorY(node: LayoutNode, columnNames: string[]) {
+export function columnAnchorY(
+  node: LayoutNode,
+  columnNames: string[],
+  headerHeight = HEADER_HEIGHT,
+) {
   if (node.visible.length === 0) {
     return node.y + node.height / 2;
   }
@@ -271,7 +282,7 @@ export function columnAnchorY(node: LayoutNode, columnNames: string[]) {
     if (index >= 0) {
       return (
         node.y +
-        HEADER_HEIGHT +
+        headerHeight +
         COLUMNS_PADDING +
         index * COLUMN_HEIGHT +
         COLUMN_HEIGHT / 2
@@ -322,10 +333,36 @@ export function edgeGeometry(
   target: LayoutNode,
   sourceColumns: string[],
   targetColumns: string[],
+  route?: EdgeRouteOverride,
+  headerHeight = HEADER_HEIGHT,
 ) {
-  const sourceY = columnAnchorY(source, sourceColumns);
-  const targetY = columnAnchorY(target, targetColumns);
+  const sourceY = columnAnchorY(source, sourceColumns, headerHeight);
+  const targetY = columnAnchorY(target, targetColumns, headerHeight);
   let points: Point[];
+  let bend: EdgeBendControl | null = null;
+
+  const resolveChannel = (
+    axis: "x" | "y",
+    defaultChannel: number,
+    rawMin: number,
+    rawMax: number,
+  ): { channel: number; control: EdgeBendControl } => {
+    const min = rawMin <= rawMax ? rawMin : defaultChannel;
+    const max = rawMin <= rawMax ? rawMax : defaultChannel;
+    return {
+      channel:
+        route === undefined
+          ? defaultChannel
+          : clamp(route.channel, min, max),
+      control: {
+        axis,
+        channel: defaultChannel,
+        defaultChannel,
+        min,
+        max,
+      },
+    };
+  };
 
   if (
     Math.abs(source.x - target.x) < 0.5 &&
@@ -339,7 +376,14 @@ export function edgeGeometry(
       endY = centerY + 12;
     }
     const rightX = source.x + source.width;
-    const loopX = rightX + SELF_LOOP_BULGE;
+    const resolved = resolveChannel(
+      "x",
+      rightX + SELF_LOOP_BULGE,
+      rightX + 24,
+      rightX + SELF_LOOP_LABEL_SPACE,
+    );
+    const loopX = resolved.channel;
+    bend = { ...resolved.control, channel: loopX };
     points = [
       { x: rightX, y: startY },
       { x: loopX, y: startY },
@@ -349,56 +393,86 @@ export function edgeGeometry(
   } else if (target.x >= source.x + source.width + 18) {
     const startX = source.x + source.width;
     const endX = target.x;
-    const midX = startX + (endX - startX) / 2;
-    points =
-      Math.abs(sourceY - targetY) < 1
-        ? [
-            { x: startX, y: sourceY },
-            { x: endX, y: targetY },
-          ]
-        : [
-            { x: startX, y: sourceY },
-            { x: midX, y: sourceY },
-            { x: midX, y: targetY },
-            { x: endX, y: targetY },
-          ];
+    if (Math.abs(sourceY - targetY) < 1) {
+      points = [
+        { x: startX, y: sourceY },
+        { x: endX, y: targetY },
+      ];
+    } else {
+      const resolved = resolveChannel(
+        "x",
+        startX + (endX - startX) / 2,
+        startX + 20,
+        endX - 20,
+      );
+      const channelX = resolved.channel;
+      bend = { ...resolved.control, channel: channelX };
+      points = [
+        { x: startX, y: sourceY },
+        { x: channelX, y: sourceY },
+        { x: channelX, y: targetY },
+        { x: endX, y: targetY },
+      ];
+    }
   } else if (target.x + target.width + 18 <= source.x) {
     const startX = source.x;
     const endX = target.x + target.width;
-    const midX = (startX + endX) / 2;
-    points =
-      Math.abs(sourceY - targetY) < 1
-        ? [
-            { x: startX, y: sourceY },
-            { x: endX, y: targetY },
-          ]
-        : [
-            { x: startX, y: sourceY },
-            { x: midX, y: sourceY },
-            { x: midX, y: targetY },
-            { x: endX, y: targetY },
-          ];
+    if (Math.abs(sourceY - targetY) < 1) {
+      points = [
+        { x: startX, y: sourceY },
+        { x: endX, y: targetY },
+      ];
+    } else {
+      const resolved = resolveChannel(
+        "x",
+        (startX + endX) / 2,
+        endX + 20,
+        startX - 20,
+      );
+      const channelX = resolved.channel;
+      bend = { ...resolved.control, channel: channelX };
+      points = [
+        { x: startX, y: sourceY },
+        { x: channelX, y: sourceY },
+        { x: channelX, y: targetY },
+        { x: endX, y: targetY },
+      ];
+    }
   } else {
     const startX = source.x + source.width / 2;
     const endX = target.x + target.width / 2;
     if (target.y >= source.y + source.height / 2) {
       const startY = source.y + source.height;
       const endY = target.y;
-      const midY = (startY + endY) / 2;
+      const resolved = resolveChannel(
+        "y",
+        (startY + endY) / 2,
+        startY + 20,
+        endY - 20,
+      );
+      const channelY = resolved.channel;
+      bend = { ...resolved.control, channel: channelY };
       points = [
         { x: startX, y: startY },
-        { x: startX, y: midY },
-        { x: endX, y: midY },
+        { x: startX, y: channelY },
+        { x: endX, y: channelY },
         { x: endX, y: endY },
       ];
     } else {
       const startY = source.y;
       const endY = target.y + target.height;
-      const midY = (startY + endY) / 2;
+      const resolved = resolveChannel(
+        "y",
+        (startY + endY) / 2,
+        endY + 20,
+        startY - 20,
+      );
+      const channelY = resolved.channel;
+      bend = { ...resolved.control, channel: channelY };
       points = [
         { x: startX, y: startY },
-        { x: startX, y: midY },
-        { x: endX, y: midY },
+        { x: startX, y: channelY },
+        { x: endX, y: channelY },
         { x: endX, y: endY },
       ];
     }
@@ -423,8 +497,11 @@ export function edgeGeometry(
   }
 
   return {
+    points,
     path: roundedOrthogonalPath(points),
     labelX,
     labelY,
+    bend,
+    routeOverridden: bend !== null && route !== undefined,
   };
 }

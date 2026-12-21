@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>duckdb-report main 数据流转图</title>
+<style>
+:root {
+  color-scheme: light;
+  --color-paper: oklch(98.5% 0.004 250);
+  --color-paper-2: oklch(96.5% 0.005 252);
+  --color-rule: oklch(93% 0.007 255);
+  --color-rule-2: oklch(83% 0.011 255);
+  --color-muted: oklch(56% 0.013 255);
+  --color-neutral: oklch(46% 0.015 255);
+  --color-ink-2: oklch(34% 0.018 257);
+  --color-ink: oklch(24% 0.020 258);
+  --color-accent: oklch(58% 0.20 256);
+  --color-graphite: oklch(24% 0.018 260);
+  --color-g1: oklch(68% 0.15 55);
+  --color-g1-soft: oklch(78% 0.12 55);
+  --color-g1-ink: oklch(52% 0.14 50);
+  --color-g1-tint: oklch(96.5% 0.015 60 / .5);
+  --color-accent-soft: oklch(58% 0.20 256 / .45);
+  --color-accent-tint: oklch(97% 0.012 256 / .5);
+  --font-display: "Geist", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --space-xs: 4px; --space-sm: 8px; --space-md: 16px; --space-lg: 24px; --space-xl: 40px; --space-2xl: 64px;
+  --radius-card: 10px; --radius-tile: 12px;
+  --color-veil: oklch(98.5% 0.004 250 / .78);
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+  --color-paper: oklch(18% 0.012 255);
+  --color-paper-2: oklch(22% 0.014 255);
+  --color-rule: oklch(24% 0.013 255);
+  --color-rule-2: oklch(38% 0.018 255);
+  --color-muted: oklch(65% 0.014 255);
+  --color-neutral: oklch(72% 0.012 255);
+  --color-ink-2: oklch(85% 0.010 255);
+  --color-ink: oklch(94% 0.008 255);
+  --color-accent: oklch(70% 0.16 256);
+  --color-graphite: oklch(31% 0.020 260);
+  --color-g1: oklch(70% 0.14 55);
+  --color-g1-soft: oklch(58% 0.11 55);
+  --color-g1-ink: oklch(78% 0.12 55);
+  --color-g1-tint: oklch(26% 0.030 60 / .40);
+  --color-accent-soft: oklch(70% 0.16 256 / .5);
+  --color-accent-tint: oklch(28% 0.045 256 / .35);
+  --color-veil: oklch(18% 0.012 255 / .78);
+}
+@font-face { font-family:"Geist"; font-style:normal; font-weight:100 900; font-display:swap;
+  src:url(data:font/woff2;base64,%%FONT_DISPLAY%%) format("woff2"); }
+@font-face { font-family:"JetBrains Mono"; font-style:normal; font-weight:100 800; font-display:swap;
+  src:url(data:font/woff2;base64,%%FONT_JBM%%) format("woff2"); }
+.kicker, .node .role, .el, .legend, .foot { letter-spacing: 0.04em; }
+* { margin:0; padding:0; box-sizing:border-box; }
+html, body { overflow-x: clip; }
+body { background: var(--color-paper); color: var(--color-ink); font-family: var(--font-body); padding: var(--space-xl) var(--space-lg) var(--space-2xl); }
+.page { width: fit-content; max-width: 100%; margin: 0 auto; }
+.head { display:grid; grid-template-columns: 1fr auto; gap: var(--space-lg); align-items:end;
+  padding-bottom: var(--space-md); border-bottom: 1px solid var(--color-rule-2); margin-bottom: var(--space-lg); }
+.kicker { font-family: var(--font-mono); font-size: 11px; color: var(--color-accent); margin-bottom: var(--space-sm); }
+h1 { font-family: var(--font-display); font-weight: 700; font-size: clamp(22px, 4vw, 30px); letter-spacing: -0.005em; line-height: 1.2; }
+.lede { max-width: 410px; font-size: 12px; line-height: 1.7; color: var(--color-neutral); padding-bottom: 2px; }
+@media (max-width: 680px) { .head { grid-template-columns: 1fr; align-items:start; } .lede { max-width:none; } }
+.scroller { overflow-x: auto; border: 1px solid var(--color-rule-2); border-radius: var(--radius-card); }
+.canvas { position: relative; width: 1500px; height: 980px; background: var(--color-paper);
+  background-image: linear-gradient(var(--color-rule) 1px, transparent 1px), linear-gradient(90deg, var(--color-rule) 1px, transparent 1px);
+  background-size: 24px 24px; background-position: -1px -1px; }
+.group { position:absolute; border-radius: var(--radius-tile); }
+.g-label { position:absolute; top:12px; left:12px; display:flex; align-items:center; gap:6px; font-family: var(--font-display); font-size: 12px; font-weight: 600; color: var(--color-neutral); white-space: nowrap; }
+.g-label img { width: 14px; height: 14px; }
+.g-label img.dk, .tile img.dk { display:none; }
+[data-theme="dark"] .g-label img.lt, [data-theme="dark"] .tile img.lt { display:none; }
+[data-theme="dark"] .g-label img.dk, [data-theme="dark"] .tile img.dk { display:block; }
+[data-theme="dark"] .g-label img.plate { background:#fff; border-radius:3px; padding:2px; width:18px; height:18px; }
+.group.ga { border:1.5px solid var(--color-g1); background: var(--color-g1-tint); }
+.group.gb { border:1.5px solid var(--color-accent-soft); background: var(--color-accent-tint); }
+.group.ga > .g-label { color: var(--color-g1-ink); }
+.group.gb > .g-label { color: var(--color-accent); }
+.node { position:absolute; width:132px; text-align:center; }
+.tile { width:60px; height:60px; margin:0 auto; border-radius: var(--radius-tile); background:#fff; border:1px solid var(--color-rule-2); display:grid; place-items:center; box-shadow: 0 1px 2px oklch(24% 0.02 258 / 0.05); transition: border-color .15s cubic-bezier(0.16,1,0.3,1); }
+.node:hover .tile { border-color: var(--color-accent); }
+.tile img { width:34px; height:34px; object-fit:contain; }
+.tile.wide img { width:44px; }
+.tile.dark { background: var(--color-graphite); border-color: var(--color-graphite); }
+.node .name { font-family: var(--font-display); font-weight:600; font-size:13px; margin-top: var(--space-sm); letter-spacing:0; }
+.node .role { font-family: var(--font-mono); font-size:9.5px; color: var(--color-muted); margin-top:2px; }
+.node .name span, .node .role span { background: var(--color-veil); backdrop-filter: blur(1.5px); padding: 0 var(--space-xs); border-radius: 3px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+svg.edges { position:absolute; inset:0; width:1500px; height:980px; pointer-events:none; }
+.e { stroke: var(--color-accent); stroke-width:1.6; fill:none; }
+.n { stroke: var(--color-neutral); stroke-width:1.4; fill:none; }
+.dash { stroke-dasharray:4 5; }
+.el { font-family: var(--font-mono); font-size:10.5px; fill: var(--color-neutral); paint-order: stroke; stroke: var(--color-paper); stroke-width:4px; stroke-linejoin:round; }
+.el.a { fill: var(--color-accent); }
+.legend { display:flex; gap: var(--space-lg); align-items:center; margin-top: var(--space-md); font-family: var(--font-mono); font-size:10px; color: var(--color-muted); flex-wrap:wrap; }
+.legend .sw { display:inline-block; width:30px; vertical-align:middle; margin-right:6px; border-top:1.6px solid var(--color-accent); }
+.legend .sw.n { border-color: var(--color-neutral); border-top-width:1.4px; }
+.legend .sw.dash { border-top-style: dashed; }
+.foot { margin-top: var(--space-xl); padding-top: var(--space-md); border-top: 1px solid var(--color-rule-2); display:flex; justify-content:space-between; gap: var(--space-md); flex-wrap:wrap; font-family: var(--font-mono); font-size:10px; color: var(--color-muted); }
+.foot a { color: inherit; text-decoration-color: var(--color-rule-2); text-underline-offset: 2px; }
+.foot a:hover { color: var(--color-accent); }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="head">
+    <div>
+      <div class="kicker">duckdb-report / main / 2026-12-18</div>
+      <h1>duckdb-report 数据流转</h1>
+    </div>
+    <p class="lede">三条主链路：工作区内的 DuckDB 查询、基于快照的 Quarto 报告生产、以及通过隔离副本与 Gin API 向局域网发布只读报告和数据表。</p>
+  </header>
+
+  <div class="scroller">
+  <div class="canvas">
+
+    <div class="group gb" style="left:30px; top:70px; width:1440px; height:230px;">
+      <div class="g-label"><img class="plate" src="%%ICON_workspace%%" alt="">01 · 工作区与查询数据流</div>
+    </div>
+    <div class="group ga" style="left:30px; top:370px; width:1440px; height:230px;">
+      <div class="g-label"><img class="plate" src="%%ICON_quarto_icon%%" alt="">02 · 报告生成数据流</div>
+    </div>
+    <div class="group gb" style="left:30px; top:670px; width:1440px; height:260px;">
+      <div class="g-label"><img class="plate" src="%%ICON_lan%%" alt="">03 · 局域网分享数据流</div>
+    </div>
+
+    <svg class="edges" viewBox="0 0 1500 980" aria-hidden="true">
+      <defs>
+        <marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/>
+        </marker>
+      </defs>
+
+      <path class="e" d="M184 180 H466" marker-end="url(#ar)"/>
+      <text class="el a" x="325" y="172" text-anchor="middle">import / attach</text>
+      <path class="e" d="M534 180 H816" marker-end="url(#ar)"/>
+      <text class="el a" x="675" y="172" text-anchor="middle">rows · SQL · query pages</text>
+      <path class="e" d="M884 180 H1166" marker-end="url(#ar)"/>
+      <text class="el a" x="1025" y="172" text-anchor="middle">filtered export</text>
+
+      <path class="e" d="M500 256 V420 H150 V444" marker-end="url(#ar)"/>
+      <text class="el a" x="325" y="412" text-anchor="middle">COPY DATABASE</text>
+      <path class="e" d="M184 480 H364" marker-end="url(#ar)"/>
+      <text class="el a" x="274" y="472" text-anchor="middle">snapshot path</text>
+      <path class="e" d="M464 480 H664" marker-end="url(#ar)"/>
+      <text class="el a" x="564" y="472" text-anchor="middle">QMD + data bridge</text>
+      <path class="e" d="M734 480 H944" marker-end="url(#ar)"/>
+      <text class="el a" x="839" y="472" text-anchor="middle">execute chunks</text>
+      <path class="e" d="M1014 480 H1224" marker-end="url(#ar)"/>
+      <text class="el a" x="1119" y="472" text-anchor="middle">figures + outputs</text>
+
+      <path class="n" d="M1260 556 V620 H20 V780 H96" marker-end="url(#ar)"/>
+      <text class="el" x="640" y="612" text-anchor="middle">run / workspace snapshot becomes share source</text>
+
+      <path class="e" d="M164 780 H346" marker-end="url(#ar)"/>
+      <text class="el a" x="255" y="772" text-anchor="middle">select + copy</text>
+      <path class="e" d="M414 780 H596" marker-end="url(#ar)"/>
+      <text class="el a" x="505" y="772" text-anchor="middle">materialize</text>
+      <path class="e" d="M664 780 H846" marker-end="url(#ar)"/>
+      <text class="el a" x="755" y="772" text-anchor="middle">read-only SQL</text>
+      <path class="e" d="M914 780 H1096" marker-end="url(#ar)"/>
+      <text class="el a" x="1005" y="772" text-anchor="middle">JSON / exports</text>
+      <path class="e" d="M1164 780 H1346" marker-end="url(#ar)"/>
+      <text class="el a" x="1255" y="772" text-anchor="middle">LAN :41735</text>
+    </svg>
+
+    <div class="node" style="left:84px;top:150px">
+      <div class="tile"><img src="%%ICON_csv%%" alt=""></div>
+      <div class="name"><span>Data Files</span></div><div class="role"><span>CSV · JSON · Parquet · DB</span></div>
+    </div>
+    <div class="node" style="left:434px;top:150px">
+      <div class="tile"><img src="%%ICON_duckdb%%" alt=""></div>
+      <div class="name"><span>DuckDB Service</span></div><div class="role"><span>workspace.duckdb · SQL</span></div>
+    </div>
+    <div class="node" style="left:784px;top:150px">
+      <div class="tile"><img src="%%ICON_vue%%" alt=""></div>
+      <div class="name"><span>Vue Desktop UI</span></div><div class="role"><span>SQL · Query Pages · grid</span></div>
+    </div>
+    <div class="node" style="left:1134px;top:150px">
+      <div class="tile"><img src="%%ICON_files%%" alt=""></div>
+      <div class="name"><span>Query Export</span></div><div class="role"><span>CSV · Parquet</span></div>
+    </div>
+
+    <div class="node" style="left:84px;top:450px">
+      <div class="tile"><img src="%%ICON_duckdb%%" alt=""></div>
+      <div class="name"><span>Source Snapshot</span></div><div class="role"><span>analysis.duckdb</span></div>
+    </div>
+    <div class="node" style="left:364px;top:450px">
+      <div class="tile"><img src="%%ICON_files%%" alt=""></div>
+      <div class="name"><span>Report Renderer</span></div><div class="role"><span>inject tables + QMD</span></div>
+    </div>
+    <div class="node" style="left:634px;top:450px">
+      <div class="tile wide"><img src="%%ICON_quarto_icon%%" alt=""></div>
+      <div class="name"><span>Quarto CLI</span></div><div class="role"><span>render --to html/typst</span></div>
+    </div>
+    <div class="node" style="left:914px;top:450px">
+      <div class="tile"><img src="%%ICON_python%%" alt=""></div>
+      <div class="name"><span>R / Python</span></div><div class="role"><span>chunks · figures</span></div>
+    </div>
+    <div class="node" style="left:1194px;top:450px">
+      <div class="tile"><img src="%%ICON_bundle%%" alt=""></div>
+      <div class="name"><span>Run Artifacts</span></div><div class="role"><span>HTML/PDF · snapshot · ZIP</span></div>
+    </div>
+
+    <div class="node" style="left:64px;top:750px">
+      <div class="tile"><img src="%%ICON_duckdb%%" alt=""></div>
+      <div class="name"><span>Source Snapshot</span></div><div class="role"><span>run or workspace copy</span></div>
+    </div>
+    <div class="node" style="left:314px;top:750px">
+      <div class="tile"><img src="%%ICON_lock%%" alt=""></div>
+      <div class="name"><span>Share Manager</span></div><div class="role"><span>tokens · password · grants</span></div>
+    </div>
+    <div class="node" style="left:564px;top:750px">
+      <div class="tile"><img src="%%ICON_duckdb%%" alt=""></div>
+      <div class="name"><span>Isolated Share Store</span></div><div class="role"><span>share.duckdb + queries.duckdb</span></div>
+    </div>
+    <div class="node" style="left:814px;top:750px">
+      <div class="tile"><img src="%%ICON_server%%" alt=""></div>
+      <div class="name"><span>Gin API</span></div><div class="role"><span>LAN :41735 · limits</span></div>
+    </div>
+    <div class="node" style="left:1064px;top:750px">
+      <div class="tile"><img src="%%ICON_vue%%" alt=""></div>
+      <div class="name"><span>Vue Share Viewer</span></div><div class="role"><span>report + web tables</span></div>
+    </div>
+    <div class="node" style="left:1314px;top:750px">
+      <div class="tile"><img src="%%ICON_lan%%" alt=""></div>
+      <div class="name"><span>LAN Client</span></div><div class="role"><span>same-network browser</span></div>
+    </div>
+
+  </div>
+  </div>
+
+  <div class="legend">
+    <span><span class="sw"></span>主数据流</span>
+    <span><span class="sw n"></span>产物复用 / 输入</span>
+  </div>
+  <div class="foot">
+    <span>duckdb-report main · data flow · 2026-12-18</span>
+    <span>icons: svgl / devicon / gilbarbara / Lucide / Wails / Quarto · made with <a href="https://github.com/caru-ini/stack-diagram" target="_blank" rel="noopener">stack-diagram</a></span>
+  </div>
+</div>
+</body>
+</html>

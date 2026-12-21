@@ -48,6 +48,45 @@ export function truncateExportText(text: string, maxWidth: number, font: string)
   return low > 0 ? `${text.slice(0, low)}${ellipsis}` : ellipsis;
 }
 
+function colorLuminance(value: string) {
+  const color = value.trim().toLowerCase();
+  let channels: [number, number, number] | null = null;
+  const hex = color.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/);
+  if (hex) {
+    const raw =
+      hex[1].length === 3
+        ? hex[1]
+            .split("")
+            .map((channel) => channel + channel)
+            .join("")
+        : hex[1];
+    channels = [
+      Number.parseInt(raw.slice(0, 2), 16),
+      Number.parseInt(raw.slice(2, 4), 16),
+      Number.parseInt(raw.slice(4, 6), 16),
+    ];
+  } else {
+    const rgb = color.match(
+      /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/,
+    );
+    if (rgb) {
+      channels = [
+        Number.parseFloat(rgb[1]),
+        Number.parseFloat(rgb[2]),
+        Number.parseFloat(rgb[3]),
+      ];
+    }
+  }
+  if (!channels) return null;
+  const linear = channels.map((channel) => {
+    const normalized = channel / 255;
+    return normalized <= 0.04045
+      ? normalized / 12.92
+      : ((normalized + 0.055) / 1.055) ** 2.4;
+  });
+  return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
+}
+
 export function readExportPalette() {
   const shell = document.querySelector<HTMLElement>(".er-shell");
   const rootStyle = getComputedStyle(shell ?? document.documentElement);
@@ -56,11 +95,17 @@ export function readExportPalette() {
   );
   const read = (name: string, fallback: string) =>
     rootStyle.getPropertyValue(name).trim() || fallback;
+  const bg = read("--bg-deep", "#0e0f10");
+  const panel = read("--panel", "#181a1c");
+  const panel3 = read("--panel-3", "#26292c");
+  const lightSurface = (colorLuminance(bg) ?? 0) >= 0.45;
   return {
-    bg: read("--bg-deep", "#0e0f10"),
-    panel: read("--panel", "#181a1c"),
+    bg,
+    panel,
     panel2: read("--panel-2", "#1e2022"),
-    panel3: read("--panel-3", "#26292c"),
+    panel3,
+    headerFill: lightSurface ? panel : panel3,
+    headerFillOpacity: lightSurface ? 1 : 0.62,
     border: read("--border", "rgba(255,255,255,0.08)"),
     borderStrong: read("--border-strong", "rgba(255,255,255,0.16)"),
     text: read("--text", "#ececec"),

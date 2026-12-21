@@ -18,6 +18,7 @@ import type {
   SQLCompletionTable,
   TableEditorInfo,
   TableFilter,
+  TableRelation,
   TableRef,
   TableStructureOperation,
   TableStructurePreview,
@@ -52,9 +53,14 @@ const emit = defineEmits<{
 
 type EditorTab = "properties" | "structure" | "data" | "diagram";
 type DiagramView = "fields" | "workflow";
+type FieldDiagramScope = "current" | "all";
 
 const activeTab = ref<EditorTab>("data");
 const diagramView = ref<DiagramView>("fields");
+const fieldDiagramScope = ref<FieldDiagramScope>("current");
+const allFieldRelations = ref<TableRelation[] | null>(null);
+const allFieldRelationsLoading = ref(false);
+const allFieldRelationsError = ref("");
 const erDiagramData = ref<ERDiagramInfo | null>(null);
 const erDiagramLoading = ref(false);
 const erDiagramError = ref("");
@@ -81,6 +87,8 @@ const structureError = ref("");
 const structureConfirm = ref(false);
 let loadVersion = 0;
 let diagramLoadVersion = 0;
+let allFieldRelationsVersion = 0;
+let loadedAllFieldRelationsSignature = "";
 
 const tabs: Array<{
   id: EditorTab;
@@ -177,6 +185,29 @@ const editableRows = computed(
 const fieldDiagramInfo = computed<TableEditorInfo | null>(() => {
   return info.value;
 });
+
+const fieldRelationCatalog = computed(
+  () => info.value?.table.catalog ?? selectedTable.value?.catalog ?? "",
+);
+
+const allFieldRelationTables = computed(() =>
+  props.tables
+    .filter(
+      (table) =>
+        !/VIEW/i.test(table.type ?? "") &&
+        (!fieldRelationCatalog.value ||
+          table.catalog === fieldRelationCatalog.value),
+    )
+    .sort((left, right) => tableKey(left).localeCompare(tableKey(right))),
+);
+
+const allFieldRelationSignature = computed(() =>
+  [
+    props.scopeKey ?? "",
+    fieldRelationCatalog.value,
+    ...allFieldRelationTables.value.map((table) => tableKey(table)),
+  ].join("|"),
+);
 
 const workflowDiagramInfo = computed<TableEditorInfo>(() => {
   const scope = info.value?.table ?? selectedTable.value;
@@ -364,12 +395,31 @@ watch(
   { immediate: true },
 );
 
+watch(allFieldRelationSignature, () => {
+  loadedAllFieldRelationsSignature = "";
+  allFieldRelations.value = null;
+  allFieldRelationsError.value = "";
+  allFieldRelationsLoading.value = false;
+  if (
+    activeTab.value === "diagram" &&
+    diagramView.value === "fields" &&
+    fieldDiagramScope.value === "all"
+  ) {
+    void loadAllFieldRelations();
+  }
+});
+
 watch(
   [activeTab, diagramView, selectedTableKey],
   ([tab, view]) => {
     if (tab !== "diagram") return;
     if (view === "workflow") {
       void loadWorkflowDiagram();
+    } else if (
+      fieldDiagramScope.value === "all" &&
+      allFieldRelations.value === null
+    ) {
+      void loadAllFieldRelations();
     }
   },
 );
@@ -509,9 +559,123 @@ async function loadWorkflowDiagram() {
   }
 }
 
+function relationIdentity(relation: TableRelation) {
+  return [
+    relation.source.catalog,
+    relation.source.schema,
+    relation.source.name,
+    relation.name,
+    relation.sourceColumns.join("\u001f"),
+    relation.target.catalog,
+    relation.target.schema,
+    relation.target.name,
+    relation.targetColumns.join("\u001f"),
+  ].join("\u0000");
+}
+
+async function loadAllFieldRelations(force = false) {
+  const signature = allFieldRelationSignature.value;
+  if (
+    !force &&
+    allFieldRelations.value !== null &&
+    loadedAllFieldRelationsSignature === signature
+  ) {
+    return;
+  }
+  const version = ++allFieldRelationsVersion;
+  allFieldRelationsLoading.value = true;
+  allFieldRelationsError.value = "";
+  const tables = allFieldRelationTables.value;
+  if (tables.length === 0) {
+    allFieldRelations.value = [];
+    loadedAllFieldRelationsSignature = signature;
+    allFieldRelationsLoading.value = false;
+    return;
+  }
+  try {
+    const currentInfo = info.value;
+    const results = await Promise.allSettled(
+      tables.map((table) =>
+        currentInfo &&
+        tableKey(currentInfo.table) === tableKey(table)
+          ? Promise.resolve(currentInfo)
+          : backend().LoadTableEditorInfo(table),
+      ),
+    );
+    if (version !== allFieldRelationsVersion) return;
+
+    const seen = new Set<string>();
+    const relations: TableRelation[] = [];
+    let failed = 0;
+    let firstError = "";
+    for (const result of results) {
+      if (result.status === "rejected") {
+        failed += 1;
+        if (!firstError) firstError = errorMessage(result.reason);
+        continue;
+      }
+      for (const relation of result.value.relations) {
+        if (
+          fieldRelationCatalog.value &&
+          (relation.source.catalog !== fieldRelationCatalog.value ||
+            relation.target.catalog !== fieldRelationCatalog.value)
+        ) {
+          continue;
+        }
+        const key = relationIdentity(relation);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        relations.push({
+          ...relation,
+          direction: "outgoing",
+        });
+      }
+    }
+    relations.sort((left, right) =>
+      relationIdentity(left).localeCompare(relationIdentity(right)),
+    );
+    if (failed === tables.length) {
+      allFieldRelations.value = null;
+      allFieldRelationsError.value =
+        `全库字段关系加载失败：${firstError || "无法读取表元数据"}`;
+      return;
+    }
+    allFieldRelations.value = relations;
+    loadedAllFieldRelationsSignature = signature;
+    allFieldRelationsError.value =
+      failed > 0 ? `${failed} 张表的外键信息读取失败` : "";
+  } catch (error) {
+    if (version !== allFieldRelationsVersion) return;
+    allFieldRelations.value = null;
+    allFieldRelationsError.value = `全库字段关系加载失败：${errorMessage(error)}`;
+  } finally {
+    if (version === allFieldRelationsVersion) {
+      allFieldRelationsLoading.value = false;
+    }
+  }
+}
+
+function changeFieldDiagramScope(scope: FieldDiagramScope) {
+  fieldDiagramScope.value = scope;
+  if (scope === "all") {
+    void loadAllFieldRelations();
+    return;
+  }
+  allFieldRelationsVersion += 1;
+  allFieldRelationsLoading.value = false;
+}
+
 async function refreshCurrentView() {
   if (activeTab.value === "diagram" && diagramView.value === "workflow") {
     await loadWorkflowDiagram();
+    return;
+  }
+  if (
+    activeTab.value === "diagram" &&
+    diagramView.value === "fields" &&
+    fieldDiagramScope.value === "all"
+  ) {
+    await loadAllFieldRelations(true);
     return;
   }
   await loadSelectedTable();
@@ -1184,10 +1348,17 @@ function columnPosition(column: ColumnRef) {
             :info="activeDiagramInfo"
             :tables="tables"
             :mode="diagramView"
+            :field-scope="fieldDiagramScope"
+            :all-relations="allFieldRelations"
+            :all-relation-tables="allFieldRelationTables"
+            :all-relations-loading="allFieldRelationsLoading"
+            :all-relations-error="allFieldRelationsError"
             :scope-key="scopeKey"
             :empty-title="diagramEmptyTitle"
             :empty-description="diagramEmptyDescription"
             @select-table="emit('select-table', $event)"
+            @field-scope-change="changeFieldDiagramScope"
+            @reload-all-relations="loadAllFieldRelations(true)"
           />
         </div>
       </div>

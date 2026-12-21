@@ -23,12 +23,19 @@ const props = defineProps<{
   tables: SQLCompletionTable[];
   scopeKey?: string;
   mode?: "fields" | "workflow";
+  fieldScope?: "current" | "all";
+  allRelations?: TableRelation[] | null;
+  allRelationTables?: SQLCompletionTable[];
+  allRelationsLoading?: boolean;
+  allRelationsError?: string;
   emptyTitle?: string;
   emptyDescription?: string;
 }>();
 
 const emit = defineEmits<{
   "select-table": [table: TableRef];
+  "field-scope-change": [scope: "current" | "all"];
+  "reload-all-relations": [];
 }>();
 
 import {
@@ -44,10 +51,12 @@ import {
   type ColumnLayout,
   type LayoutNode,
   type BaseEdge,
+  type EdgeRouteOverride,
   type LayoutEdge,
   type GroupBox,
   NODE_WIDTH,
   HEADER_HEIGHT,
+  FIELD_HEADER_HEIGHT,
   COLUMNS_PADDING,
   COLUMN_HEIGHT,
   FOOTER_HEIGHT,
@@ -113,6 +122,9 @@ import {
   exportBoxesOverlap,
 } from "../erDiagram/export";
 
+const ALIGN_GRID = 24;
+const ALIGN_SNAP_SCREEN_PX = 12;
+
 const canvasRef = ref<HTMLElement | null>(null);
 const minimapRef = ref<SVGSVGElement | null>(null);
 const canvasSize = ref({ width: 0, height: 0 });
@@ -126,31 +138,66 @@ const expandedNodeKeys = ref<Set<string>>(new Set());
 const focusedNodeKey = ref("");
 const hoveredNodeKey = ref("");
 const hoveredEdgeId = ref("");
+const selectedEdgeId = ref("");
 const draggingGroupKey = ref("");
+const autoAlignEnabled = ref(true);
+const alignmentGuides = ref<Array<{ axis: "x" | "y"; value: number }>>([]);
+const isFullscreen = ref(false);
 const exportOpen = ref(false);
 const exportBusy = ref<"" | "svg" | "png">("");
 const exportNote = ref("");
 const exportError = ref(false);
 const nodePositions = ref<Record<string, Point>>({});
+const edgeRouteOverrides = ref<Record<string, EdgeRouteOverride>>({});
 const lastFittedSignature = ref("");
 const stagedLayout = ref<StoredLayoutSnapshot | null>(null);
 const layoutNote = ref("");
 const layoutNoteError = ref(false);
 const diagramMode = computed<DiagramMode>(() => props.mode ?? "fields");
 const isWorkflowView = computed(() => diagramMode.value === "workflow");
+const nodeHeaderHeight = computed(() =>
+  isWorkflowView.value ? HEADER_HEIGHT : FIELD_HEADER_HEIGHT,
+);
+const fieldScope = computed<"current" | "all">(
+  () => props.fieldScope ?? "current",
+);
+const showingAllFieldRelations = computed(
+  () => !isWorkflowView.value && fieldScope.value === "all",
+);
+const allFieldRelationsReady = computed(() =>
+  Array.isArray(props.allRelations),
+);
+const activeRelations = computed<TableRelation[]>(() =>
+  showingAllFieldRelations.value
+    ? (props.allRelations ?? [])
+    : props.info.relations,
+);
 const diagramEyebrow = computed(() =>
-  isWorkflowView.value ? "DATA WORKFLOW" : "ER DIAGRAM",
+  isWorkflowView.value
+    ? "DATA WORKFLOW"
+    : showingAllFieldRelations.value
+      ? "DATABASE ER DIAGRAM"
+      : "ER DIAGRAM",
 );
 const diagramTitle = computed(() =>
   isWorkflowView.value
     ? "整体流程与层次"
-    : `${props.info.table.name} 字段关系`,
+    : showingAllFieldRelations.value
+      ? "全库字段关系"
+      : `${props.info.table.name} 字段关系`,
 );
 const emptyTitleText = computed(
   () =>
     props.emptyTitle ||
     (isWorkflowView.value
       ? "尚未构造 ER_DIAGRAM"
+      : showingAllFieldRelations.value &&
+          props.allRelationsLoading
+        ? "正在加载全库字段关系…"
+        : showingAllFieldRelations.value &&
+            props.allRelationsError &&
+            !allFieldRelationsReady.value
+          ? "全库字段关系加载失败"
       : "没有检测到物理外键"),
 );
 const emptyDescriptionText = computed(
@@ -158,6 +205,16 @@ const emptyDescriptionText = computed(
     props.emptyDescription ||
     (isWorkflowView.value
       ? "在当前库创建 ER_DIAGRAM 关系表后，这里会按来源 → 目标展示整体流程与层次。"
+      : showingAllFieldRelations.value &&
+          props.allRelationsLoading
+        ? "正在读取当前数据库全部基表的物理外键约束…"
+        : showingAllFieldRelations.value &&
+            props.allRelationsError &&
+            !allFieldRelationsReady.value
+          ? props.allRelationsError
+          : showingAllFieldRelations.value &&
+              allFieldRelationsReady.value
+            ? "当前数据库的全部基表之间尚未声明 FOREIGN KEY 约束。"
       : "当前表未检测到数据库物理外键；逻辑加载、映射与汇总关系请在整体流程中查看。"),
 );
 const searchPlaceholder = computed(() =>
@@ -165,8 +222,8 @@ const searchPlaceholder = computed(() =>
 );
 const legendHint = computed(() =>
   isWorkflowView.value
-    ? "层级方向：来源 → 目标 · 拖动分层块移动整层 · 拖动空白平移 · 滚轮缩放 · 双击表打开"
-    : "端点：鸦脚=多，单杠=一，圆圈=可选 · 流光方向：来源 → 目标 · 拖动表格移动节点 · 拖动空白平移 · 滚轮缩放 · 双击表打开",
+    ? "层级方向：来源 → 目标 · 拖动分层块移动整层 · 拖动连线标签调整折点 · 拖动空白平移 · 滚轮缩放"
+    : "端点：鸦脚=多，单杠=一，圆圈=可选 · 拖动连线标签调整折点 · 拖动表格移动节点 · 拖动空白平移 · 滚轮缩放",
 );
 let resizeObserver: ResizeObserver | null = null;
 let panDrag:
@@ -197,6 +254,22 @@ let groupDrag:
       origins: Record<string, Point>;
       moved: boolean;
     }
+  | null = null;
+let edgeBendDrag:
+  | {
+      edgeId: string;
+      pointerId: number;
+      axis: "x" | "y";
+      startX: number;
+      startY: number;
+      startChannel: number;
+      min: number;
+      max: number;
+      moved: boolean;
+    }
+  | null = null;
+let fullscreenViewRestore:
+  | { zoom: number; panX: number; panY: number }
   | null = null;
 let minimapDragPointerId: number | null = null;
 
@@ -251,7 +324,13 @@ const baseGraph = computed<{ nodes: BaseNode[]; edges: BaseEdge[] }>(() => {
   const rawEdges: BaseEdge[] = [];
   const nodeOrder = new Map<string, number>();
 
-  props.info.relations.forEach((relation, index) => {
+  if (showingAllFieldRelations.value && allFieldRelationsReady.value) {
+    for (const table of props.allRelationTables ?? []) {
+      addReference(normalizedRef(table), []);
+    }
+  }
+
+  activeRelations.value.forEach((relation, index) => {
     const sourceColumns = isWorkflowView.value
       ? []
       : relation.sourceColumns;
@@ -440,7 +519,7 @@ const columnLayouts = computed(() => {
       result.set(node.key, {
         visible: [],
         hidden: 0,
-        height: nodeHeight(0, false),
+        height: nodeHeight(0, false, nodeHeaderHeight.value),
         hasFooter: false,
       });
       continue;
@@ -456,7 +535,11 @@ const columnLayouts = computed(() => {
       result.set(node.key, {
         visible: allColumns,
         hidden: 0,
-        height: nodeHeight(allColumns.length, hasFooter),
+        height: nodeHeight(
+          allColumns.length,
+          hasFooter,
+          nodeHeaderHeight.value,
+        ),
         hasFooter,
       });
       continue;
@@ -480,7 +563,11 @@ const columnLayouts = computed(() => {
     result.set(node.key, {
       visible,
       hidden,
-      height: nodeHeight(visible.length, hidden > 0),
+      height: nodeHeight(
+        visible.length,
+        hidden > 0,
+        nodeHeaderHeight.value,
+      ),
       hasFooter: hidden > 0,
     });
   }
@@ -492,7 +579,7 @@ const layoutNodes = computed<LayoutNode[]>(() => {
     const columns = columnLayouts.value.get(node.key) ?? {
       visible: [],
       hidden: 0,
-      height: nodeHeight(0, false),
+      height: nodeHeight(0, false, nodeHeaderHeight.value),
       hasFooter: false,
     };
     const position = nodePositions.value[node.key] ?? { x: 0, y: 0 };
@@ -608,6 +695,8 @@ const layoutEdges = computed<LayoutEdge[]>(() => {
   const searchMatches = matchedNodeKeys.value;
   const activeFocus = focusKey.value;
   const hoveredEdge = hoveredEdgeId.value;
+  const selectedEdge = selectedEdgeId.value;
+  const activeEdge = hoveredEdge || selectedEdge;
   const neighbors = neighborKeys.value;
   const hoveredEndpoints = highlightedEdgeEndpoints.value;
 
@@ -620,6 +709,8 @@ const layoutEdges = computed<LayoutEdge[]>(() => {
       target,
       edge.relation.sourceColumns,
       edge.relation.targetColumns,
+      edgeRouteOverrides.value[edge.id],
+      nodeHeaderHeight.value,
     );
     const focusConnected =
       Boolean(activeFocus) &&
@@ -628,7 +719,7 @@ const layoutEdges = computed<LayoutEdge[]>(() => {
       searchActive &&
       (searchMatches.has(edge.sourceKey) ||
         searchMatches.has(edge.targetKey));
-    const hovered = hoveredEdge === edge.id;
+    const hovered = activeEdge === edge.id;
     const highlighted =
       hovered ||
       focusConnected ||
@@ -636,7 +727,7 @@ const layoutEdges = computed<LayoutEdge[]>(() => {
       hoveredEndpoints.has(edge.sourceKey) ||
       hoveredEndpoints.has(edge.targetKey);
     const dimmed =
-      (Boolean(hoveredEdge) && !hovered) ||
+      (Boolean(activeEdge) && !hovered) ||
       (Boolean(activeFocus) && !focusConnected && !hovered) ||
       (searchActive && !searchConnected && !hovered);
     return [
@@ -644,15 +735,22 @@ const layoutEdges = computed<LayoutEdge[]>(() => {
         ...edge,
         source,
         target,
+        points: geometry.points,
         path: geometry.path,
         labelX: geometry.labelX,
         labelY: geometry.labelY,
+        bend: geometry.bend,
+        routeOverridden: geometry.routeOverridden,
         highlighted,
         dimmed,
       },
     ];
   });
 });
+
+const adjustedRouteCount = computed(
+  () => Object.keys(edgeRouteOverrides.value).length,
+);
 
 const legendItems = computed(() => {
   const present = new Set(
@@ -694,6 +792,14 @@ const worldBounds = computed(() => {
     maxX = Math.max(maxX, node.x + node.width + 24);
     maxY = Math.max(maxY, node.y + node.height + 24);
   }
+  for (const edge of layoutEdges.value) {
+    for (const point of edge.points) {
+      minX = Math.min(minX, point.x - 16);
+      minY = Math.min(minY, point.y - 16);
+      maxX = Math.max(maxX, point.x + 16);
+      maxY = Math.max(maxY, point.y + 16);
+    }
+  }
   if (hasSelfRelation.value) {
     maxX += SELF_LOOP_LABEL_SPACE;
   }
@@ -734,13 +840,22 @@ const focusedNode = computed(() =>
 );
 
 const graphSignature = computed(() => {
-  const relationSignature = props.info.relations
+  const relationSignature = activeRelations.value
     .map(
       (relation) =>
         `${tableKey(relation.source)}>${tableKey(relation.target)}:${relation.name}`,
     )
     .join("|");
-  return `${diagramMode.value}::${selectedTableKey.value}::${props.tables.length}::${relationSignature}`;
+  return [
+    diagramMode.value,
+    fieldScope.value,
+    showingAllFieldRelations.value
+      ? `all:${props.info.table.catalog || "default"}`
+      : selectedTableKey.value,
+    props.tables.length,
+    props.allRelationTables?.length ?? 0,
+    relationSignature,
+  ].join("::");
 });
 
 const diagramStorageKey = computed(() => {
@@ -750,13 +865,16 @@ const diagramStorageKey = computed(() => {
     table.schema,
     table.name,
   ].join(".");
+  const layoutScope = showingAllFieldRelations.value
+    ? `catalog:${table.catalog || "default"}`
+    : tableScope;
   return [
     "duckdb-report",
     "er-layout",
     "v1",
     props.scopeKey || "default",
-    diagramMode.value,
-    tableScope,
+    showingAllFieldRelations.value ? "fields-all" : diagramMode.value,
+    layoutScope,
   ].join(":");
 });
 
@@ -842,6 +960,26 @@ function isValidStoredLayout(
   ) {
     return false;
   }
+  if (candidate.edgeRoutes !== undefined) {
+    if (
+      !candidate.edgeRoutes ||
+      typeof candidate.edgeRoutes !== "object" ||
+      Array.isArray(candidate.edgeRoutes)
+    ) {
+      return false;
+    }
+    const edgeIds = new Set(baseGraph.value.edges.map((edge) => edge.id));
+    for (const [edgeId, route] of Object.entries(candidate.edgeRoutes)) {
+      if (
+        !edgeIds.has(edgeId) ||
+        !route ||
+        typeof route !== "object" ||
+        !Number.isFinite(route.channel)
+      ) {
+        return false;
+      }
+    }
+  }
   return expectedKeys.every((key) => {
     const point = candidate.nodePositions?.[key];
     return (
@@ -876,6 +1014,12 @@ function currentLayoutSnapshot(): StoredLayoutSnapshot {
     zoom: zoom.value,
     panX: panX.value,
     panY: panY.value,
+    edgeRoutes: Object.fromEntries(
+      Object.entries(edgeRouteOverrides.value).map(([key, route]) => [
+        key,
+        { ...route },
+      ]),
+    ),
     showAllFields: showAllFields.value,
     expandedNodeKeys: Array.from(expandedNodeKeys.value),
   };
@@ -894,6 +1038,14 @@ function applyStoredLayout(snapshot: StoredLayoutSnapshot) {
       { ...point },
     ]),
   );
+  edgeRouteOverrides.value = Object.fromEntries(
+    Object.entries(snapshot.edgeRoutes ?? {}).map(([key, route]) => [
+      key,
+      { ...route },
+    ]),
+  );
+  selectedEdgeId.value = "";
+  alignmentGuides.value = [];
   zoom.value = clamp(snapshot.zoom, MIN_ZOOM, MAX_ZOOM);
   panX.value = snapshot.panX;
   panY.value = snapshot.panY;
@@ -952,7 +1104,9 @@ function arrangeGraph() {
       let cursorY = CANVAS_PADDING_Y;
       for (const node of sortedNodes) {
         const columnLayout = columnLayouts.value.get(node.key);
-        const height = columnLayout?.height ?? nodeHeight(0, false);
+        const height =
+          columnLayout?.height ??
+          nodeHeight(0, false, nodeHeaderHeight.value);
         positions[node.key] = { x: columnX, y: cursorY };
         cursorY += height + NODE_GAP;
       }
@@ -978,7 +1132,9 @@ function arrangeGraph() {
       );
       for (const node of sortedNodes) {
         const columnLayout = columnLayouts.value.get(node.key);
-        const height = columnLayout?.height ?? nodeHeight(0, false);
+        const height =
+          columnLayout?.height ??
+          nodeHeight(0, false, nodeHeaderHeight.value);
         positions[node.key] = { x: columnX, y: cursorY };
         cursorY += height + NODE_GAP;
       }
@@ -987,6 +1143,9 @@ function arrangeGraph() {
     columnX += NODE_WIDTH + columnGap;
   }
   nodePositions.value = positions;
+  edgeRouteOverrides.value = {};
+  selectedEdgeId.value = "";
+  alignmentGuides.value = [];
 }
 
 function fitDiagram() {
@@ -1126,6 +1285,11 @@ function clearFocus() {
   hoveredNodeKey.value = "";
 }
 
+function requestFieldScope(scope: "current" | "all") {
+  if (isWorkflowView.value || fieldScope.value === scope) return;
+  emit("field-scope-change", scope);
+}
+
 function focusFirstMatch() {
   const firstKey = matchedNodeKeys.value.values().next().value;
   if (!firstKey) return;
@@ -1161,7 +1325,7 @@ function onCanvasPointerDown(event: PointerEvent) {
   const target = event.target as HTMLElement | null;
   if (
     target?.closest(
-      ".er-table-node, .er-toolbar, .er-minimap, .er-legend, .er-zoom-controls",
+      ".er-table-node, .er-toolbar, .er-minimap, .er-legend, .er-zoom-controls, .er-edge-label",
     )
   ) {
     return;
@@ -1195,14 +1359,113 @@ function onCanvasPointerUp(event: PointerEvent) {
   if (!panDrag || panDrag.pointerId !== event.pointerId) return;
   if (!panDrag.moved) {
     clearFocus();
+    selectedEdgeId.value = "";
   }
   panDrag = null;
   panning.value = false;
 }
 
+function alignmentSiblings(node: LayoutNode) {
+  return layoutNodes.value.filter(
+    (candidate) =>
+      candidate.key !== node.key &&
+      (!isWorkflowView.value ||
+        candidate.groupKey === node.groupKey),
+  );
+}
+
+function snapNodeAxis(
+  rawValue: number,
+  siblingValues: number[],
+  allowGrid: boolean,
+) {
+  const threshold = ALIGN_SNAP_SCREEN_PX / Math.max(zoom.value, 0.1);
+  let closest: number | null = null;
+  let closestDistance = Number.POSITIVE_INFINITY;
+  for (const value of siblingValues) {
+    const distance = Math.abs(rawValue - value);
+    if (distance < closestDistance) {
+      closest = value;
+      closestDistance = distance;
+    }
+  }
+  if (closest !== null && closestDistance <= threshold) {
+    return { value: closest, aligned: true };
+  }
+  if (allowGrid) {
+    const gridValue =
+      Math.round(rawValue / ALIGN_GRID) * ALIGN_GRID;
+    if (Math.abs(rawValue - gridValue) <= threshold * 0.7) {
+      return { value: gridValue, aligned: false };
+    }
+  }
+  return { value: rawValue, aligned: false };
+}
+
+function snapNodePosition(
+  node: LayoutNode,
+  rawX: number,
+  rawY: number,
+) {
+  if (!autoAlignEnabled.value) {
+    alignmentGuides.value = [];
+    return { x: rawX, y: rawY };
+  }
+  const siblings = alignmentSiblings(node);
+  const x = snapNodeAxis(
+    rawX,
+    siblings.map((candidate) => candidate.x),
+    true,
+  );
+  const y = snapNodeAxis(
+    rawY,
+    siblings.map((candidate) => candidate.y),
+    true,
+  );
+  const guides: Array<{ axis: "x" | "y"; value: number }> = [];
+  if (x.aligned) guides.push({ axis: "x", value: x.value });
+  if (y.aligned) guides.push({ axis: "y", value: y.value });
+  alignmentGuides.value = guides;
+  return { x: x.value, y: y.value };
+}
+
+function alignLayerGroups() {
+  if (!isWorkflowView.value) return;
+  const groups = new Map<string, LayoutNode[]>();
+  for (const node of layoutNodes.value) {
+    const group = groups.get(node.groupKey) ?? [];
+    group.push(node);
+    groups.set(node.groupKey, group);
+  }
+  const next = { ...nodePositions.value };
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const xs = group
+      .map((node) => nodePositions.value[node.key]?.x ?? node.x)
+      .sort((left, right) => left - right);
+    const middle = Math.floor(xs.length / 2);
+    const targetX =
+      xs.length % 2 === 1
+        ? xs[middle]
+        : Math.round(((xs[middle - 1] + xs[middle]) / 2) * 10) / 10;
+    for (const node of group) {
+      const current = nodePositions.value[node.key] ?? {
+        x: node.x,
+        y: node.y,
+      };
+      next[node.key] = { x: targetX, y: current.y };
+    }
+  }
+  nodePositions.value = next;
+  alignmentGuides.value = [];
+  layoutNote.value = "各层内节点已对齐";
+  layoutNoteError.value = false;
+}
+
 function startNodeDrag(event: PointerEvent, node: LayoutNode) {
   if (event.button !== 0) return;
   event.preventDefault();
+  selectedEdgeId.value = "";
   nodeDrag = {
     key: node.key,
     startX: event.clientX,
@@ -1225,20 +1488,26 @@ function onNodePointerMove(event: PointerEvent) {
     layoutNote.value = "";
     layoutNoteError.value = false;
   }
+  const node = nodeMap.value.get(nodeDrag.key);
+  if (!node) return;
+  const position = snapNodePosition(
+    node,
+    nodeDrag.originX + deltaX,
+    nodeDrag.originY + deltaY,
+  );
   nodePositions.value = {
     ...nodePositions.value,
-    [nodeDrag.key]: {
-      x: nodeDrag.originX + deltaX,
-      y: nodeDrag.originY + deltaY,
-    },
+    [nodeDrag.key]: position,
   };
 }
 
 function onNodePointerUp() {
   if (nodeDrag && !nodeDrag.moved) {
     focusedNodeKey.value = nodeDrag.key;
+    selectedEdgeId.value = "";
   }
   nodeDrag = null;
+  alignmentGuides.value = [];
   window.removeEventListener("pointermove", onNodePointerMove);
   window.removeEventListener("pointerup", onNodePointerUp);
   window.removeEventListener("pointercancel", onNodePointerUp);
@@ -1256,6 +1525,8 @@ function stopNodeDrag() {
 function startGroupDrag(event: PointerEvent, group: GroupBox) {
   if (event.button !== 0) return;
   event.preventDefault();
+  selectedEdgeId.value = "";
+  alignmentGuides.value = [];
   const origins: Record<string, Point> = {};
   for (const key of group.nodeKeys) {
     const position = nodePositions.value[key];
@@ -1279,8 +1550,12 @@ function startGroupDrag(event: PointerEvent, group: GroupBox) {
 
 function onGroupPointerMove(event: PointerEvent) {
   if (!groupDrag) return;
-  const deltaX = (event.clientX - groupDrag.startX) / zoom.value;
-  const deltaY = (event.clientY - groupDrag.startY) / zoom.value;
+  let deltaX = (event.clientX - groupDrag.startX) / zoom.value;
+  let deltaY = (event.clientY - groupDrag.startY) / zoom.value;
+  if (autoAlignEnabled.value) {
+    deltaX = Math.round(deltaX / ALIGN_GRID) * ALIGN_GRID;
+    deltaY = Math.round(deltaY / ALIGN_GRID) * ALIGN_GRID;
+  }
   if (Math.abs(deltaX) + Math.abs(deltaY) > 3) {
     groupDrag.moved = true;
     layoutNote.value = "";
@@ -1299,6 +1574,7 @@ function onGroupPointerMove(event: PointerEvent) {
 function onGroupPointerUp() {
   groupDrag = null;
   draggingGroupKey.value = "";
+  alignmentGuides.value = [];
   window.removeEventListener("pointermove", onGroupPointerMove);
   window.removeEventListener("pointerup", onGroupPointerUp);
   window.removeEventListener("pointercancel", onGroupPointerUp);
@@ -1307,6 +1583,174 @@ function onGroupPointerUp() {
 function stopGroupDrag() {
   if (groupDrag) {
     onGroupPointerUp();
+  }
+}
+
+function updateEdgeRoute(edgeId: string, channel: number) {
+  edgeRouteOverrides.value = {
+    ...edgeRouteOverrides.value,
+    [edgeId]: { channel },
+  };
+}
+
+function startEdgeBendDrag(event: PointerEvent, edge: LayoutEdge) {
+  if (event.button !== 0 || !edge.bend) return;
+  event.preventDefault();
+  event.stopPropagation();
+  selectedEdgeId.value = edge.id;
+  hoveredEdgeId.value = edge.id;
+  edgeBendDrag = {
+    edgeId: edge.id,
+    pointerId: event.pointerId,
+    axis: edge.bend.axis,
+    startX: event.clientX,
+    startY: event.clientY,
+    startChannel: edge.bend.channel,
+    min: edge.bend.min,
+    max: edge.bend.max,
+    moved: false,
+  };
+  window.addEventListener("pointermove", onEdgeBendPointerMove);
+  window.addEventListener("pointerup", onEdgeBendPointerUp, { once: true });
+  window.addEventListener("pointercancel", onEdgeBendPointerUp, {
+    once: true,
+  });
+}
+
+function onEdgeBendPointerMove(event: PointerEvent) {
+  if (!edgeBendDrag || edgeBendDrag.pointerId !== event.pointerId) return;
+  const pixelDelta =
+    edgeBendDrag.axis === "x"
+      ? event.clientX - edgeBendDrag.startX
+      : event.clientY - edgeBendDrag.startY;
+  if (Math.abs(pixelDelta) > 1) {
+    edgeBendDrag.moved = true;
+    layoutNote.value = "";
+    layoutNoteError.value = false;
+  }
+  const next = clamp(
+    edgeBendDrag.startChannel + pixelDelta / Math.max(zoom.value, 0.1),
+    edgeBendDrag.min,
+    edgeBendDrag.max,
+  );
+  updateEdgeRoute(
+    edgeBendDrag.edgeId,
+    Math.round(next * 2) / 2,
+  );
+}
+
+function onEdgeBendPointerUp(event: PointerEvent) {
+  if (!edgeBendDrag || edgeBendDrag.pointerId !== event.pointerId) return;
+  if (edgeBendDrag.moved) {
+    layoutNote.value = "折线位置已调整";
+    layoutNoteError.value = false;
+  }
+  edgeBendDrag = null;
+  window.removeEventListener("pointermove", onEdgeBendPointerMove);
+  window.removeEventListener("pointerup", onEdgeBendPointerUp);
+  window.removeEventListener("pointercancel", onEdgeBendPointerUp);
+}
+
+function stopEdgeBendDrag() {
+  if (!edgeBendDrag) return;
+  edgeBendDrag = null;
+  window.removeEventListener("pointermove", onEdgeBendPointerMove);
+  window.removeEventListener("pointerup", onEdgeBendPointerUp);
+  window.removeEventListener("pointercancel", onEdgeBendPointerUp);
+}
+
+function resetEdgeRoute(edgeId: string) {
+  if (!(edgeId in edgeRouteOverrides.value)) return;
+  const next = { ...edgeRouteOverrides.value };
+  delete next[edgeId];
+  edgeRouteOverrides.value = next;
+  layoutNote.value = "已恢复自动折线";
+  layoutNoteError.value = false;
+}
+
+function resetAllEdgeRoutes() {
+  if (Object.keys(edgeRouteOverrides.value).length === 0) return;
+  edgeRouteOverrides.value = {};
+  layoutNote.value = "已恢复全部自动折线";
+  layoutNoteError.value = false;
+}
+
+function onEdgeLabelKeydown(event: KeyboardEvent, edge: LayoutEdge) {
+  if (!edge.bend) return;
+  const keys =
+    edge.bend.axis === "x"
+      ? ["ArrowLeft", "ArrowRight"]
+      : ["ArrowUp", "ArrowDown"];
+  if (!keys.includes(event.key)) return;
+  event.preventDefault();
+  const direction =
+    event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 1;
+  const step = event.shiftKey ? ALIGN_GRID : 4;
+  updateEdgeRoute(
+    edge.id,
+    clamp(edge.bend.channel + direction * step, edge.bend.min, edge.bend.max),
+  );
+  selectedEdgeId.value = edge.id;
+  layoutNote.value = "折线位置已调整";
+  layoutNoteError.value = false;
+}
+
+function edgeLabelTitle(edge: LayoutEdge) {
+  const base = relationTitle(edge.relation);
+  return edge.bend
+    ? `${base} · 拖动标签调整折弯位置，双击恢复自动折线`
+    : base;
+}
+
+function syncCanvasSize() {
+  const canvas = canvasRef.value;
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width > 0 && rect.height > 0) {
+    canvasSize.value = {
+      width: rect.width,
+      height: rect.height,
+    };
+  }
+}
+
+function toggleFullscreen() {
+  if (isFullscreen.value) {
+    exitFullscreen();
+    return;
+  }
+  fullscreenViewRestore = {
+    zoom: zoom.value,
+    panX: panX.value,
+    panY: panY.value,
+  };
+  isFullscreen.value = true;
+  layoutNote.value = "";
+  layoutNoteError.value = false;
+  void nextTick(() => {
+    syncCanvasSize();
+    fitDiagram();
+  });
+}
+
+function exitFullscreen() {
+  if (!isFullscreen.value) return;
+  isFullscreen.value = false;
+  void nextTick(() => {
+    syncCanvasSize();
+    if (fullscreenViewRestore) {
+      zoom.value = fullscreenViewRestore.zoom;
+      panX.value = fullscreenViewRestore.panX;
+      panY.value = fullscreenViewRestore.panY;
+    }
+    fullscreenViewRestore = null;
+  });
+}
+
+function onGlobalKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape" && isFullscreen.value) {
+    event.preventDefault();
+    exitFullscreen();
   }
 }
 
@@ -1470,6 +1914,12 @@ function diagramExportBounds(
     maxX = Math.max(maxX, maxNodeRight + SELF_LOOP_LABEL_SPACE);
   }
   for (const edge of edges) {
+    for (const point of edge.points) {
+      minX = Math.min(minX, point.x - 8);
+      minY = Math.min(minY, point.y - 8);
+      maxX = Math.max(maxX, point.x + 8);
+      maxY = Math.max(maxY, point.y + 8);
+    }
     const label = truncateExportText(
       relationDisplayLabel(edge.relation),
       210,
@@ -1509,9 +1959,10 @@ function buildERDiagramSvg(options: { omitText?: boolean } = {}) {
   const groupFontSize = 10 * scale;
   const edgeLabelFontSize = 10 * scale;
   const glyphFontSize = 10 * scale;
-  const columnFont = `500 ${columnFontSize}px ${palette.mono}`;
+  const exportHeaderHeight = nodeHeaderHeight.value;
+  const columnFont = `400 ${columnFontSize}px ${palette.mono}`;
   const typeFont = `400 ${typeFontSize}px ${palette.mono}`;
-  const headerFont = `600 ${headerFontSize}px ${palette.mono}`;
+  const headerFont = `700 ${headerFontSize}px ${palette.mono}`;
   const groupFont = `700 ${groupFontSize}px ${palette.mono}`;
   const edgeFont = `400 ${edgeLabelFontSize}px ${palette.mono}`;
   const kindFont = `700 ${kindFontSize}px ${palette.mono}`;
@@ -1540,7 +1991,7 @@ function buildERDiagramSvg(options: { omitText?: boolean } = {}) {
   };
 
   parts.push(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${svgNumber(bounds.minX)} ${svgNumber(bounds.minY)} ${width} ${height}">`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${svgNumber(bounds.minX)} ${svgNumber(bounds.minY)} ${width} ${height}" font-family="${mono}" font-synthesis="none" text-rendering="geometricPrecision">`,
   );
   parts.push(
     `<title>${escapeXml(
@@ -1550,6 +2001,9 @@ function buildERDiagramSvg(options: { omitText?: boolean } = {}) {
     )}</title>`,
   );
   parts.push("<defs>");
+  parts.push(
+    "<style>text{font-family:inherit;font-synthesis:none;text-rendering:geometricPrecision}</style>",
+  );
   parts.push(
     `<pattern id="er-export-dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="${palette.borderStrong}" fill-opacity="0.42"/></pattern>`,
   );
@@ -1661,20 +2115,20 @@ function buildERDiagramSvg(options: { omitText?: boolean } = {}) {
       `<g id="er-export-node-${index}" data-label="${escapeXml(node.label)}">`,
     );
     parts.push(
-      `<rect x="${svgNumber(node.x)}" y="${svgNumber(node.y)}" width="${svgNumber(node.width)}" height="${svgNumber(node.height)}" rx="11" fill="${palette.panel}" stroke="${border}" stroke-width="${selected ? 2 : 1}"/>`,
+      `<rect data-role="node-surface" x="${svgNumber(node.x)}" y="${svgNumber(node.y)}" width="${svgNumber(node.width)}" height="${svgNumber(node.height)}" rx="11" fill="${palette.panel}" stroke="${border}" stroke-width="${selected ? 2 : 1}"/>`,
     );
     parts.push(`<g clip-path="url(#er-export-node-clip-${index})">`);
     parts.push(
-      `<rect x="${svgNumber(node.x)}" y="${svgNumber(node.y)}" width="${svgNumber(node.width)}" height="${HEADER_HEIGHT}" fill="${palette.panel3}" fill-opacity="0.62"/>`,
+      `<rect data-role="node-header" x="${svgNumber(node.x)}" y="${svgNumber(node.y)}" width="${svgNumber(node.width)}" height="${exportHeaderHeight}" fill="${palette.headerFill}" fill-opacity="${palette.headerFillOpacity}"/>`,
     );
     parts.push(
-      `<line x1="${svgNumber(node.x)}" y1="${svgNumber(node.y + HEADER_HEIGHT)}" x2="${svgNumber(node.x + node.width)}" y2="${svgNumber(node.y + HEADER_HEIGHT)}" stroke="${palette.border}" stroke-width="1"/>`,
+      `<line x1="${svgNumber(node.x)}" y1="${svgNumber(node.y + exportHeaderHeight)}" x2="${svgNumber(node.x + node.width)}" y2="${svgNumber(node.y + exportHeaderHeight)}" stroke="${palette.border}" stroke-width="1"/>`,
     );
     const kindLabel = nodeKindLabel(node.tableType, node.external);
     const kindText = truncateExportText(kindLabel, 86, kindFont);
     const kindWidth = measureExportText(kindText, kindFont) + 10;
     const chipX = node.x + 10;
-    const chipY = node.y + (HEADER_HEIGHT - 16) / 2;
+    const chipY = node.y + (exportHeaderHeight - 16) / 2;
     const kindColor = /VIEW/i.test(kindLabel)
       ? palette.blue
       : node.external
@@ -1701,18 +2155,21 @@ function buildERDiagramSvg(options: { omitText?: boolean } = {}) {
     );
     pushText({
       x: nameX,
-      y: node.y + HEADER_HEIGHT / 2 + headerFontSize * 0.35,
+      y: node.y + exportHeaderHeight / 2 + headerFontSize * 0.35,
       text: nameText,
       fill: palette.text,
       fontSize: headerFontSize,
-      fontWeight: 600,
+      fontWeight: 700,
       font: headerFont,
       align: "start",
     });
 
     node.visible.forEach((column, columnIndex) => {
       const rowY =
-        node.y + HEADER_HEIGHT + COLUMNS_PADDING + columnIndex * COLUMN_HEIGHT;
+        node.y +
+        exportHeaderHeight +
+        COLUMNS_PADDING +
+        columnIndex * COLUMN_HEIGHT;
       const rowCenter = rowY + COLUMN_HEIGHT / 2;
       if (column.isKey) {
         parts.push(
@@ -1770,7 +2227,7 @@ function buildERDiagramSvg(options: { omitText?: boolean } = {}) {
         text: columnName,
         fill: palette.text,
         fontSize: columnFontSize,
-        fontWeight: 500,
+        fontWeight: 400,
         font: columnFont,
         align: "start",
       });
@@ -1993,6 +2450,9 @@ watch(
     focusedNodeKey.value = "";
     hoveredNodeKey.value = "";
     hoveredEdgeId.value = "";
+    selectedEdgeId.value = "";
+    alignmentGuides.value = [];
+    stopEdgeBendDrag();
     lastFittedSignature.value = "";
     layoutNote.value = "";
     layoutNoteError.value = false;
@@ -2026,6 +2486,7 @@ watch(
 
 onMounted(() => {
   document.addEventListener("pointerdown", closeExportMenu);
+  document.addEventListener("keydown", onGlobalKeydown);
   if (!canvasRef.value) return;
   resizeObserver = new ResizeObserver((entries) => {
     const entry = entries[0];
@@ -2040,14 +2501,21 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   document.removeEventListener("pointerdown", closeExportMenu);
+  document.removeEventListener("keydown", onGlobalKeydown);
   resizeObserver?.disconnect();
   stopNodeDrag();
   stopGroupDrag();
+  stopEdgeBendDrag();
 });
 </script>
 
 <template>
-  <section class="er-shell">
+  <Teleport to="body" :disabled="!isFullscreen">
+    <section
+      class="er-shell"
+      :class="{ 'is-fullscreen': isFullscreen }"
+      :style="{ '--er-node-header-height': `${nodeHeaderHeight}px` }"
+    >
     <header class="er-head">
       <div>
         <span class="eyebrow">{{ diagramEyebrow }}</span>
@@ -2059,7 +2527,35 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <div v-if="layoutNodes.length > 0" class="er-toolbar">
+    <div
+      v-if="layoutNodes.length > 0 || showingAllFieldRelations"
+      class="er-toolbar"
+    >
+      <div
+        v-if="!isWorkflowView"
+        class="er-scope-switch"
+        role="tablist"
+        aria-label="字段关系范围"
+      >
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="fieldScope === 'current'"
+          :class="{ active: fieldScope === 'current' }"
+          @click="requestFieldScope('current')"
+        >
+          当前表
+        </button>
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="fieldScope === 'all'"
+          :class="{ active: fieldScope === 'all' }"
+          @click="requestFieldScope('all')"
+        >
+          全库
+        </button>
+      </div>
       <label class="search-field er-search">
         <AppIcon name="search" :size="13" />
         <input
@@ -2081,6 +2577,22 @@ onBeforeUnmount(() => {
       </label>
       <span v-if="searchQuery" class="er-search-count">
         {{ matchedNodeKeys.size }} 张匹配
+      </span>
+      <span
+        v-if="showingAllFieldRelations && allRelationsLoading"
+        class="er-scope-loading"
+        aria-live="polite"
+      >
+        正在读取全库关系…
+      </span>
+      <span
+        v-else-if="
+          showingAllFieldRelations && allRelationsError
+        "
+        class="er-scope-loading is-error"
+        :title="allRelationsError"
+      >
+        {{ allRelationsError }}
       </span>
       <button
         v-if="focusedNode"
@@ -2104,6 +2616,25 @@ onBeforeUnmount(() => {
           @click="expandAllFields"
         >
           {{ showAllFields ? "精简字段" : "全部字段" }}
+        </button>
+        <button
+          v-if="isWorkflowView"
+          type="button"
+          class="ghost-button small"
+          :aria-pressed="autoAlignEnabled"
+          title="拖动节点时自动吸附同层节点和网格"
+          @click="autoAlignEnabled = !autoAlignEnabled"
+        >
+          层内吸附
+        </button>
+        <button
+          v-if="isWorkflowView"
+          type="button"
+          class="ghost-button small"
+          title="将每个分层框内的节点对齐到同一列"
+          @click="alignLayerGroups"
+        >
+          层内对齐
         </button>
         <button
           type="button"
@@ -2136,6 +2667,15 @@ onBeforeUnmount(() => {
         >
           适应画布
         </button>
+        <button
+          v-if="adjustedRouteCount > 0"
+          type="button"
+          class="ghost-button small"
+          :title="`恢复 ${adjustedRouteCount} 条连线到自动折线位置`"
+          @click="resetAllEdgeRoutes"
+        >
+          恢复自动连线
+        </button>
         <div class="er-zoom-controls" aria-label="缩放控制">
           <button
             type="button"
@@ -2160,6 +2700,16 @@ onBeforeUnmount(() => {
             +
           </button>
         </div>
+        <button
+          type="button"
+          class="ghost-button small"
+          :aria-pressed="isFullscreen"
+          :title="isFullscreen ? '退出全屏（Esc）' : '全屏编辑图形'"
+          @click="toggleFullscreen"
+        >
+          <AppIcon name="external" :size="12" />
+          {{ isFullscreen ? "退出全屏" : "全屏编辑" }}
+        </button>
         <span
           v-if="layoutNote"
           class="er-layout-note"
@@ -2235,9 +2785,27 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="layoutNodes.length === 0" class="er-empty">
-      <AppIcon name="workflow" :size="32" />
+      <div
+        v-if="showingAllFieldRelations && allRelationsLoading"
+        class="duck-loader compact"
+      >
+        <span></span><span></span><span></span>
+      </div>
+      <AppIcon v-else name="workflow" :size="32" />
       <strong>{{ emptyTitleText }}</strong>
       <p>{{ emptyDescriptionText }}</p>
+      <button
+        v-if="
+          showingAllFieldRelations &&
+          allRelationsError &&
+          !allRelationsLoading
+        "
+        type="button"
+        class="ghost-button small"
+        @click="emit('reload-all-relations')"
+      >
+        重新加载
+      </button>
     </div>
 
     <div
@@ -2274,6 +2842,25 @@ onBeforeUnmount(() => {
             {{ group.label }}
           </span>
         </div>
+
+        <div
+          v-for="guide in alignmentGuides"
+          :key="`${guide.axis}-${guide.value}`"
+          class="er-alignment-guide"
+          :class="`axis-${guide.axis}`"
+          :style="
+            guide.axis === 'x'
+              ? {
+                  left: `${guide.value}px`,
+                  height: `${worldCanvasSize.height}px`,
+                }
+              : {
+                  top: `${guide.value}px`,
+                  width: `${worldCanvasSize.width}px`,
+                }
+          "
+          aria-hidden="true"
+        ></div>
 
         <svg
           class="er-edge-layer"
@@ -2340,6 +2927,7 @@ onBeforeUnmount(() => {
             v-for="(edge, edgeIndex) in layoutEdges"
             :key="edge.id"
             class="er-edge-group"
+            :data-edge-id="edge.id"
           >
             <path
               :d="edge.path"
@@ -2349,6 +2937,7 @@ onBeforeUnmount(() => {
                 {
                   'is-highlighted': edge.highlighted,
                   'is-dimmed': edge.dimmed,
+                  'is-selected': selectedEdgeId === edge.id,
                 },
               ]"
               :marker-start="edgeMarkerStart(edge)"
@@ -2362,6 +2951,7 @@ onBeforeUnmount(() => {
                 {
                   'is-highlighted': edge.highlighted,
                   'is-dimmed': edge.dimmed,
+                  'is-selected': selectedEdgeId === edge.id,
                 },
               ]"
               :style="{ animationDelay: edgeFlowDelay(edgeIndex) }"
@@ -2371,6 +2961,8 @@ onBeforeUnmount(() => {
               class="er-edge-hit"
               @mouseenter="hoveredEdgeId = edge.id"
               @mouseleave="hoveredEdgeId = ''"
+              @click.stop="selectedEdgeId = edge.id"
+              @dblclick.stop="resetEdgeRoute(edge.id)"
             />
           </g>
         </svg>
@@ -2384,16 +2976,32 @@ onBeforeUnmount(() => {
             {
               'is-highlighted': edge.highlighted,
               'is-dimmed': edge.dimmed,
+              'is-selected': selectedEdgeId === edge.id,
+              'is-adjustable': Boolean(edge.bend),
+              'is-vertical': edge.bend?.axis === 'y',
             },
           ]"
           :style="{
             left: `${edge.labelX}px`,
             top: `${edge.labelY}px`,
           }"
-          :title="relationTitle(edge.relation)"
+          :title="edgeLabelTitle(edge)"
+          :tabindex="edge.bend ? 0 : undefined"
+          :data-edge-id="edge.id"
           @mouseenter="hoveredEdgeId = edge.id"
           @mouseleave="hoveredEdgeId = ''"
+          @pointerdown="startEdgeBendDrag($event, edge)"
+          @click.stop="selectedEdgeId = edge.id"
+          @dblclick.stop="resetEdgeRoute(edge.id)"
+          @keydown="onEdgeLabelKeydown($event, edge)"
         >
+          <span
+            v-if="edge.bend"
+            class="er-edge-bend-grip"
+            aria-hidden="true"
+          >
+            {{ edge.bend.axis === "x" ? "↔" : "↕" }}
+          </span>
           <span class="er-edge-name">{{ relationLabel(edge.relation) }}</span>
           <span
             v-if="relationCardinality(edge.relation)"
@@ -2567,7 +3175,8 @@ onBeforeUnmount(() => {
         </svg>
       </div>
     </div>
-  </section>
+    </section>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -2612,6 +3221,32 @@ onBeforeUnmount(() => {
   background: var(--bg-deep);
 }
 
+.er-shell.is-fullscreen {
+  position: fixed;
+  z-index: 240;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.er-shell.is-fullscreen .er-head {
+  padding-top: 10px;
+  padding-bottom: 8px;
+}
+
+.er-shell.is-fullscreen .er-toolbar {
+  padding-right: 22px;
+  padding-left: 22px;
+}
+
+.er-shell.is-fullscreen .er-canvas {
+  min-height: 0;
+}
+
 .er-head {
   display: flex;
   align-items: flex-end;
@@ -2653,6 +3288,53 @@ onBeforeUnmount(() => {
   padding: 8px 16px;
   border-bottom: 1px solid var(--border);
   background: color-mix(in srgb, var(--panel-2) 82%, var(--panel));
+}
+
+.er-scope-switch {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.er-scope-switch button {
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--muted);
+  background: transparent;
+  font: calc(10.5px * var(--ui-font-scale)) var(--mono);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.er-scope-switch button:hover {
+  color: var(--text);
+  background: var(--panel-3);
+}
+
+.er-scope-switch button.active {
+  color: var(--blue);
+  background: var(--blue-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blue) 24%, transparent);
+}
+
+.er-scope-loading {
+  color: var(--blue);
+  font-size: calc(10.5px * var(--ui-font-scale));
+  white-space: nowrap;
+}
+
+.er-scope-loading.is-error {
+  max-width: 220px;
+  overflow: hidden;
+  color: var(--red);
+  text-overflow: ellipsis;
 }
 
 .er-search {
@@ -2953,6 +3635,25 @@ onBeforeUnmount(() => {
   opacity: 0.75;
 }
 
+.er-alignment-guide {
+  position: absolute;
+  z-index: 4;
+  pointer-events: none;
+  opacity: 0.72;
+}
+
+.er-alignment-guide.axis-x {
+  top: 0;
+  width: 0;
+  border-left: 1px dashed var(--orange);
+}
+
+.er-alignment-guide.axis-y {
+  left: 0;
+  height: 0;
+  border-top: 1px dashed var(--orange);
+}
+
 .er-edge-layer {
   position: absolute;
   inset: 0;
@@ -2980,6 +3681,11 @@ onBeforeUnmount(() => {
   stroke-opacity: 1;
 }
 
+.er-edge-path.is-selected {
+  stroke-width: 2.8;
+  stroke-opacity: 1;
+}
+
 .er-edge-path.is-dimmed {
   opacity: 0.16;
 }
@@ -3000,6 +3706,11 @@ onBeforeUnmount(() => {
   stroke-width: 2.8;
   opacity: 1;
   animation-duration: 0.7s;
+}
+
+.er-edge-flow.is-selected {
+  opacity: 1;
+  animation-duration: 0.8s;
 }
 
 .er-edge-flow.is-dimmed {
@@ -3106,6 +3817,41 @@ onBeforeUnmount(() => {
     border-color 0.15s ease,
     color 0.15s ease;
   cursor: pointer;
+}
+
+.er-edge-label.is-adjustable {
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.er-edge-label.is-adjustable.is-vertical {
+  cursor: ns-resize;
+}
+
+.er-edge-label.is-selected {
+  z-index: 3;
+  border-color: color-mix(in srgb, var(--blue) 60%, var(--border));
+  color: var(--text);
+  background: var(--panel);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--blue) 16%, transparent),
+    0 2px 8px rgba(0, 0, 0, 0.2);
+}
+
+.er-edge-bend-grip {
+  flex: 0 0 auto;
+  color: var(--blue);
+  font-size: calc(10px * var(--ui-font-scale));
+  font-weight: 800;
+  line-height: 1;
+  opacity: 0.72;
+}
+
+.er-edge-label:hover .er-edge-bend-grip,
+.er-edge-label:focus-visible .er-edge-bend-grip,
+.er-edge-label.is-selected .er-edge-bend-grip {
+  opacity: 1;
 }
 
 .er-edge-name {
@@ -3225,8 +3971,8 @@ onBeforeUnmount(() => {
 }
 
 .er-node-head {
-  height: 46px;
-  flex: 0 0 46px;
+  height: var(--er-node-header-height, 36px);
+  flex: 0 0 var(--er-node-header-height, 36px);
   display: flex;
   align-items: center;
   justify-content: space-between;
