@@ -57,6 +57,8 @@ test.describe("workspace visual system", () => {
     await openApp(page);
     await openPrimaryView(page, "数据");
     await expect(page.getByRole("heading", { name: "表数据工作台" })).toBeVisible();
+    await expect(page.locator(".data-toolbar strong")).toHaveText("8 行 · 4 列");
+    await expect(page.locator(".data-panel .result-search")).toHaveCount(0);
     await expect(page.getByText("10,482", { exact: true })).toBeVisible();
     await expect(page).toHaveScreenshot("data-dark.png", {
       animations: "disabled",

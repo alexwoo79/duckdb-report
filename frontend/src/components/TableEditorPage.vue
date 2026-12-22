@@ -1234,7 +1234,10 @@ function columnPosition(column: ColumnRef) {
           <div class="data-toolbar">
             <div>
               <span class="eyebrow">TABLE DATA</span>
-              <strong>{{ dataResult?.rowCount ?? 0 }} 行预览</strong>
+              <strong>
+                {{ formatNumber(dataResult?.rowCount ?? 0) }} 行 ·
+                {{ formatNumber(dataResult?.columns.length ?? 0) }} 列
+              </strong>
             </div>
             <div class="data-toolbar-actions">
               <span v-if="saveNote" class="save-note">{{ saveNote }}</span>
@@ -1292,6 +1295,7 @@ function columnPosition(column: ColumnRef) {
           <ResultGrid
             :result="dataResult"
             :editable="editableRows"
+            :searchable="false"
             empty-text="这张表当前没有数据"
             @edit-row="openRowEditor"
           />

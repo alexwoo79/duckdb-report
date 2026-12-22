@@ -8,6 +8,7 @@ const props = defineProps<{
   result: QueryResult | null;
   emptyText?: string;
   editable?: boolean;
+  searchable?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -155,7 +156,7 @@ async function exportResult(format: "csv" | "parquet") {
       </div>
       <template v-else>
         <div class="result-meta">
-          <label class="result-search">
+          <label v-if="searchable !== false" class="result-search">
             <AppIcon name="search" :size="13" />
             <input v-model="searchQuery" type="search" placeholder="搜索当前结果" />
           </label>
