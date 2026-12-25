@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "settings": {
+    "interfaceAddress": "10.10.10.113",
+    "port": 41735
+  },
+  "shares": []
+}

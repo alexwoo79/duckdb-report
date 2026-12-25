@@ -219,8 +219,10 @@ const shareSource = {
   reportFile: "runs/run-20261217/report.html",
   reportRenderedAt: "2026-12-17T09:20:00Z",
   dataSnapshotAt: "2026-12-17T09:20:00Z",
+  currentCatalog: "workspace",
   datasets: [
     {
+      catalog: "workspace",
       schema: "main",
       name: "customers",
       type: "BASE TABLE",
@@ -231,6 +233,7 @@ const shareSource = {
       ],
     },
     {
+      catalog: "workspace",
       schema: "main",
       name: "orders",
       type: "BASE TABLE",

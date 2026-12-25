@@ -1,0 +1,333 @@
+{
+  "version": 1,
+  "settings": {
+    "interfaceAddress": "10.10.10.113",
+    "port": 41735
+  },
+  "shares": [
+    {
+      "id": "shr_xh0k4hPeOdYuyaqE",
+      "name": "数据分享",
+      "runId": "",
+      "reportFile": "",
+      "passwordRevision": "pwr_v5qjzBwdcDCUzOZv",
+      "datasets": [
+        {
+          "id": "ds_d6bd67a52b57",
+          "label": "audit.change_log",
+          "schema": "audit",
+          "name": "change_log",
+          "columns": [
+            {
+              "name": "audit_id",
+              "type": "VARCHAR",
+              "nullable": false
+            },
+            {
+              "name": "changed_at",
+              "type": "TIMESTAMP",
+              "nullable": true
+            },
+            {
+              "name": "ledger_object",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "operation_type",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "business_key",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "changed_column",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "old_value",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "new_value",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "old_row",
+              "type": "JSON",
+              "nullable": true
+            },
+            {
+              "name": "new_row",
+              "type": "JSON",
+              "nullable": true
+            },
+            {
+              "name": "update_channel",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "script_name",
+              "type": "VARCHAR",
+              "nullable": true
+            }
+          ]
+        },
+        {
+          "id": "ds_4462f98f42af",
+          "label": "audit.contract_subitem_source_duplicates",
+          "schema": "audit",
+          "name": "contract_subitem_source_duplicates",
+          "columns": [
+            {
+              "name": "contract_id",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "subitem_content",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "vendor_contract_id",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "row_count",
+              "type": "BIGINT",
+              "nullable": true
+            },
+            {
+              "name": "distinct_payload_count",
+              "type": "BIGINT",
+              "nullable": true
+            },
+            {
+              "name": "source_files",
+              "type": "VARCHAR",
+              "nullable": true
+            }
+          ]
+        },
+        {
+          "id": "ds_619573f99420",
+          "label": "audit.subitem_vendor_amount_conflicts",
+          "schema": "audit",
+          "name": "subitem_vendor_amount_conflicts",
+          "columns": [
+            {
+              "name": "vendor_contract_id",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "subitem_row_count",
+              "type": "BIGINT",
+              "nullable": true
+            },
+            {
+              "name": "amount_variant_count",
+              "type": "BIGINT",
+              "nullable": true
+            },
+            {
+              "name": "minimum_amount",
+              "type": "DECIMAL(18,2)",
+              "nullable": true
+            },
+            {
+              "name": "maximum_amount",
+              "type": "DECIMAL(18,2)",
+              "nullable": true
+            }
+          ]
+        },
+        {
+          "id": "ds_02ac7f310a03",
+          "label": "收支合同台账_总表",
+          "schema": "main",
+          "name": "收支合同台账_总表",
+          "columns": [
+            {
+              "name": "签订日期",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "项目名称",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "合同名称",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "甲方单位名称",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "合同编号",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "牵头部门",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "业务类型",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "所属区域",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "是否总包",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "签订时间",
+              "type": "DATE",
+              "nullable": true
+            },
+            {
+              "name": "总合同额",
+              "type": "DECIMAL(18,2)",
+              "nullable": true
+            },
+            {
+              "name": "总开累计价",
+              "type": "DECIMAL(38,2)",
+              "nullable": true
+            },
+            {
+              "name": "总开累开票",
+              "type": "DECIMAL(38,2)",
+              "nullable": true
+            },
+            {
+              "name": "总开累回款",
+              "type": "DECIMAL(38,2)",
+              "nullable": true
+            },
+            {
+              "name": "总账面应收账款余额",
+              "type": "DECIMAL(38,2)",
+              "nullable": true
+            },
+            {
+              "name": "总合同计价率",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "总合同回款率",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "冲销应收账款",
+              "type": "DECIMAL(18,2)",
+              "nullable": true
+            },
+            {
+              "name": "结算金额",
+              "type": "DECIMAL(18,2)",
+              "nullable": true
+            },
+            {
+              "name": "总有效应收账款",
+              "type": "DECIMAL(38,2)",
+              "nullable": true
+            },
+            {
+              "name": "合同状态分类",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "收入合同结算分类",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "责任领导",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "总委外合同额",
+              "type": "DECIMAL(38,2)",
+              "nullable": true
+            },
+            {
+              "name": "总委外开累计价",
+              "type": "DECIMAL(38,2)",
+              "nullable": true
+            },
+            {
+              "name": "总委外开累收票",
+              "type": "DECIMAL(38,2)",
+              "nullable": true
+            },
+            {
+              "name": "总委外开累付款",
+              "type": "DECIMAL(38,2)",
+              "nullable": true
+            },
+            {
+              "name": "总委外计价率",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "总委外计价付款率",
+              "type": "VARCHAR",
+              "nullable": true
+            },
+            {
+              "name": "总委外应付账款余额",
+              "type": "DECIMAL(38,2)",
+              "nullable": true
+            },
+            {
+              "name": "总回款未支付",
+              "type": "DECIMAL(38,2)",
+              "nullable": true
+            }
+          ]
+        }
+      ],
+      "grants": [
+        {
+          "id": "rcp_NOCx5c62iD0VZvbc",
+          "name": "12",
+          "tokenHash": "3121e8776652f59bf0eae341b65d6cbf065368b0e71e53ca0cd22d7bb8d18bad",
+          "tokenSealed": "NIDSvFIta3VKWh9WVu31zkP0rtaZFju6UO2MeMQUdtee4U5zWiZ-ju2yqhUbsFUSJmufK7S5w6dr-lqNxHpY9CxmrRni0GA",
+          "createdAt": "2026-12-19T15:31:09Z",
+          "allowedCidrs": []
+        }
+      ],
+      "createdAt": "2026-12-19T15:31:04.018005Z",
+      "updatedAt": "2026-12-25T13:59:10.056164Z",
+      "dataUpdatedAt": "2026-12-25T13:59:10.056164Z"
+    }
+  ]
+}

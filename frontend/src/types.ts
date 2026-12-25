@@ -391,11 +391,13 @@ export interface ShareColumn {
 }
 
 export interface ShareDatasetSelection {
+  catalog?: string;
   schema: string;
   name: string;
 }
 
 export interface ShareDatasetCandidate {
+  catalog: string;
   schema: string;
   name: string;
   type: string;
@@ -407,12 +409,14 @@ export interface ShareSourceInfo {
   reportFile: string;
   reportRenderedAt: string;
   dataSnapshotAt: string;
+  currentCatalog: string;
   datasets: ShareDatasetCandidate[];
 }
 
 export interface ShareDataset {
   id: string;
   label: string;
+  catalog?: string;
   schema?: string;
   name?: string;
   columns: ShareColumn[];

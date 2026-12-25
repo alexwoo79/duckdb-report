@@ -187,6 +187,16 @@ func (m *Manager) streamDatasetExport(
 	request exportRequest,
 	consume func(exportSelection, *sql.Rows) error,
 ) error {
+	select {
+	case m.querySlots <- struct{}{}:
+		defer func() { <-m.querySlots }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+
+	m.dataMu.RLock()
+	defer m.dataMu.RUnlock()
+
 	m.mu.Lock()
 	record, ok := m.shares[shareID]
 	if !ok {
@@ -198,6 +208,7 @@ func (m *Manager) streamDatasetExport(
 	for _, candidate := range record.Datasets {
 		if candidate.ID == datasetID {
 			dataset = candidate
+			dataset.Columns = append([]model.ShareColumn{}, candidate.Columns...)
 			found = true
 			break
 		}
@@ -208,15 +219,6 @@ func (m *Manager) streamDatasetExport(
 		return errDatasetNotFound
 	}
 
-	select {
-	case m.querySlots <- struct{}{}:
-		defer func() { <-m.querySlots }()
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-
-	m.dataMu.RLock()
-	defer m.dataMu.RUnlock()
 	db, err := sql.Open(
 		"duckdb",
 		readOnlyDSN(shareDatabasePath(m.shareDataDir(shareID))),

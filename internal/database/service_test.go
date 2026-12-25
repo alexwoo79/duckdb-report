@@ -2,11 +2,13 @@ package database
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alexwoo79/duckdb-report/internal/model"
 	"github.com/xuri/excelize/v2"
@@ -1398,6 +1400,150 @@ func TestServiceSnapshot(t *testing.T) {
 	}
 	if len(result.Rows) != 1 || fmt.Sprint(result.Rows[0][0]) != "42" {
 		t.Fatalf("snapshot rows = %#v", result.Rows)
+	}
+}
+
+func TestServiceSnapshotRecoversAfterCancellation(t *testing.T) {
+	root := t.TempDir()
+	source, err := Open(context.Background(), filepath.Join(root, "source.duckdb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := source.Close(); closeErr != nil {
+			t.Errorf("Close() error = %v", closeErr)
+		}
+	})
+	if _, err := source.Query(context.Background(), `
+		CREATE TABLE snapshot_data AS
+		SELECT i AS id, md5(i::VARCHAR) AS payload
+		FROM range(0, 2000000) t(i)
+	`, 10); err != nil {
+		t.Fatal(err)
+	}
+
+	cancelledPath := filepath.Join(root, "cancelled.duckdb")
+	ctx, cancel := context.WithCancel(context.Background())
+	stopPolling := make(chan struct{})
+	go func() {
+		for {
+			if info, err := os.Stat(cancelledPath); err == nil {
+				if info.Size() > 32*1024 {
+					cancel()
+					return
+				}
+				if wal, walErr := os.Stat(cancelledPath + ".wal"); walErr == nil && wal.Size() > 0 {
+					cancel()
+					return
+				}
+			}
+			select {
+			case <-stopPolling:
+				return
+			default:
+				time.Sleep(100 * time.Microsecond)
+			}
+		}
+	}()
+	err = source.Snapshot(ctx, cancelledPath)
+	close(stopPolling)
+	cancel()
+	if err == nil {
+		t.Fatal("Snapshot() succeeded after cancellation, want error")
+	}
+	if _, statErr := os.Stat(cancelledPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("canceled snapshot destination still exists: stat error = %v", statErr)
+	}
+
+	secondPath := filepath.Join(root, "second.duckdb")
+	if err := source.Snapshot(context.Background(), secondPath); err != nil {
+		t.Fatalf("Snapshot() after cancellation error = %v", err)
+	}
+	var attached int
+	if err := source.db.QueryRowContext(
+		context.Background(),
+		"SELECT count(*) FROM duckdb_databases() WHERE database_name = ?",
+		snapshotDatabaseAlias,
+	).Scan(&attached); err != nil {
+		t.Fatal(err)
+	}
+	if attached != 0 {
+		t.Fatalf("snapshot alias remains attached: count = %d", attached)
+	}
+	snapshot, err := Open(context.Background(), secondPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = snapshot.Close() })
+	result, err := snapshot.Query(
+		context.Background(),
+		"SELECT count(*) FROM snapshot_data",
+		10,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(result.Rows[0][0]) != "2000000" {
+		t.Fatalf("snapshot row count = %#v", result.Rows)
+	}
+}
+
+func TestServiceSnapshotAllWithAttachedCatalog(t *testing.T) {
+	root := t.TempDir()
+	service, err := Open(context.Background(), filepath.Join(root, "current.duckdb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	if _, err := service.Query(context.Background(), `
+		CREATE TABLE own_orders(id INTEGER);
+		INSERT INTO own_orders VALUES (1);
+	`, 10); err != nil {
+		t.Fatal(err)
+	}
+	externalPath := filepath.Join(root, "external.duckdb")
+	if _, err := service.Query(context.Background(), fmt.Sprintf(`
+		ATTACH %s AS external_source;
+		CREATE TABLE external_source.main.external_orders(id INTEGER, amount DOUBLE);
+		INSERT INTO external_source.main.external_orders VALUES (1, 10.5);
+	`, quoteLiteral(externalPath)), 10); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshotDir := filepath.Join(root, "snapshot")
+	if err := os.MkdirAll(snapshotDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := service.SnapshotAll(context.Background(), snapshotDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.CurrentCatalog != "current" ||
+		filepath.Base(snapshot.CurrentPath) != "current.duckdb" ||
+		len(snapshot.Catalogs) != 1 ||
+		snapshot.Catalogs[0].Name != "external_source" {
+		t.Fatalf("SnapshotAll() = %#v", snapshot)
+	}
+	result, err := QueryReadOnlyFileWithAttachments(
+		context.Background(),
+		snapshot.CurrentPath,
+		`
+			SELECT o.id, e.amount
+			FROM current.main.own_orders o
+			JOIN external_source.main.external_orders e USING (id)
+		`,
+		10,
+		nil,
+		[]ReadOnlyAttachment{{
+			Name: snapshot.Catalogs[0].Name,
+			Path: snapshot.Catalogs[0].Path,
+		}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RowCount != 1 || fmt.Sprint(result.Rows[0][0]) != "1" {
+		t.Fatalf("attached snapshot query = %#v", result.Rows)
 	}
 }
 

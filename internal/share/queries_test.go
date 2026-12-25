@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 
@@ -98,6 +99,83 @@ func TestSharedQueryUsesIsolatedSnapshotAndRefresh(t *testing.T) {
 	}
 	if result.RowCount != 1 || fmt.Sprint(result.Rows[0][0]) != "Dana" {
 		t.Fatalf("refreshed shared query = %#v", result)
+	}
+}
+
+func TestSharedQuerySupportsAttachedCatalogAndWorkspaceQualification(t *testing.T) {
+	fixture := newShareFixture(t)
+	attachExternalOrders(t, fixture)
+	if err := fixture.store.SaveQueryPages([]model.QueryPage{
+		{
+			ID:   "qry_external_join",
+			Name: "外部订单关联",
+			SQL: `
+				SELECT w.customer, e.amount
+				FROM workspace.main.orders AS w
+				JOIN external_source.main.external_orders AS e USING (id)
+				ORDER BY w.id
+			`,
+			MaxRows: 100,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := fixture.manager.SaveShare(context.Background(), model.SaveShareRequest{
+		Name:     "外部 catalog 查询",
+		QueryIDs: []string{"qry_external_join"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(queryDatabasePath(fixture.manager.shareDataDir(saved.ID))); err != nil {
+		t.Fatalf("workspace query snapshot is missing: %v", err)
+	}
+	result, err := fixture.manager.runSharedQuery(
+		context.Background(),
+		saved.ID,
+		"qry_external_join",
+		shareQueryRequest{},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RowCount != 2 {
+		t.Fatalf("shared external join rows = %#v, want 2", result.Rows)
+	}
+
+	if _, err := fixture.database.Query(context.Background(), `
+		INSERT INTO orders VALUES (5, 'Dana', 99.00, 'paid', '90%');
+		INSERT INTO external_source.main.external_orders VALUES (5, 50.5);
+	`, 10); err != nil {
+		t.Fatal(err)
+	}
+	result, err = fixture.manager.runSharedQuery(
+		context.Background(),
+		saved.ID,
+		"qry_external_join",
+		shareQueryRequest{},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RowCount != 2 {
+		t.Fatalf("shared query observed live external changes: %#v", result.Rows)
+	}
+
+	if _, err := fixture.manager.RefreshShareData(context.Background(), saved.ID); err != nil {
+		t.Fatal(err)
+	}
+	result, err = fixture.manager.runSharedQuery(
+		context.Background(),
+		saved.ID,
+		"qry_external_join",
+		shareQueryRequest{},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RowCount != 3 {
+		t.Fatalf("refreshed shared query rows = %#v, want 3", result.Rows)
 	}
 }
 

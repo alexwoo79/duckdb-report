@@ -29,7 +29,27 @@ type shareQueryResponse struct {
 }
 
 func queryDatabasePath(dataDir string) string {
+	return filepath.Join(dataDir, "workspace.duckdb")
+}
+
+func legacyQueryDatabasePath(dataDir string) string {
 	return filepath.Join(dataDir, "queries.duckdb")
+}
+
+func existingQueryDatabasePath(dataDir string) (string, error) {
+	for _, path := range []string{
+		queryDatabasePath(dataDir),
+		legacyQueryDatabasePath(dataDir),
+	} {
+		info, err := os.Stat(path)
+		if err == nil && !info.IsDir() {
+			return path, nil
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("检查查询页面数据快照: %w", err)
+		}
+	}
+	return "", errors.New("查询页面数据快照不存在")
 }
 
 func (m *Manager) loadSelectedShareQueries(
@@ -181,6 +201,16 @@ func (m *Manager) runSharedQuery(
 	queryID string,
 	request shareQueryRequest,
 ) (shareQueryResponse, error) {
+	select {
+	case m.querySlots <- struct{}{}:
+		defer func() { <-m.querySlots }()
+	case <-ctx.Done():
+		return shareQueryResponse{}, ctx.Err()
+	}
+
+	m.dataMu.RLock()
+	defer m.dataMu.RUnlock()
+
 	m.mu.Lock()
 	record, ok := m.shares[shareID]
 	if !ok {
@@ -196,6 +226,7 @@ func (m *Manager) runSharedQuery(
 			break
 		}
 	}
+	sourceSnapshots := append([]persistedShareSource{}, record.SourceSnapshots...)
 	m.mu.Unlock()
 	if query == nil {
 		return shareQueryResponse{}, errDatasetNotFound
@@ -235,24 +266,26 @@ func (m *Manager) runSharedQuery(
 		}
 		args[name] = converted
 	}
-	select {
-	case m.querySlots <- struct{}{}:
-		defer func() { <-m.querySlots }()
-	case <-ctx.Done():
-		return shareQueryResponse{}, ctx.Err()
+	dataDir := m.shareDataDir(shareID)
+	queryPath, err := existingQueryDatabasePath(dataDir)
+	if err != nil {
+		return shareQueryResponse{}, err
 	}
-	m.dataMu.RLock()
-	defer m.dataMu.RUnlock()
+	attachments, err := querySnapshotAttachments(dataDir, sourceSnapshots)
+	if err != nil {
+		return shareQueryResponse{}, err
+	}
 	limit := query.MaxRows
 	if limit <= 0 || limit > 5000 {
 		limit = 500
 	}
-	result, err := database.QueryReadOnlyFileWithNamed(
+	result, err := database.QueryReadOnlyFileWithAttachments(
 		ctx,
-		queryDatabasePath(m.shareDataDir(shareID)),
+		queryPath,
 		query.SQL,
 		limit,
 		args,
+		attachments,
 	)
 	if err != nil {
 		return shareQueryResponse{}, err
@@ -266,6 +299,33 @@ func (m *Manager) runSharedQuery(
 		ElapsedMS:  result.ElapsedMS,
 		Parameters: names,
 	}, nil
+}
+
+func querySnapshotAttachments(
+	dataDir string,
+	sources []persistedShareSource,
+) ([]database.ReadOnlyAttachment, error) {
+	result := make([]database.ReadOnlyAttachment, 0, len(sources))
+	sourcesDirectory := shareSourcesDirectory(dataDir)
+	for _, source := range sources {
+		catalogName := strings.TrimSpace(source.Catalog)
+		filename := strings.TrimSpace(source.File)
+		if catalogName == "" || filename == "" ||
+			filepath.Base(filename) != filename || !safeIDPattern(filename) {
+			return nil, errors.New("外部 catalog 快照配置无效")
+		}
+		path := filepath.Join(sourcesDirectory, filename)
+		relative, err := filepath.Rel(sourcesDirectory, path)
+		if err != nil || relative == ".." ||
+			strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+			return nil, errors.New("外部 catalog 快照路径无效")
+		}
+		result = append(result, database.ReadOnlyAttachment{
+			Name: catalogName,
+			Path: path,
+		})
+	}
+	return result, nil
 }
 
 func shareQueryParameterValue(parameter model.QueryPageParameter, value string) (any, error) {

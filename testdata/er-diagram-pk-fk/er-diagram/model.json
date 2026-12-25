@@ -1,0 +1,122 @@
+{
+  "pageTitle": "Contract Test ERD",
+  "title": "Contract test data model",
+  "subtitle": "DuckDB physical schema: 12 tables and 16 foreign keys.",
+  "lang": "en",
+  "direction": "DOWN",
+  "groups": [
+    {
+      "title": "Organization",
+      "tables": {
+        "regions": [
+          "INTEGER region_id PK",
+          "VARCHAR region_name"
+        ],
+        "departments": [
+          "INTEGER department_id PK",
+          "VARCHAR department_name"
+        ],
+        "employees": [
+          "INTEGER employee_id PK",
+          "VARCHAR employee_name",
+          "INTEGER department_id FK",
+          "INTEGER manager_employee_id FK"
+        ]
+      }
+    },
+    {
+      "title": "Customers & Projects",
+      "tables": {
+        "customers": [
+          "INTEGER customer_id PK",
+          "VARCHAR customer_name",
+          "INTEGER region_id FK",
+          "INTEGER account_manager_employee_id FK"
+        ],
+        "projects": [
+          "INTEGER project_id PK",
+          "VARCHAR project_name",
+          "INTEGER customer_id FK",
+          "INTEGER owner_employee_id FK",
+          "INTEGER reviewer_employee_id FK",
+          "VARCHAR status"
+        ],
+        "project_assignments": [
+          "INTEGER project_id PK,FK",
+          "INTEGER employee_id PK,FK",
+          "VARCHAR role_name"
+        ],
+        "work_logs": [
+          "INTEGER work_log_id PK",
+          "INTEGER project_id FK",
+          "INTEGER employee_id FK",
+          "DATE work_date",
+          "DECIMAL(5,2) hours"
+        ]
+      }
+    },
+    {
+      "title": "Purchasing & Billing",
+      "tables": {
+        "products": [
+          "INTEGER product_id PK",
+          "VARCHAR sku UK",
+          "VARCHAR product_name",
+          "DECIMAL(12,2) standard_price"
+        ],
+        "purchase_orders": [
+          "INTEGER purchase_order_id PK",
+          "INTEGER project_id FK",
+          "DATE order_date"
+        ],
+        "purchase_order_lines": [
+          "INTEGER purchase_order_id PK,FK",
+          "INTEGER line_no PK",
+          "INTEGER product_id FK",
+          "INTEGER quantity",
+          "DECIMAL(12,2) unit_price"
+        ],
+        "invoices": [
+          "INTEGER invoice_id PK",
+          "INTEGER project_id FK",
+          "DATE invoice_date"
+        ],
+        "invoice_lines": [
+          "INTEGER invoice_id PK,FK",
+          "INTEGER line_no PK",
+          "INTEGER product_id FK",
+          "DECIMAL(12,2) amount"
+        ]
+      }
+    }
+  ],
+  "relations": [
+    ["departments", "employees", "department_id", "employs", "1:0..N"],
+    ["employees", "employees", "manager_employee_id", "manages", "0..1:0..N"],
+    ["regions", "customers", "region_id", "serves", "1:0..N"],
+    ["employees", "customers", "account_manager_employee_id", "manages", "0..1:0..N"],
+    ["customers", "projects", "customer_id", "commissions", "1:0..N"],
+    ["employees", "projects", "owner_employee_id", "leads", "1:0..N"],
+    ["employees", "projects", "reviewer_employee_id", "reviews", "0..1:0..N"],
+    ["projects", "project_assignments", "project_id", "assigns", "1:0..N"],
+    ["employees", "project_assignments", "employee_id", "joins", "1:0..N"],
+    ["project_assignments", "work_logs", "project_id", "logs", "1:0..N"],
+    ["projects", "purchase_orders", "project_id", "orders", "1:0..N"],
+    ["purchase_orders", "purchase_order_lines", "purchase_order_id", "contains", "1:0..N"],
+    ["products", "purchase_order_lines", "product_id", "purchased in", "1:0..N"],
+    ["projects", "invoices", "project_id", "billed by", "1:0..N"],
+    ["invoices", "invoice_lines", "invoice_id", "contains", "1:0..N"],
+    ["products", "invoice_lines", "product_id", "billed in", "1:0..N"]
+  ],
+  "notes": [
+    {
+      "title": "Composite foreign key",
+      "rows": [
+        [
+          "work_logs",
+          "project_id + employee_id references project_assignments(project_id, employee_id). The edge is anchored on project_id because the diagram format stores one FK field per relation."
+        ]
+      ]
+    }
+  ]
+}

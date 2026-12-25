@@ -90,6 +90,16 @@ func (m *Manager) queryDataset(
 	datasetID string,
 	request queryRequest,
 ) (queryResponse, error) {
+	select {
+	case m.querySlots <- struct{}{}:
+		defer func() { <-m.querySlots }()
+	case <-ctx.Done():
+		return queryResponse{}, ctx.Err()
+	}
+
+	m.dataMu.RLock()
+	defer m.dataMu.RUnlock()
+
 	m.mu.Lock()
 	record, ok := m.shares[shareID]
 	if !ok {
@@ -101,6 +111,7 @@ func (m *Manager) queryDataset(
 	for _, candidate := range record.Datasets {
 		if candidate.ID == datasetID {
 			dataset = candidate
+			dataset.Columns = append([]model.ShareColumn{}, candidate.Columns...)
 			found = true
 			break
 		}
@@ -110,15 +121,6 @@ func (m *Manager) queryDataset(
 		return queryResponse{}, errDatasetNotFound
 	}
 
-	select {
-	case m.querySlots <- struct{}{}:
-		defer func() { <-m.querySlots }()
-	case <-ctx.Done():
-		return queryResponse{}, ctx.Err()
-	}
-
-	m.dataMu.RLock()
-	defer m.dataMu.RUnlock()
 	path := shareDatabasePath(m.shareDataDir(shareID))
 	db, err := sql.Open("duckdb", readOnlyDSN(path))
 	if err != nil {

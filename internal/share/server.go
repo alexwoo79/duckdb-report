@@ -350,6 +350,9 @@ func (m *Manager) handleShareMeta(c *gin.Context) {
 		datasets = append(datasets, model.ShareDataset{
 			ID:      dataset.ID,
 			Label:   dataset.Label,
+			Catalog: dataset.Catalog,
+			Schema:  dataset.Schema,
+			Name:    dataset.Name,
 			Columns: append([]model.ShareColumn{}, dataset.Columns...),
 		})
 	}
@@ -391,6 +394,9 @@ func (m *Manager) handleDatasetSchema(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{
 			"id":      dataset.ID,
 			"label":   dataset.Label,
+			"catalog": dataset.Catalog,
+			"schema":  dataset.Schema,
+			"name":    dataset.Name,
 			"columns": append([]model.ShareColumn{}, dataset.Columns...),
 		})
 		return

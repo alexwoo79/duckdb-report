@@ -49,6 +49,7 @@ const selectedQueryIds = ref<string[]>([]);
 const inspectedRunId = ref("");
 const sourceReportRenderedAt = ref("");
 const sourceDataSnapshotAt = ref("");
+const sourceCatalog = ref("");
 
 const recipientName = ref("");
 const recipientExpires = ref("");
@@ -96,8 +97,12 @@ const recipientExpiryMin = computed(() => {
   return local.toISOString().slice(0, 16);
 });
 
-function datasetKey(dataset: { schema: string; name: string }): string {
-  return `${dataset.schema}\u0000${dataset.name}`;
+function datasetKey(dataset: {
+  catalog?: string;
+  schema: string;
+  name: string;
+}): string {
+  return `${dataset.catalog ?? ""}\u0000${dataset.schema}\u0000${dataset.name}`;
 }
 
 function applyState(next: ShareState) {
@@ -153,6 +158,7 @@ async function newShare() {
   inspectedRunId.value = "";
   sourceReportRenderedAt.value = "";
   sourceDataSnapshotAt.value = "";
+  sourceCatalog.value = "";
   lastLink.value = null;
   recipientNotice.value = null;
   pendingRecipientAction.value = null;
@@ -182,9 +188,11 @@ async function editShare(share: Share) {
   error.value = "";
   feedback.value = "";
   resetRecipientForm();
-  const preselected = share.datasets.map(
-    (dataset) => `${dataset.schema ?? "main"}\u0000${dataset.name ?? dataset.label}`,
-  );
+  const preselected = share.datasets.map((dataset) => ({
+    catalog: dataset.catalog ?? "",
+    schema: dataset.schema ?? "main",
+    name: dataset.name ?? dataset.label,
+  }));
   await inspectRun(preselected);
 }
 
@@ -197,13 +205,16 @@ async function selectShareById(id: string) {
   if (share) await editShare(share);
 }
 
-async function inspectRun(preselect?: string[]) {
+async function inspectRun(
+  preselect?: Array<{ catalog?: string; schema: string; name: string }>,
+) {
   const sequence = ++inspectSequence;
   const targetRun = runId.value;
   candidates.value = [];
   inspectedRunId.value = "";
   sourceReportRenderedAt.value = "";
   sourceDataSnapshotAt.value = "";
+  sourceCatalog.value = "";
   busy.value = "inspect";
   error.value = "";
   try {
@@ -215,9 +226,18 @@ async function inspectRun(preselect?: string[]) {
     inspectedRunId.value = targetRun || "workspace";
     sourceReportRenderedAt.value = info.reportRenderedAt || "";
     sourceDataSnapshotAt.value = info.dataSnapshotAt || "";
+    sourceCatalog.value = info.currentCatalog || "";
     const available = new Set(info.datasets.map(datasetKey));
     if (preselect) {
-      selectedKeys.value = preselect.filter((key) => available.has(key));
+      selectedKeys.value = preselect.flatMap((dataset) => {
+        const catalog = dataset.catalog || info.currentCatalog || "";
+        const key = datasetKey({
+          catalog,
+          schema: dataset.schema,
+          name: dataset.name,
+        });
+        return available.has(key) ? [key] : [];
+      });
     } else {
       selectedKeys.value = selectedKeys.value.filter((key) => available.has(key));
     }
@@ -304,7 +324,11 @@ async function saveShare() {
     }
     const datasets = candidates.value
       .filter((dataset) => selectedKeys.value.includes(datasetKey(dataset)))
-      .map((dataset) => ({ schema: dataset.schema, name: dataset.name }));
+      .map((dataset) => ({
+        catalog: dataset.catalog,
+        schema: dataset.schema,
+        name: dataset.name,
+      }));
     if (!runId.value && datasets.length === 0 && selectedQueryIds.value.length === 0) {
       throw new Error("请选择报告、查询页面或至少勾选一个数据表。");
     }
@@ -1036,7 +1060,7 @@ onBeforeUnmount(() => {
                 <input v-model="selectedKeys" type="checkbox" :value="datasetKey(dataset)" />
                 <span>
                   <strong>{{ dataset.name }}</strong>
-                  <small>{{ dataset.schema }} · {{ dataset.columns.length }} 字段 · {{ dataset.type }}</small>
+                  <small>{{ dataset.catalog && dataset.catalog !== sourceCatalog ? `${dataset.catalog} · ` : "" }}{{ dataset.schema }} · {{ dataset.columns.length }} 字段 · {{ dataset.type }}</small>
                 </span>
               </label>
             </div>
