@@ -23,7 +23,8 @@ const (
 	pdfMarginX         = 24.0
 	pdfFirstTableTop   = 70.0
 	pdfNextTableTop    = 46.0
-	pdfTableBottom     = pdfPageHeight - 34.0
+	pdfBottomMargin    = 34.0
+	pdfTableBottom     = pdfPageHeight - pdfBottomMargin
 	pdfCellPaddingX    = 4.0
 	pdfCellPaddingY    = 3.0
 	pdfMaximumCellRows = 24
@@ -41,6 +42,13 @@ type pdfRGB struct {
 type pdfMeasuredRow struct {
 	lines  [][]string
 	height float64
+}
+
+type pdfPageLayout struct {
+	paperSize   string
+	orientation string
+	width       float64
+	height      float64
 }
 
 type pdfTableRenderOptions struct {
@@ -62,6 +70,22 @@ func buildTablePDF(
 	label string,
 	columns []string,
 	rows [][]any,
+) ([]byte, error) {
+	return buildTablePDFWithLayout(
+		shareName,
+		label,
+		columns,
+		rows,
+		defaultPDFPageLayout(),
+	)
+}
+
+func buildTablePDFWithLayout(
+	shareName string,
+	label string,
+	columns []string,
+	rows [][]any,
+	layout pdfPageLayout,
 ) ([]byte, error) {
 	if len(columns) == 0 {
 		return nil, fmt.Errorf("%w: 没有可导出的列", errExportInvalid)
@@ -87,13 +111,66 @@ func buildTablePDF(
 		generatedAt:  time.Now(),
 		columns:      columns,
 		rows:         textRows,
-		pageWidth:    pdfPageWidth,
-		pageHeight:   pdfPageHeight,
+		pageWidth:    layout.width,
+		pageHeight:   layout.height,
 		marginX:      pdfMarginX,
 		firstTableY:  pdfFirstTableTop,
 		nextTableY:   pdfNextTableTop,
-		tableBottomY: pdfTableBottom,
+		tableBottomY: layout.height - pdfBottomMargin,
 	})
+}
+
+func defaultPDFPageLayout() pdfPageLayout {
+	return pdfPageLayout{
+		paperSize:   "A4",
+		orientation: "landscape",
+		width:       pdfPageWidth,
+		height:      pdfPageHeight,
+	}
+}
+
+func normalizePDFPageLayout(
+	paperSize string,
+	orientation string,
+) (pdfPageLayout, error) {
+	paper := strings.ToUpper(strings.TrimSpace(paperSize))
+	if paper == "" {
+		paper = "A4"
+	}
+	width, height := 0.0, 0.0
+	switch paper {
+	case "A4":
+		width, height = 595, 842
+	case "A3":
+		width, height = 842, 1191
+	default:
+		return pdfPageLayout{}, fmt.Errorf(
+			"%w: 不支持的纸张尺寸 %q",
+			errExportInvalid,
+			paperSize,
+		)
+	}
+	direction := strings.ToLower(strings.TrimSpace(orientation))
+	if direction == "" {
+		direction = "landscape"
+	}
+	switch direction {
+	case "landscape":
+		width, height = height, width
+	case "portrait":
+	default:
+		return pdfPageLayout{}, fmt.Errorf(
+			"%w: 不支持的纸张方向 %q",
+			errExportInvalid,
+			orientation,
+		)
+	}
+	return pdfPageLayout{
+		paperSize:   paper,
+		orientation: direction,
+		width:       width,
+		height:      height,
+	}, nil
 }
 
 func (m *Manager) buildDatasetPDFExportArtifact(
@@ -101,6 +178,7 @@ func (m *Manager) buildDatasetPDFExportArtifact(
 	shareID string,
 	datasetID string,
 	request exportRequest,
+	layout pdfPageLayout,
 ) (exportArtifact, error) {
 	var selected exportSelection
 	rows := make([][]any, 0)
@@ -143,11 +221,12 @@ func (m *Manager) buildDatasetPDFExportArtifact(
 	for index, column := range selected.columns {
 		columns[index] = column.Name
 	}
-	data, err := buildTablePDF(
+	data, err := buildTablePDFWithLayout(
 		selected.shareName,
 		selected.datasetLabel,
 		columns,
 		rows,
+		layout,
 	)
 	if err != nil {
 		return exportArtifact{}, err

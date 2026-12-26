@@ -85,6 +85,84 @@ func TestBuildTablePDFValidatesRows(t *testing.T) {
 	}
 }
 
+func TestNormalizePDFPageLayout(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name        string
+		paperSize   string
+		orientation string
+		wantWidth   float64
+		wantHeight  float64
+		wantErr     bool
+	}{
+		{
+			name:       "defaults to A4 landscape",
+			wantWidth:  pdfPageWidth,
+			wantHeight: pdfPageHeight,
+		},
+		{
+			name:        "A4 portrait",
+			paperSize:   "a4",
+			orientation: "portrait",
+			wantWidth:   595,
+			wantHeight:  842,
+		},
+		{
+			name:        "A3 landscape",
+			paperSize:   "A3",
+			orientation: "landscape",
+			wantWidth:   1191,
+			wantHeight:  842,
+		},
+		{
+			name:        "A3 portrait",
+			paperSize:   "A3",
+			orientation: "portrait",
+			wantWidth:   842,
+			wantHeight:  1191,
+		},
+		{
+			name:        "invalid paper",
+			paperSize:   "A5",
+			orientation: "landscape",
+			wantErr:     true,
+		},
+		{
+			name:        "invalid orientation",
+			paperSize:   "A4",
+			orientation: "diagonal",
+			wantErr:     true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			layout, err := normalizePDFPageLayout(
+				test.paperSize,
+				test.orientation,
+			)
+			if test.wantErr {
+				if err == nil {
+					t.Fatalf("normalizePDFPageLayout() = %#v, want error", layout)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if layout.width != test.wantWidth || layout.height != test.wantHeight {
+				t.Fatalf(
+					"page size = %.0fx%.0f, want %.0fx%.0f",
+					layout.width,
+					layout.height,
+					test.wantWidth,
+					test.wantHeight,
+				)
+			}
+		})
+	}
+}
+
 func writeTestPDFFont(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "test-font.ttf")

@@ -4,6 +4,8 @@ import {
   downloadExportTicket,
   type ExportTicketResponse,
 } from "./exportDownload";
+import ExportLayoutControls from "./ExportLayoutControls.vue";
+import { printLayout } from "./printLayout";
 import { printTable } from "./tablePrint";
 
 interface QueryPageResult {
@@ -845,6 +847,9 @@ async function exportFiltered(format: "csv" | "xlsx" | "pdf") {
         body: JSON.stringify({
           format,
           delivery: "ticket",
+          paperSize: format === "pdf" ? printLayout.paperSize : undefined,
+          orientation:
+            format === "pdf" ? printLayout.orientation : undefined,
           label: props.label,
           columns,
           rows,
@@ -894,6 +899,10 @@ function printVisibleTable() {
       rows: sortedRows.value.map(({ row }) =>
         visibleColumns.value.map((item) => formatCell(row[item.index])),
       ),
+      layout: {
+        paperSize: printLayout.paperSize,
+        orientation: printLayout.orientation,
+      },
     });
   } catch (caught) {
     exportError.value =
@@ -1054,6 +1063,7 @@ onBeforeUnmount(() => {
           <p class="popover-hint">
             按当前搜索、筛选和排序导出全部匹配数据，仅包含当前可见列。
           </p>
+          <ExportLayoutControls />
           <button
             type="button"
             class="export-option"
@@ -1079,7 +1089,7 @@ onBeforeUnmount(() => {
             @click="exportFiltered('pdf')"
           >
             <strong>PDF</strong>
-            <small>A4 横向自动分页，可直接下载</small>
+            <small>按所选纸张与方向自动分页</small>
           </button>
           <button
             type="button"
@@ -1088,7 +1098,7 @@ onBeforeUnmount(() => {
             @click="printVisibleTable"
           >
             <strong>快速打印</strong>
-            <small>按当前筛选与排序打开打印预览</small>
+            <small>按所选纸张与方向打开打印预览</small>
           </button>
         </div>
       </div>

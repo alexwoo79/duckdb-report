@@ -64,6 +64,7 @@ func (m *Manager) buildDatasetExportArtifact(
 	datasetID string,
 	request exportRequest,
 	format string,
+	layout pdfPageLayout,
 ) (exportArtifact, error) {
 	switch format {
 	case "pdf":
@@ -72,6 +73,7 @@ func (m *Manager) buildDatasetExportArtifact(
 			shareID,
 			datasetID,
 			request,
+			layout,
 		)
 	case "csv":
 		var buffer bytes.Buffer

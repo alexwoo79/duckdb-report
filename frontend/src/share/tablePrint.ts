@@ -1,8 +1,11 @@
+import type { PrintLayout } from "./printLayout";
+
 export interface PrintableTableOptions {
   title: string;
   subtitle?: string;
   columns: string[];
   rows: string[][];
+  layout?: PrintLayout;
 }
 
 function escapeHTML(value: string): string {
@@ -52,6 +55,16 @@ export function printTable(options: PrintableTableOptions): void {
     existing.remove();
   }
   document.body.classList.remove("share-printing-table");
+  document.getElementById("share-print-page-rule")?.remove();
+
+  const layout = options.layout ?? {
+    paperSize: "A4",
+    orientation: "landscape",
+  };
+  const pageStyle = document.createElement("style");
+  pageStyle.id = "share-print-page-rule";
+  pageStyle.textContent = `@page { size: ${layout.paperSize} ${layout.orientation}; margin: 10mm; }`;
+  document.head.appendChild(pageStyle);
 
   const root = document.createElement("section");
   root.className = "share-print-root";
@@ -66,6 +79,7 @@ export function printTable(options: PrintableTableOptions): void {
     cleaned = true;
     document.body.classList.remove("share-printing-table");
     root.remove();
+    pageStyle.remove();
     window.removeEventListener("afterprint", cleanup);
   };
   window.addEventListener("afterprint", cleanup);

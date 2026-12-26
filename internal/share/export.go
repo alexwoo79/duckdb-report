@@ -30,12 +30,14 @@ var (
 )
 
 type exportRequest struct {
-	Format   string        `json:"format"`
-	Delivery string        `json:"delivery"`
-	Search   string        `json:"search"`
-	Sort     []querySort   `json:"sort"`
-	Filters  []queryFilter `json:"filters"`
-	Columns  []string      `json:"columns"`
+	Format      string        `json:"format"`
+	Delivery    string        `json:"delivery"`
+	Search      string        `json:"search"`
+	Sort        []querySort   `json:"sort"`
+	Filters     []queryFilter `json:"filters"`
+	Columns     []string      `json:"columns"`
+	PaperSize   string        `json:"paperSize,omitempty"`
+	Orientation string        `json:"orientation,omitempty"`
 }
 
 type exportSelection struct {
@@ -76,6 +78,17 @@ func (m *Manager) handleDatasetExport(c *gin.Context) {
 		writeExportError(c, err)
 		return
 	}
+	layout := defaultPDFPageLayout()
+	if format == "pdf" {
+		layout, err = normalizePDFPageLayout(
+			request.PaperSize,
+			request.Orientation,
+		)
+		if err != nil {
+			writeExportError(c, err)
+			return
+		}
+	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), exportTimeout)
 	defer cancel()
 
@@ -86,6 +99,7 @@ func (m *Manager) handleDatasetExport(c *gin.Context) {
 			datasetID,
 			request,
 			format,
+			layout,
 		)
 		if err != nil {
 			writeExportError(c, err)

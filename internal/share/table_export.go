@@ -15,11 +15,13 @@ import (
 const maxQueryExportRows = 5000
 
 type tableExportRequest struct {
-	Format   string   `json:"format"`
-	Delivery string   `json:"delivery"`
-	Label    string   `json:"label"`
-	Columns  []string `json:"columns"`
-	Rows     [][]any  `json:"rows"`
+	Format      string   `json:"format"`
+	Delivery    string   `json:"delivery"`
+	Label       string   `json:"label"`
+	Columns     []string `json:"columns"`
+	Rows        [][]any  `json:"rows"`
+	PaperSize   string   `json:"paperSize,omitempty"`
+	Orientation string   `json:"orientation,omitempty"`
 }
 
 func (m *Manager) handleTableExport(c *gin.Context) {
@@ -39,6 +41,17 @@ func (m *Manager) handleTableExport(c *gin.Context) {
 	if err != nil {
 		writeExportError(c, err)
 		return
+	}
+	layout := defaultPDFPageLayout()
+	if format == "pdf" {
+		layout, err = normalizePDFPageLayout(
+			request.PaperSize,
+			request.Orientation,
+		)
+		if err != nil {
+			writeExportError(c, err)
+			return
+		}
 	}
 	columns := make([]string, 0, len(request.Columns))
 	seen := make(map[string]struct{}, len(request.Columns))
@@ -96,6 +109,7 @@ func (m *Manager) handleTableExport(c *gin.Context) {
 		request.Label,
 		columns,
 		request.Rows,
+		layout,
 	)
 	if err != nil {
 		writeExportError(c, err)
@@ -110,6 +124,7 @@ func buildTableExportArtifact(
 	label string,
 	columns []string,
 	rows [][]any,
+	layout pdfPageLayout,
 ) (exportArtifact, error) {
 	switch format {
 	case "csv":
@@ -123,7 +138,13 @@ func buildTableExportArtifact(
 			data:        data,
 		}, nil
 	case "pdf":
-		data, err := buildTablePDF(shareName, label, columns, rows)
+		data, err := buildTablePDFWithLayout(
+			shareName,
+			label,
+			columns,
+			rows,
+			layout,
+		)
 		if err != nil {
 			return exportArtifact{}, err
 		}

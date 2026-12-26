@@ -629,6 +629,9 @@ func TestShareHTTPFlowAndRevocation(t *testing.T) {
 	if reportResponse.StatusCode != http.StatusOK || !bytes.Contains(reportHTML, []byte("Quarterly report")) {
 		t.Fatalf("report status=%d body=%q", reportResponse.StatusCode, reportHTML)
 	}
+	if disposition := reportResponse.Header.Get("Content-Disposition"); disposition != "inline" {
+		t.Fatalf("report Content-Disposition = %q, want inline", disposition)
+	}
 	databaseResponse, err := client.Get(base + "/s/" + saved.ID + "/report/analysis.duckdb")
 	if err != nil {
 		t.Fatal(err)
@@ -1017,7 +1020,8 @@ func TestShareDatasetExportCSVExcelAndPDF(t *testing.T) {
 	}
 	if pdfResponse.StatusCode != http.StatusOK ||
 		pdfResponse.Header.Get("Content-Type") != "application/pdf" ||
-		!bytes.HasPrefix(pdfBody, []byte("%PDF-")) {
+		!bytes.HasPrefix(pdfBody, []byte("%PDF-")) ||
+		!bytes.Contains(pdfBody, []byte("/MediaBox [ 0 0 842.00 595.00 ]")) {
 		t.Fatalf(
 			"PDF export status=%d type=%q body=%q",
 			pdfResponse.StatusCode,
@@ -1027,10 +1031,12 @@ func TestShareDatasetExportCSVExcelAndPDF(t *testing.T) {
 	}
 
 	ticketPayload, err := json.Marshal(exportRequest{
-		Format:   "pdf",
-		Delivery: "ticket",
-		Search:   "ali",
-		Columns:  []string{"customer", "amount"},
+		Format:      "pdf",
+		Delivery:    "ticket",
+		PaperSize:   "A3",
+		Orientation: "portrait",
+		Search:      "ali",
+		Columns:     []string{"customer", "amount"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1083,7 +1089,8 @@ func TestShareDatasetExportCSVExcelAndPDF(t *testing.T) {
 		!strings.Contains(downloadResponse.Header.Get("Content-Disposition"), "attachment") ||
 		!strings.Contains(downloadResponse.Header.Get("Content-Disposition"), "duckdb-share-export.pdf") ||
 		!strings.Contains(downloadResponse.Header.Get("Content-Disposition"), "filename*=utf-8''") ||
-		!bytes.HasPrefix(downloadedPDF, []byte("%PDF-")) {
+		!bytes.HasPrefix(downloadedPDF, []byte("%PDF-")) ||
+		!bytes.Contains(downloadedPDF, []byte("/MediaBox [ 0 0 842.00 1191.00 ]")) {
 		t.Fatalf(
 			"dataset ticket download status=%d type=%q disposition=%q",
 			downloadResponse.StatusCode,

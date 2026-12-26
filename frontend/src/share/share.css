@@ -51,6 +51,9 @@ button:disabled {
 }
 
 .share-shell {
+  /* The share viewer can also run inside a desktop WebView. It has no custom
+     titlebar, so none of its controls may become a native window-drag region. */
+  --wails-draggable: no-drag;
   height: 100vh;
   height: 100dvh;
   display: flex;
@@ -626,6 +629,61 @@ button:disabled {
   color: var(--muted);
   font-size: 10px;
   line-height: 1.5;
+}
+
+.export-layout-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 10px;
+  padding: 8px 9px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel-soft);
+}
+
+.export-layout-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.export-layout-row > span {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.export-layout-options {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel);
+}
+
+.export-layout-options button {
+  min-width: 44px;
+  height: 24px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 5px;
+  color: var(--muted);
+  background: transparent;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.export-layout-options button.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.export-layout-controls > small {
+  color: var(--subtle);
+  font-size: 9px;
 }
 
 .column-option-list,
@@ -1215,6 +1273,10 @@ tfoot td.frozen {
     color: #18242b;
     font-family:
       "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", Inter, sans-serif;
+    /* Match the PDF export in print previews even when the browser normally
+       removes backgrounds and adjusts light text for ink saving. */
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
   .share-print-head {

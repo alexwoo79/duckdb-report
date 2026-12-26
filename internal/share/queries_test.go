@@ -443,10 +443,12 @@ func TestSharedTableExport(t *testing.T) {
 	}
 
 	ticketPayload, err := json.Marshal(tableExportRequest{
-		Format:   "pdf",
-		Delivery: "ticket",
-		Label:    "下钻结果",
-		Columns:  []string{"名称", "金额"},
+		Format:      "pdf",
+		Delivery:    "ticket",
+		PaperSize:   "A3",
+		Orientation: "portrait",
+		Label:       "下钻结果",
+		Columns:     []string{"名称", "金额"},
 		Rows: [][]any{
 			{"A", 123.45},
 		},
@@ -502,7 +504,8 @@ func TestSharedTableExport(t *testing.T) {
 		!strings.Contains(downloadResponse.Header.Get("Content-Disposition"), "attachment") ||
 		!strings.Contains(downloadResponse.Header.Get("Content-Disposition"), "duckdb-share-export.pdf") ||
 		!strings.Contains(downloadResponse.Header.Get("Content-Disposition"), "filename*=utf-8''") ||
-		!bytes.HasPrefix(downloadedPDF, []byte("%PDF-")) {
+		!bytes.HasPrefix(downloadedPDF, []byte("%PDF-")) ||
+		!bytes.Contains(downloadedPDF, []byte("/MediaBox [ 0 0 842.00 1191.00 ]")) {
 		t.Fatalf(
 			"ticketed PDF status=%d type=%q disposition=%q body=%q",
 			downloadResponse.StatusCode,

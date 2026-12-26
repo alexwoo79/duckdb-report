@@ -125,6 +125,15 @@ async function installShareMock(page: Page): Promise<void> {
   await page.route(
     "**/api/v1/shares/mobile-export/exports/table",
     async (route) => {
+      const payload = route.request().postDataJSON() as {
+        paperSize?: string;
+        orientation?: string;
+      };
+      if (payload.paperSize !== "A3" || payload.orientation !== "portrait") {
+        throw new Error(
+          `unexpected PDF layout: ${payload.paperSize ?? ""} ${payload.orientation ?? ""}`,
+        );
+      }
       await new Promise((resolveDelay) => setTimeout(resolveDelay, 500));
       await route.fulfill({
         status: 200,
@@ -218,6 +227,8 @@ test("mobile parameter share export menu keeps layout aligned", async ({
   expect(after.visualScale).toBe(before.visualScale ?? 1);
   expect(after.visualHeight).toBeCloseTo(before.visualHeight ?? 852, 1);
 
+  await popover.getByRole("button", { name: "A3", exact: true }).tap();
+  await popover.getByRole("button", { name: "纵向", exact: true }).tap();
   const downloadPromise = page.waitForEvent("download");
   await popover.getByRole("button", { name: /PDF/ }).tap();
   await expect(exportButton).toContainText("生成 PDF…");
@@ -268,6 +279,23 @@ test("mobile parameter share export menu keeps layout aligned", async ({
     before.visualHeight ?? 852,
     1,
   );
+
+  await page.evaluate(() => {
+    window.print = () => {
+      (window as Window & { __sharePrinted?: boolean }).__sharePrinted = true;
+    };
+  });
+  await exportButton.tap();
+  await page
+    .locator(".shared-query-table-shell .export-popover")
+    .getByRole("button", { name: "快速打印" })
+    .tap();
+  const printState = await page.evaluate(() => ({
+    called: (window as Window & { __sharePrinted?: boolean }).__sharePrinted,
+    rule: document.getElementById("share-print-page-rule")?.textContent ?? "",
+  }));
+  expect(printState.called).toBe(true);
+  expect(printState.rule).toContain("size: A3 portrait");
 });
 
 test.describe("desktop parameter share toolbar", () => {
@@ -282,6 +310,21 @@ test.describe("desktop parameter share toolbar", () => {
     await page.goto("http://127.0.0.1:4173/s/mobile-export#query=contracts");
     await page.getByRole("button", { name: "执行查询" }).click();
     await expect(page.locator(".shared-query-table-shell")).toBeVisible();
+
+    const dragState = await page.evaluate(() =>
+      [
+        ".share-shell",
+        ".shared-query-table-shell .query-bar",
+        ".shared-query-table-shell .toolbar-menu:last-of-type > .filter-toggle",
+        ".query-bar .page-size-control select",
+      ].map((selector) => {
+        const element = document.querySelector(selector);
+        return element
+          ? getComputedStyle(element).getPropertyValue("--wails-draggable").trim()
+          : "";
+      }),
+    );
+    expect(dragState).toEqual(["no-drag", "no-drag", "no-drag", "no-drag"]);
 
     const before = await page.evaluate(() => ({
       innerWidth: window.innerWidth,
@@ -396,5 +439,44 @@ test.describe("desktop parameter share toolbar", () => {
     expect(bounds.right ?? bounds.innerWidth + 1).toBeLessThanOrEqual(
       bounds.innerWidth,
     );
+  });
+
+  test("quick print keeps the PDF header colors", async ({ page }) => {
+    await page.addInitScript(() => {
+      window.print = () => undefined;
+    });
+    await installShareMock(page);
+    await page.goto("http://127.0.0.1:4173/s/mobile-export#query=contracts");
+    await page.getByRole("button", { name: "执行查询" }).click();
+    await expect(page.locator(".shared-query-table-shell")).toBeVisible();
+
+    await page.emulateMedia({ media: "print" });
+    await page
+      .locator(".shared-query-table-shell .toolbar-menu")
+      .last()
+      .locator(".filter-toggle")
+      .click();
+    await page.getByRole("button", { name: /快速打印/ }).click();
+
+    const headerStyle = await page
+      .locator(".share-print-table th")
+      .first()
+      .evaluate((element) => {
+        const style = getComputedStyle(element);
+        return {
+          color: style.color,
+          backgroundColor: style.backgroundColor,
+          printColorAdjust: style.getPropertyValue("print-color-adjust"),
+          webkitPrintColorAdjust: style.getPropertyValue(
+            "-webkit-print-color-adjust",
+          ),
+        };
+      });
+    expect(headerStyle).toEqual({
+      color: "rgb(255, 255, 255)",
+      backgroundColor: "rgb(8, 127, 117)",
+      printColorAdjust: "exact",
+      webkitPrintColorAdjust: "exact",
+    });
   });
 });
