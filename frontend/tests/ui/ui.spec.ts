@@ -1068,6 +1068,13 @@ test.describe("workspace visual system", () => {
     await openApp(page);
     await openPrimaryView(page, "查询");
     await expect(page.getByRole("heading", { name: "参数化查询" })).toBeVisible();
+    expect(
+      await page
+        .locator(".app-body")
+        .evaluate((element) =>
+          getComputedStyle(element).getPropertyValue("--wails-draggable").trim(),
+        ),
+    ).toBe("no-drag");
     await expect(page).toHaveScreenshot("query-dark.png", {
       animations: "disabled",
     });
