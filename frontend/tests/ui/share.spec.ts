@@ -298,6 +298,33 @@ test("mobile parameter share export menu keeps layout aligned", async ({
   expect(printState.rule).toContain("size: A3 portrait");
 });
 
+test("mobile share without a report does not probe or download one", async ({
+  page,
+}) => {
+  const reportRequests: string[] = [];
+  const downloads: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname.endsWith("/report/")) {
+      reportRequests.push(request.url());
+    }
+  });
+  page.on("download", (download) => {
+    downloads.push(download.suggestedFilename());
+  });
+
+  await installShareMock(page);
+  await page.goto(
+    "http://127.0.0.1:4173/s/mobile-export#query=contracts",
+  );
+  await expect(
+    page.getByRole("button", { name: "执行查询" }),
+  ).toBeVisible();
+  await page.waitForTimeout(200);
+
+  expect(reportRequests).toEqual([]);
+  expect(downloads).toEqual([]);
+});
+
 test.describe("desktop parameter share toolbar", () => {
   test.use({
     viewport: { width: 1440, height: 900 },

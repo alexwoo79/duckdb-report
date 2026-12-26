@@ -192,8 +192,9 @@ const totalPages = computed(() => {
   return Math.max(1, Math.ceil(total / pageSize.value));
 });
 const reportURL = computed(() => {
-  if (!meta.value) return "";
-  return `/s/${encodeURIComponent(shareId)}/report/${encodeURIComponent(meta.value.reportFile)}`;
+  const reportFile = meta.value?.reportFile ?? "";
+  if (!reportFile.trim()) return "";
+  return `/s/${encodeURIComponent(shareId)}/report/${encodeURIComponent(reportFile)}`;
 });
 const rangeStart = computed(() => {
   const result = queryResult.value;
@@ -1320,6 +1321,7 @@ onBeforeUnmount(() => {
             正在加载报告…
           </div>
           <iframe
+            v-if="reportURL"
             :src="reportURL"
             :title="meta.name"
             sandbox="allow-scripts allow-forms allow-popups allow-downloads"
