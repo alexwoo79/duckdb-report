@@ -122,6 +122,17 @@ async function installShareMock(page: Page): Promise<void> {
       });
     },
   );
+  await page.route(
+    "**/api/v1/shares/mobile-export/exports/table",
+    async (route) => {
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 500));
+      await route.fulfill({
+        status: 200,
+        contentType: "application/pdf",
+        body: "%PDF-1.4\n",
+      });
+    },
+  );
 }
 
 test("mobile parameter share export menu keeps layout aligned", async ({
@@ -190,4 +201,181 @@ test("mobile parameter share export menu keeps layout aligned", async ({
   expect(after.popoverPosition).toBe("fixed");
   expect(after.visualScale).toBe(before.visualScale ?? 1);
   expect(after.visualHeight).toBeCloseTo(before.visualHeight ?? 852, 1);
+
+  await popover.getByRole("button", { name: /PDF/ }).tap();
+  await expect(exportButton).toContainText("生成 PDF…");
+  const whileExporting = await page.evaluate(() => ({
+    innerWidth: window.innerWidth,
+    scrollWidth: document.documentElement.scrollWidth,
+    tableHeight: document
+      .querySelector(".shared-query-table-shell .table-frame")
+      ?.getBoundingClientRect().height,
+    visualScale: window.visualViewport?.scale,
+    visualHeight: window.visualViewport?.height,
+  }));
+  expect(whileExporting.scrollWidth).toBeLessThanOrEqual(
+    whileExporting.innerWidth,
+  );
+  expect(whileExporting.tableHeight).toBeCloseTo(
+    before.tableHeight ?? 0,
+    1,
+  );
+  expect(whileExporting.visualScale).toBe(before.visualScale ?? 1);
+  expect(whileExporting.visualHeight).toBeCloseTo(
+    before.visualHeight ?? 852,
+    1,
+  );
+
+  const pageSize = page.locator(".query-bar .page-size-control select");
+  await pageSize.selectOption("200");
+  const afterPageSize = await page.evaluate(() => ({
+    innerWidth: window.innerWidth,
+    scrollWidth: document.documentElement.scrollWidth,
+    tableHeight: document
+      .querySelector(".shared-query-table-shell .table-frame")
+      ?.getBoundingClientRect().height,
+    visualScale: window.visualViewport?.scale,
+    visualHeight: window.visualViewport?.height,
+  }));
+  expect(afterPageSize.scrollWidth).toBeLessThanOrEqual(
+    afterPageSize.innerWidth,
+  );
+  expect(afterPageSize.tableHeight).toBeCloseTo(
+    before.tableHeight ?? 0,
+    1,
+  );
+  expect(afterPageSize.visualScale).toBe(before.visualScale ?? 1);
+  expect(afterPageSize.visualHeight).toBeCloseTo(
+    before.visualHeight ?? 852,
+    1,
+  );
+});
+
+test.describe("desktop parameter share toolbar", () => {
+  test.use({
+    viewport: { width: 1440, height: 900 },
+    hasTouch: false,
+    isMobile: false,
+  });
+
+  test("mouse clicks do not collapse the table or toolbar", async ({ page }) => {
+    await installShareMock(page);
+    await page.goto("http://127.0.0.1:4173/s/mobile-export#query=contracts");
+    await page.getByRole("button", { name: "执行查询" }).click();
+    await expect(page.locator(".shared-query-table-shell")).toBeVisible();
+
+    const before = await page.evaluate(() => ({
+      innerWidth: window.innerWidth,
+      scrollWidth: document.documentElement.scrollWidth,
+      panelHeight: document
+        .querySelector(".shared-query-panel")
+        ?.getBoundingClientRect().height,
+      tableHeight: document
+        .querySelector(".shared-query-table-shell .table-frame")
+        ?.getBoundingClientRect().height,
+    }));
+    const exportButton = page
+      .locator(".shared-query-table-shell .toolbar-menu")
+      .last()
+      .locator(".filter-toggle");
+    await exportButton.click();
+    const popover = page.locator(".shared-query-table-shell .export-popover");
+    await expect(popover).toBeVisible();
+    const afterExport = await page.evaluate(() => {
+      const rect = document
+        .querySelector(".shared-query-table-shell .export-popover")
+        ?.getBoundingClientRect();
+      return {
+        scrollWidth: document.documentElement.scrollWidth,
+        panelHeight: document
+          .querySelector(".shared-query-panel")
+          ?.getBoundingClientRect().height,
+        panelClientHeight: document.querySelector(".shared-query-panel")
+          ?.clientHeight,
+        panelScrollHeight: document.querySelector(".shared-query-panel")
+          ?.scrollHeight,
+        panelWidth: document
+          .querySelector(".shared-query-panel")
+          ?.getBoundingClientRect().width,
+        panelOverflow: document.querySelector(".shared-query-panel")
+          ? getComputedStyle(
+              document.querySelector(".shared-query-panel") as Element,
+            ).overflow
+          : "",
+        toolbarWrap: document.querySelector(".shared-query-table-shell .query-bar")
+          ? getComputedStyle(
+              document.querySelector(
+                ".shared-query-table-shell .query-bar",
+              ) as Element,
+            ).flexWrap
+          : "",
+        tableHeight: document
+          .querySelector(".shared-query-table-shell .table-frame")
+          ?.getBoundingClientRect().height,
+        popoverLeft: rect?.left,
+        popoverRight: rect?.right,
+      };
+    });
+    expect(afterExport.scrollWidth).toBeLessThanOrEqual(before.innerWidth);
+    expect(afterExport.panelHeight).toBeCloseTo(before.panelHeight ?? 0, 1);
+    expect(afterExport.tableHeight).toBeCloseTo(before.tableHeight ?? 0, 1);
+    expect(afterExport.popoverLeft ?? -1).toBeGreaterThanOrEqual(0);
+    expect(afterExport.popoverRight ?? 1441).toBeLessThanOrEqual(
+      before.innerWidth,
+    );
+    expect(afterExport.panelOverflow).toBe("visible");
+    expect(afterExport.toolbarWrap).toBe("nowrap");
+
+    await exportButton.click();
+    const pageSize = page.locator(".query-bar .page-size-control select");
+    await pageSize.click();
+    await pageSize.selectOption("200");
+    await expect(pageSize).toHaveValue("200");
+    const afterPageSize = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      panelHeight: document
+        .querySelector(".shared-query-panel")
+        ?.getBoundingClientRect().height,
+      tableHeight: document
+        .querySelector(".shared-query-table-shell .table-frame")
+        ?.getBoundingClientRect().height,
+    }));
+    expect(afterPageSize.scrollWidth).toBeLessThanOrEqual(before.innerWidth);
+    expect(afterPageSize.panelHeight).toBeCloseTo(before.panelHeight ?? 0, 1);
+    expect(afterPageSize.tableHeight).toBeCloseTo(before.tableHeight ?? 0, 1);
+  });
+
+  test("narrow desktop export menu stays inside the viewport", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 800, height: 900 });
+    await installShareMock(page);
+    await page.goto("http://127.0.0.1:4173/s/mobile-export#query=contracts");
+    await page.getByRole("button", { name: "执行查询" }).click();
+    await expect(page.locator(".shared-query-table-shell")).toBeVisible();
+
+    await page
+      .locator(".shared-query-table-shell .toolbar-menu")
+      .last()
+      .locator(".filter-toggle")
+      .click();
+    const popover = page.locator(".shared-query-table-shell .export-popover");
+    await expect(popover).toBeVisible();
+    const bounds = await page.evaluate(() => {
+      const rect = document
+        .querySelector(".shared-query-table-shell .export-popover")
+        ?.getBoundingClientRect();
+      return {
+        innerWidth: window.innerWidth,
+        scrollWidth: document.documentElement.scrollWidth,
+        left: rect?.left,
+        right: rect?.right,
+      };
+    });
+    expect(bounds.scrollWidth).toBeLessThanOrEqual(bounds.innerWidth);
+    expect(bounds.left ?? -1).toBeGreaterThanOrEqual(0);
+    expect(bounds.right ?? bounds.innerWidth + 1).toBeLessThanOrEqual(
+      bounds.innerWidth,
+    );
+  });
 });
