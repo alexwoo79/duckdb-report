@@ -539,6 +539,11 @@ func (m *Manager) handleReportFile(c *gin.Context) {
 		return
 	}
 	if extension == ".html" || extension == ".htm" {
+		// Report documents are opened inside the share viewer. Some mobile
+		// browsers turn an iframe response without an explicit disposition
+		// into a download, so keep report HTML inline even when the report is
+		// opened directly.
+		c.Header("Content-Disposition", "inline")
 		c.Header(
 			"Content-Security-Policy",
 			"sandbox allow-scripts allow-forms allow-popups allow-downloads",

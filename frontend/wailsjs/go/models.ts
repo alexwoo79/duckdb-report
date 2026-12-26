@@ -828,6 +828,7 @@ export namespace model {
 	    }
 	}
 	export class ShareDatasetSelection {
+	    catalog?: string;
 	    schema: string;
 	    name: string;
 	
@@ -837,6 +838,7 @@ export namespace model {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.catalog = source["catalog"];
 	        this.schema = source["schema"];
 	        this.name = source["name"];
 	    }
@@ -967,6 +969,7 @@ export namespace model {
 	export class ShareDataset {
 	    id: string;
 	    label: string;
+	    catalog?: string;
 	    schema: string;
 	    name: string;
 	    columns: ShareColumn[];
@@ -979,6 +982,7 @@ export namespace model {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
 	        this.label = source["label"];
+	        this.catalog = source["catalog"];
 	        this.schema = source["schema"];
 	        this.name = source["name"];
 	        this.columns = this.convertValues(source["columns"], ShareColumn);
@@ -1059,6 +1063,7 @@ export namespace model {
 	
 	
 	export class ShareDatasetCandidate {
+	    catalog: string;
 	    schema: string;
 	    name: string;
 	    type: string;
@@ -1070,6 +1075,7 @@ export namespace model {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.catalog = source["catalog"];
 	        this.schema = source["schema"];
 	        this.name = source["name"];
 	        this.type = source["type"];
@@ -1154,6 +1160,7 @@ export namespace model {
 	    reportFile: string;
 	    reportRenderedAt: string;
 	    dataSnapshotAt: string;
+	    currentCatalog: string;
 	    datasets: ShareDatasetCandidate[];
 	
 	    static createFrom(source: any = {}) {
@@ -1166,6 +1173,7 @@ export namespace model {
 	        this.reportFile = source["reportFile"];
 	        this.reportRenderedAt = source["reportRenderedAt"];
 	        this.dataSnapshotAt = source["dataSnapshotAt"];
+	        this.currentCatalog = source["currentCatalog"];
 	        this.datasets = this.convertValues(source["datasets"], ShareDatasetCandidate);
 	    }
 	

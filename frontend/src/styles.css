@@ -409,6 +409,9 @@ textarea:focus-visible {
 
 .app-body {
   --sidebar-width: 264px;
+  /* Only the custom titlebar is a native window-drag surface. Interactive
+     controls below it must always receive mouse clicks. */
+  --wails-draggable: no-drag;
   position: relative;
   height: calc(100% - 44px);
   display: grid;
