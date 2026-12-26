@@ -53,6 +53,7 @@ type Manager struct {
 	mu              sync.Mutex
 	snapshotMu      sync.Mutex
 	dataMu          sync.RWMutex
+	exportTicketMu  sync.Mutex
 	store           *workspace.Store
 	database        *database.Service
 	shareRoot       string
@@ -75,6 +76,7 @@ type Manager struct {
 	querySlots      chan struct{}
 	limiter         *rateLimiter
 	passwordLimiter *rateLimiter
+	exportTickets   map[string]exportTicket
 	interfacesFn    func() []model.ShareInterface
 	stateListener   func(model.ShareState)
 }
@@ -88,6 +90,7 @@ func New(store *workspace.Store, database *database.Service) *Manager {
 		store:           store,
 		database:        database,
 		shares:          make(map[string]*persistedShare),
+		exportTickets:   make(map[string]exportTicket),
 		settings:        serviceSettings{Port: defaultPort},
 		querySlots:      make(chan struct{}, maxConcurrentSQL),
 		limiter:         newRateLimiter(),

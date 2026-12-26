@@ -6,10 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"log/slog"
 	"math"
-	"mime"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,7 +14,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/gin-gonic/gin"
 	"github.com/signintech/gopdf"
 )
 
@@ -100,13 +96,12 @@ func buildTablePDF(
 	})
 }
 
-func (m *Manager) handleDatasetPDFExport(
+func (m *Manager) buildDatasetPDFExportArtifact(
 	ctx context.Context,
 	shareID string,
 	datasetID string,
 	request exportRequest,
-	c *gin.Context,
-) {
+) (exportArtifact, error) {
 	var selected exportSelection
 	rows := make([][]any, 0)
 	err := m.streamDatasetExport(
@@ -142,8 +137,7 @@ func (m *Manager) handleDatasetPDFExport(
 		},
 	)
 	if err != nil {
-		writeExportError(c, err)
-		return
+		return exportArtifact{}, err
 	}
 	columns := make([]string, len(selected.columns))
 	for index, column := range selected.columns {
@@ -156,10 +150,17 @@ func (m *Manager) handleDatasetPDFExport(
 		rows,
 	)
 	if err != nil {
-		writeExportError(c, err)
-		return
+		return exportArtifact{}, err
 	}
-	writePDFAttachment(c, selected.shareName, selected.datasetLabel, data)
+	return exportArtifact{
+		filename: exportFilename(
+			selected.shareName,
+			selected.datasetLabel,
+			".pdf",
+		),
+		contentType: "application/pdf",
+		data:        data,
+	}, nil
 }
 
 func renderStockTablePDF(options pdfTableRenderOptions) ([]byte, error) {
@@ -289,27 +290,6 @@ func renderTablePDFWithFont(
 		return nil, fmt.Errorf("写入 PDF: %w", err)
 	}
 	return data, nil
-}
-
-func writePDFAttachment(
-	c *gin.Context,
-	shareName string,
-	label string,
-	data []byte,
-) {
-	c.Header("Cache-Control", "no-store")
-	c.Header("Content-Type", "application/pdf")
-	c.Header(
-		"Content-Disposition",
-		mime.FormatMediaType("attachment", map[string]string{
-			"filename": exportFilename(shareName, label, ".pdf"),
-		}),
-	)
-	c.Status(http.StatusOK)
-	if _, err := c.Writer.Write(data); err != nil {
-		slog.Error("write shared PDF export failed", "error", err)
-		c.Abort()
-	}
 }
 
 func pdfBodyFontSize(columnCount int) float64 {

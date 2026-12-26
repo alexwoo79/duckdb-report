@@ -1,11 +1,10 @@
 package share
 
 import (
+	"bytes"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
-	"log/slog"
-	"mime"
 	"net/http"
 	"strings"
 
@@ -16,10 +15,11 @@ import (
 const maxQueryExportRows = 5000
 
 type tableExportRequest struct {
-	Format  string   `json:"format"`
-	Label   string   `json:"label"`
-	Columns []string `json:"columns"`
-	Rows    [][]any  `json:"rows"`
+	Format   string   `json:"format"`
+	Delivery string   `json:"delivery"`
+	Label    string   `json:"label"`
+	Columns  []string `json:"columns"`
+	Rows     [][]any  `json:"rows"`
 }
 
 func (m *Manager) handleTableExport(c *gin.Context) {
@@ -31,6 +31,11 @@ func (m *Manager) handleTableExport(c *gin.Context) {
 		return
 	}
 	format, err := normalizeExportFormat(request.Format)
+	if err != nil {
+		writeExportError(c, err)
+		return
+	}
+	delivery, err := normalizeExportDelivery(request.Delivery)
 	if err != nil {
 		writeExportError(c, err)
 		return
@@ -85,73 +90,81 @@ func (m *Manager) handleTableExport(c *gin.Context) {
 		return
 	}
 
-	switch format {
-	case "csv":
-		writeTableCSV(c, shareName, request.Label, columns, request.Rows)
-	case "pdf":
-		data, err := buildTablePDF(
-			shareName,
-			request.Label,
-			columns,
-			request.Rows,
-		)
-		if err != nil {
-			writeExportError(c, err)
-			return
-		}
-		writePDFAttachment(c, shareName, request.Label, data)
-	case "xlsx":
-		workbook, err := buildTableExportWorkbook(columns, request.Rows)
-		if err != nil {
-			writeExportError(c, err)
-			return
-		}
-		defer workbook.Close()
-		c.Header("Cache-Control", "no-store")
-		c.Header(
-			"Content-Type",
-			"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-		)
-		c.Header(
-			"Content-Disposition",
-			mime.FormatMediaType("attachment", map[string]string{
-				"filename": exportFilename(shareName, request.Label, ".xlsx"),
-			}),
-		)
-		c.Status(http.StatusOK)
-		if err := workbook.Write(c.Writer); err != nil {
-			slog.Error("write shared query Excel export failed", "error", err)
-			c.Abort()
-		}
+	artifact, err := buildTableExportArtifact(
+		format,
+		shareName,
+		request.Label,
+		columns,
+		request.Rows,
+	)
+	if err != nil {
+		writeExportError(c, err)
+		return
 	}
+	m.deliverExportArtifact(c, identity.ShareID, delivery, artifact)
 }
 
-func writeTableCSV(
-	c *gin.Context,
+func buildTableExportArtifact(
+	format string,
 	shareName string,
 	label string,
 	columns []string,
 	rows [][]any,
-) {
-	c.Header("Cache-Control", "no-store")
-	c.Header("Content-Type", "text/csv; charset=utf-8")
-	c.Header(
-		"Content-Disposition",
-		mime.FormatMediaType("attachment", map[string]string{
-			"filename": exportFilename(shareName, label, ".csv"),
-		}),
-	)
-	c.Status(http.StatusOK)
-	if _, err := c.Writer.Write([]byte{0xEF, 0xBB, 0xBF}); err != nil {
-		slog.Error("write shared query CSV BOM failed", "error", err)
-		c.Abort()
-		return
+) (exportArtifact, error) {
+	switch format {
+	case "csv":
+		data, err := buildTableCSV(columns, rows)
+		if err != nil {
+			return exportArtifact{}, err
+		}
+		return exportArtifact{
+			filename:    exportFilename(shareName, label, ".csv"),
+			contentType: "text/csv; charset=utf-8",
+			data:        data,
+		}, nil
+	case "pdf":
+		data, err := buildTablePDF(shareName, label, columns, rows)
+		if err != nil {
+			return exportArtifact{}, err
+		}
+		return exportArtifact{
+			filename:    exportFilename(shareName, label, ".pdf"),
+			contentType: "application/pdf",
+			data:        data,
+		}, nil
+	case "xlsx":
+		workbook, err := buildTableExportWorkbook(columns, rows)
+		if err != nil {
+			return exportArtifact{}, err
+		}
+		defer workbook.Close()
+		var buffer bytes.Buffer
+		if err := workbook.Write(&buffer); err != nil {
+			return exportArtifact{}, fmt.Errorf("写入 Excel 导出: %w", err)
+		}
+		return exportArtifact{
+			filename: exportFilename(shareName, label, ".xlsx"),
+			contentType: "application/vnd.openxmlformats-officedocument." +
+				"spreadsheetml.sheet",
+			data: buffer.Bytes(),
+		}, nil
+	default:
+		return exportArtifact{}, fmt.Errorf(
+			"%w: 不支持的导出格式 %q",
+			errExportInvalid,
+			format,
+		)
 	}
-	writer := csv.NewWriter(c.Writer)
+}
+
+func buildTableCSV(columns []string, rows [][]any) ([]byte, error) {
+	var buffer bytes.Buffer
+	if _, err := buffer.Write([]byte{0xEF, 0xBB, 0xBF}); err != nil {
+		return nil, fmt.Errorf("写入 CSV BOM: %w", err)
+	}
+	writer := csv.NewWriter(&buffer)
 	if err := writer.Write(columns); err != nil {
-		slog.Error("write shared query CSV header failed", "error", err)
-		c.Abort()
-		return
+		return nil, fmt.Errorf("写入 CSV 表头: %w", err)
 	}
 	for _, row := range rows {
 		record := make([]string, len(row))
@@ -159,16 +172,14 @@ func writeTableCSV(
 			record[index] = exportCSVValue(flattenTableExportValue(value))
 		}
 		if err := writer.Write(record); err != nil {
-			slog.Error("write shared query CSV row failed", "error", err)
-			c.Abort()
-			return
+			return nil, fmt.Errorf("写入 CSV 数据: %w", err)
 		}
 	}
 	writer.Flush()
 	if err := writer.Error(); err != nil {
-		slog.Error("flush shared query CSV failed", "error", err)
-		c.Abort()
+		return nil, fmt.Errorf("刷新 CSV 数据: %w", err)
 	}
+	return buffer.Bytes(), nil
 }
 
 func buildTableExportWorkbook(columns []string, rows [][]any) (*excelize.File, error) {

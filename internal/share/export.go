@@ -30,11 +30,12 @@ var (
 )
 
 type exportRequest struct {
-	Format  string        `json:"format"`
-	Search  string        `json:"search"`
-	Sort    []querySort   `json:"sort"`
-	Filters []queryFilter `json:"filters"`
-	Columns []string      `json:"columns"`
+	Format   string        `json:"format"`
+	Delivery string        `json:"delivery"`
+	Search   string        `json:"search"`
+	Sort     []querySort   `json:"sort"`
+	Filters  []queryFilter `json:"filters"`
+	Columns  []string      `json:"columns"`
 }
 
 type exportSelection struct {
@@ -70,8 +71,29 @@ func (m *Manager) handleDatasetExport(c *gin.Context) {
 		writeExportError(c, err)
 		return
 	}
+	delivery, err := normalizeExportDelivery(request.Delivery)
+	if err != nil {
+		writeExportError(c, err)
+		return
+	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), exportTimeout)
 	defer cancel()
+
+	if delivery == exportDeliveryTicket || format == "pdf" {
+		artifact, err := m.buildDatasetExportArtifact(
+			ctx,
+			identity.ShareID,
+			datasetID,
+			request,
+			format,
+		)
+		if err != nil {
+			writeExportError(c, err)
+			return
+		}
+		m.deliverExportArtifact(c, identity.ShareID, delivery, artifact)
+		return
+	}
 
 	if format == "csv" {
 		wroteResponse := false
@@ -140,17 +162,6 @@ func (m *Manager) handleDatasetExport(c *gin.Context) {
 		}
 		return
 	}
-	if format == "pdf" {
-		m.handleDatasetPDFExport(
-			ctx,
-			identity.ShareID,
-			datasetID,
-			request,
-			c,
-		)
-		return
-	}
-
 	var workbook *excelize.File
 	var selected exportSelection
 	err = m.streamDatasetExport(

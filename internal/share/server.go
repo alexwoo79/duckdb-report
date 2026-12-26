@@ -75,6 +75,7 @@ func (m *Manager) router() *gin.Engine {
 	api.POST("/datasets/:datasetId/export", m.handleDatasetExport)
 	api.POST("/queries/:queryId/run", m.handleQueryRun)
 	api.POST("/exports/table", m.handleTableExport)
+	api.GET("/exports/:ticketId", m.handleExportTicket)
 	return engine
 }
 

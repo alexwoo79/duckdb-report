@@ -441,4 +441,74 @@ func TestSharedTableExport(t *testing.T) {
 			}
 		}
 	}
+
+	ticketPayload, err := json.Marshal(tableExportRequest{
+		Format:   "pdf",
+		Delivery: "ticket",
+		Label:    "下钻结果",
+		Columns:  []string{"名称", "金额"},
+		Rows: [][]any{
+			{"A", 123.45},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticketRequest, err := http.NewRequest(
+		http.MethodPost,
+		base+"/api/v1/shares/"+saved.ID+"/exports/table",
+		bytes.NewReader(ticketPayload),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticketRequest.Header.Set("Authorization", "Bearer "+token)
+	ticketRequest.Header.Set("Content-Type", "application/json")
+	ticketResponse, err := http.DefaultClient.Do(ticketRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ticketResponse.Body.Close()
+	if ticketResponse.StatusCode != http.StatusOK {
+		t.Fatalf("export ticket status = %d", ticketResponse.StatusCode)
+	}
+	var ticket exportTicketResponse
+	if err := json.NewDecoder(ticketResponse.Body).Decode(&ticket); err != nil {
+		t.Fatal(err)
+	}
+	if ticket.URL == "" || !strings.HasSuffix(ticket.Filename, ".pdf") {
+		t.Fatalf("export ticket = %#v", ticket)
+	}
+	downloadRequest, err := http.NewRequest(
+		http.MethodGet,
+		base+ticket.URL,
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	downloadRequest.Header.Set("Authorization", "Bearer "+token)
+	downloadResponse, err := http.DefaultClient.Do(downloadRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer downloadResponse.Body.Close()
+	downloadedPDF, err := io.ReadAll(downloadResponse.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if downloadResponse.StatusCode != http.StatusOK ||
+		downloadResponse.Header.Get("Content-Type") != "application/pdf" ||
+		!strings.Contains(downloadResponse.Header.Get("Content-Disposition"), "attachment") ||
+		!strings.Contains(downloadResponse.Header.Get("Content-Disposition"), "duckdb-share-export.pdf") ||
+		!strings.Contains(downloadResponse.Header.Get("Content-Disposition"), "filename*=utf-8''") ||
+		!bytes.HasPrefix(downloadedPDF, []byte("%PDF-")) {
+		t.Fatalf(
+			"ticketed PDF status=%d type=%q disposition=%q body=%q",
+			downloadResponse.StatusCode,
+			downloadResponse.Header.Get("Content-Type"),
+			downloadResponse.Header.Get("Content-Disposition"),
+			downloadedPDF[:min(len(downloadedPDF), 16)],
+		)
+	}
 }

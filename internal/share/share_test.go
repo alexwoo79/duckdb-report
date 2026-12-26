@@ -1026,6 +1026,72 @@ func TestShareDatasetExportCSVExcelAndPDF(t *testing.T) {
 		)
 	}
 
+	ticketPayload, err := json.Marshal(exportRequest{
+		Format:   "pdf",
+		Delivery: "ticket",
+		Search:   "ali",
+		Columns:  []string{"customer", "amount"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticketRequest, err := http.NewRequest(
+		http.MethodPost,
+		"http://"+parsed.Host+"/api/v1/shares/"+saved.ID+"/datasets/"+
+			saved.Datasets[0].ID+"/export",
+		bytes.NewReader(ticketPayload),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticketRequest.Header.Set("Authorization", "Bearer "+token)
+	ticketRequest.Header.Set("Content-Type", "application/json")
+	ticketResponse, err := http.DefaultClient.Do(ticketRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ticketResponse.Body.Close()
+	var ticket exportTicketResponse
+	if err := json.NewDecoder(ticketResponse.Body).Decode(&ticket); err != nil {
+		t.Fatal(err)
+	}
+	if ticketResponse.StatusCode != http.StatusOK ||
+		ticket.URL == "" ||
+		!strings.HasSuffix(ticket.Filename, ".pdf") {
+		t.Fatalf("dataset export ticket = %#v", ticket)
+	}
+	downloadRequest, err := http.NewRequest(
+		http.MethodGet,
+		"http://"+parsed.Host+ticket.URL,
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	downloadRequest.Header.Set("Authorization", "Bearer "+token)
+	downloadResponse, err := http.DefaultClient.Do(downloadRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer downloadResponse.Body.Close()
+	downloadedPDF, err := io.ReadAll(downloadResponse.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if downloadResponse.StatusCode != http.StatusOK ||
+		downloadResponse.Header.Get("Content-Type") != "application/pdf" ||
+		!strings.Contains(downloadResponse.Header.Get("Content-Disposition"), "attachment") ||
+		!strings.Contains(downloadResponse.Header.Get("Content-Disposition"), "duckdb-share-export.pdf") ||
+		!strings.Contains(downloadResponse.Header.Get("Content-Disposition"), "filename*=utf-8''") ||
+		!bytes.HasPrefix(downloadedPDF, []byte("%PDF-")) {
+		t.Fatalf(
+			"dataset ticket download status=%d type=%q disposition=%q",
+			downloadResponse.StatusCode,
+			downloadResponse.Header.Get("Content-Type"),
+			downloadResponse.Header.Get("Content-Disposition"),
+		)
+	}
+
 	invalidResponse := export("docx", `["customer"]`)
 	invalidResponse.Body.Close()
 	if invalidResponse.StatusCode != http.StatusBadRequest {

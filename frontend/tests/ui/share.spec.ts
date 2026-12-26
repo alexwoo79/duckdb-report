@@ -128,7 +128,23 @@ async function installShareMock(page: Page): Promise<void> {
       await new Promise((resolveDelay) => setTimeout(resolveDelay, 500));
       await route.fulfill({
         status: 200,
-        contentType: "application/pdf",
+        contentType: "application/json",
+        body: JSON.stringify({
+          url: "/api/v1/shares/mobile-export/exports/test-ticket",
+          filename: "合同分类查询.pdf",
+        }),
+      });
+    },
+  );
+  await page.route(
+    "**/api/v1/shares/mobile-export/exports/test-ticket",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        headers: {
+          "Content-Type": "application/pdf",
+          "Content-Disposition": 'attachment; filename="contract-query.pdf"',
+        },
         body: "%PDF-1.4\n",
       });
     },
@@ -202,6 +218,7 @@ test("mobile parameter share export menu keeps layout aligned", async ({
   expect(after.visualScale).toBe(before.visualScale ?? 1);
   expect(after.visualHeight).toBeCloseTo(before.visualHeight ?? 852, 1);
 
+  const downloadPromise = page.waitForEvent("download");
   await popover.getByRole("button", { name: /PDF/ }).tap();
   await expect(exportButton).toContainText("生成 PDF…");
   const whileExporting = await page.evaluate(() => ({
@@ -225,6 +242,8 @@ test("mobile parameter share export menu keeps layout aligned", async ({
     before.visualHeight ?? 852,
     1,
   );
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe("合同分类查询.pdf");
 
   const pageSize = page.locator(".query-bar .page-size-control select");
   await pageSize.selectOption("200");

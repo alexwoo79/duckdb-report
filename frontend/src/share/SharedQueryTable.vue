@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import {
+  downloadExportTicket,
+  type ExportTicketResponse,
+} from "./exportDownload";
 import { printTable } from "./tablePrint";
 
 interface QueryPageResult {
@@ -822,26 +826,6 @@ function changePage(next: number) {
   page.value = Math.min(totalPages.value, Math.max(1, next));
 }
 
-function exportFileName(format: "csv" | "xlsx" | "pdf"): string {
-  const base = [props.shareName, props.label]
-    .map((value) => (value ?? "").trim())
-    .filter(Boolean)
-    .join("-")
-    .replace(/[\\/:*?"<>|\r\n\t]/g, "_")
-    .slice(0, 100);
-  const now = new Date();
-  const stamp = [
-    now.getFullYear(),
-    String(now.getMonth() + 1).padStart(2, "0"),
-    String(now.getDate()).padStart(2, "0"),
-    "-",
-    String(now.getHours()).padStart(2, "0"),
-    String(now.getMinutes()).padStart(2, "0"),
-    String(now.getSeconds()).padStart(2, "0"),
-  ].join("");
-  return `${base || "duckdb-share-export"}-${stamp}.${format}`;
-}
-
 async function exportFiltered(format: "csv" | "xlsx" | "pdf") {
   if (exportBusy.value) return;
   exportBusy.value = format;
@@ -860,6 +844,7 @@ async function exportFiltered(format: "csv" | "xlsx" | "pdf") {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           format,
+          delivery: "ticket",
           label: props.label,
           columns,
           rows,
@@ -887,15 +872,8 @@ async function exportFiltered(format: "csv" | "xlsx" | "pdf") {
       }
       throw new Error(message);
     }
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = exportFileName(format);
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const ticket = (await response.json()) as ExportTicketResponse;
+    downloadExportTicket(ticket);
   } catch (caught) {
     exportError.value = caught instanceof Error ? caught.message : "导出失败";
   } finally {
