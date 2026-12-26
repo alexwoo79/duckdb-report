@@ -88,6 +88,18 @@ func (m *Manager) handleTableExport(c *gin.Context) {
 	switch format {
 	case "csv":
 		writeTableCSV(c, shareName, request.Label, columns, request.Rows)
+	case "pdf":
+		data, err := buildTablePDF(
+			shareName,
+			request.Label,
+			columns,
+			request.Rows,
+		)
+		if err != nil {
+			writeExportError(c, err)
+			return
+		}
+		writePDFAttachment(c, shareName, request.Label, data)
 	case "xlsx":
 		workbook, err := buildTableExportWorkbook(columns, request.Rows)
 		if err != nil {

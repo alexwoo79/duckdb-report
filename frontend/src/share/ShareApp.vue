@@ -8,6 +8,7 @@ import {
   watch,
 } from "vue";
 import SharedQueryTable from "./SharedQueryTable.vue";
+import { printTable } from "./tablePrint";
 
 interface ShareColumn {
   name: string;
@@ -155,7 +156,7 @@ const filtersOpen = ref(false);
 const columnsOpen = ref(false);
 const freezeOpen = ref(false);
 const exportOpen = ref(false);
-const exportBusy = ref<"" | "csv" | "xlsx">("");
+const exportBusy = ref<"" | "csv" | "xlsx" | "pdf">("");
 const visibleColumnNames = ref<Set<string>>(new Set());
 const frozenColumnCount = ref(0);
 const columnWidths = ref<Record<string, number>>({});
@@ -1020,7 +1021,7 @@ function changePageSize() {
   void runQuery();
 }
 
-function exportFileName(format: "csv" | "xlsx"): string {
+function exportFileName(format: "csv" | "xlsx" | "pdf"): string {
   const base = [meta.value?.name, activeDataset.value?.label]
     .map((value) => (value ?? "").trim())
     .filter(Boolean)
@@ -1040,7 +1041,7 @@ function exportFileName(format: "csv" | "xlsx"): string {
   return `${base || "duckdb-share-export"}-${stamp}.${format}`;
 }
 
-async function exportFiltered(format: "csv" | "xlsx") {
+async function exportFiltered(format: "csv" | "xlsx" | "pdf") {
   const dataset = activeDataset.value;
   if (!dataset || exportBusy.value) return;
   exportBusy.value = format;
@@ -1100,6 +1101,29 @@ async function exportFiltered(format: "csv" | "xlsx") {
     }
   } finally {
     exportBusy.value = "";
+  }
+}
+
+function printVisibleTable() {
+  const dataset = activeDataset.value;
+  const result = queryResult.value;
+  if (!dataset || !result) return;
+  exportOpen.value = false;
+  queryError.value = "";
+  try {
+    printTable({
+      title:
+        [meta.value?.name, dataset.label].filter(Boolean).join(" · ") ||
+        "数据表",
+      subtitle: `当前第 ${result.page} 页 · 本页 ${result.rows.length.toLocaleString()} 行 · 共 ${result.total.toLocaleString()} 行`,
+      columns: visibleColumns.value.map((item) => item.column.name),
+      rows: result.rows.map((row) =>
+        visibleColumns.value.map((item) => formatCell(row[item.index])),
+      ),
+    });
+  } catch (caught) {
+    queryError.value =
+      caught instanceof Error ? caught.message : "无法打开打印预览";
   }
 }
 
@@ -1451,7 +1475,9 @@ onBeforeUnmount(() => {
                       ? "导出 CSV…"
                       : exportBusy === "xlsx"
                         ? "导出 Excel…"
-                        : "导出"
+                        : exportBusy === "pdf"
+                          ? "生成 PDF…"
+                          : "导出"
                   }}
                 </button>
                 <div v-if="exportOpen" class="toolbar-popover export-popover">
@@ -1479,6 +1505,24 @@ onBeforeUnmount(() => {
                   >
                     <strong>Excel</strong>
                     <small>.xlsx 工作簿，默认冻结表头</small>
+                  </button>
+                  <button
+                    type="button"
+                    class="export-option"
+                    :disabled="exportBusy !== ''"
+                    @click="exportFiltered('pdf')"
+                  >
+                    <strong>PDF</strong>
+                    <small>A4 横向自动分页，可直接下载</small>
+                  </button>
+                  <button
+                    type="button"
+                    class="export-option"
+                    :disabled="!queryResult || queryBusy || exportBusy !== ''"
+                    @click="printVisibleTable"
+                  >
+                    <strong>快速打印</strong>
+                    <small>打印当前页的可见筛选结果</small>
                   </button>
                 </div>
               </div>

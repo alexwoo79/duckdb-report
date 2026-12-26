@@ -604,6 +604,8 @@ button:disabled {
 
 .export-popover {
   width: min(250px, calc(100vw - 24px));
+  max-height: min(420px, calc(100vh - 120px));
+  overflow-y: auto;
 }
 
 .popover-head {
@@ -1184,6 +1186,126 @@ tfoot td.frozen {
 @keyframes spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+.share-print-root {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4 landscape;
+    margin: 10mm;
+  }
+
+  body.share-printing-table {
+    color: #18242b !important;
+    background: #ffffff !important;
+  }
+
+  body.share-printing-table > *:not(.share-print-root) {
+    display: none !important;
+  }
+
+  body.share-printing-table .share-print-root {
+    display: block !important;
+  }
+
+  .share-print-sheet {
+    color: #18242b;
+    font-family:
+      "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", Inter, sans-serif;
+  }
+
+  .share-print-head {
+    margin-bottom: 6mm;
+    padding-bottom: 3mm;
+    border-bottom: 1px solid #c5d0d6;
+  }
+
+  .share-print-head > span {
+    color: #087f75;
+    font-size: 8pt;
+    font-weight: 800;
+    letter-spacing: 0.12em;
+  }
+
+  .share-print-head h1 {
+    margin: 2mm 0 0;
+    font-size: 17pt;
+    line-height: 1.25;
+  }
+
+  .share-print-head p {
+    margin: 2mm 0 0;
+    color: #63717a;
+    font-size: 9pt;
+  }
+
+  .share-print-table {
+    width: 100% !important;
+    max-width: 100% !important;
+    border-collapse: collapse !important;
+    table-layout: auto !important;
+    font-size: 8.5pt;
+  }
+
+  .share-print-table thead {
+    display: table-header-group !important;
+  }
+
+  .share-print-table tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .share-print-table th,
+  .share-print-table td {
+    position: static !important;
+    top: auto !important;
+    right: auto !important;
+    left: auto !important;
+    bottom: auto !important;
+    z-index: auto !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    height: auto !important;
+    padding: 5px 6px !important;
+    border: 1px solid #dce4e8 !important;
+    box-shadow: none !important;
+    background-clip: border-box !important;
+    line-height: 1.4;
+    text-align: left;
+    vertical-align: top;
+    white-space: pre-wrap !important;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .share-print-table th {
+    color: #ffffff !important;
+    background: #087f75 !important;
+    border-color: #087f75 !important;
+    font-weight: 700;
+  }
+
+  .share-print-table td {
+    color: #18242b !important;
+    background: #ffffff !important;
+  }
+
+  .share-print-table td.empty {
+    padding: 18px !important;
+    color: #63717a !important;
+    text-align: center;
+  }
+
+  .share-print-sheet > footer {
+    margin-top: 4mm;
+    color: #8b979f;
+    font-size: 7.5pt;
+    text-align: right;
   }
 }
 

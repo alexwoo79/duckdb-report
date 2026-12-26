@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { printTable } from "./tablePrint";
 
 interface QueryPageResult {
   queryId: string;
@@ -83,7 +84,7 @@ const filtersOpen = ref(false);
 const columnsOpen = ref(false);
 const freezeOpen = ref(false);
 const exportOpen = ref(false);
-const exportBusy = ref<"" | "csv" | "xlsx">("");
+const exportBusy = ref<"" | "csv" | "xlsx" | "pdf">("");
 const exportError = ref("");
 const visibleColumnNames = ref<Set<string>>(new Set());
 const frozenColumnCount = ref(0);
@@ -821,7 +822,7 @@ function changePage(next: number) {
   page.value = Math.min(totalPages.value, Math.max(1, next));
 }
 
-function exportFileName(format: "csv" | "xlsx"): string {
+function exportFileName(format: "csv" | "xlsx" | "pdf"): string {
   const base = [props.shareName, props.label]
     .map((value) => (value ?? "").trim())
     .filter(Boolean)
@@ -841,7 +842,7 @@ function exportFileName(format: "csv" | "xlsx"): string {
   return `${base || "duckdb-share-export"}-${stamp}.${format}`;
 }
 
-async function exportFiltered(format: "csv" | "xlsx") {
+async function exportFiltered(format: "csv" | "xlsx" | "pdf") {
   if (exportBusy.value) return;
   exportBusy.value = format;
   exportOpen.value = false;
@@ -899,6 +900,26 @@ async function exportFiltered(format: "csv" | "xlsx") {
     exportError.value = caught instanceof Error ? caught.message : "导出失败";
   } finally {
     exportBusy.value = "";
+  }
+}
+
+function printVisibleTable() {
+  exportOpen.value = false;
+  exportError.value = "";
+  try {
+    printTable({
+      title:
+        [props.shareName, props.label].filter(Boolean).join(" · ") ||
+        "查询结果",
+      subtitle: `筛选结果 ${sortedRows.value.length.toLocaleString()} 行 · 当前显示 ${visibleColumns.value.length} 列`,
+      columns: visibleColumns.value.map((item) => item.column.name),
+      rows: sortedRows.value.map(({ row }) =>
+        visibleColumns.value.map((item) => formatCell(row[item.index])),
+      ),
+    });
+  } catch (caught) {
+    exportError.value =
+      caught instanceof Error ? caught.message : "无法打开打印预览";
   }
 }
 
@@ -1042,7 +1063,9 @@ onBeforeUnmount(() => {
               ? "导出 CSV…"
               : exportBusy === "xlsx"
                 ? "导出 Excel…"
-                : "导出"
+                : exportBusy === "pdf"
+                  ? "生成 PDF…"
+                  : "导出"
           }}
         </button>
         <div v-if="exportOpen" class="toolbar-popover export-popover">
@@ -1070,6 +1093,24 @@ onBeforeUnmount(() => {
           >
             <strong>Excel</strong>
             <small>.xlsx 工作簿，默认冻结表头</small>
+          </button>
+          <button
+            type="button"
+            class="export-option"
+            :disabled="exportBusy !== ''"
+            @click="exportFiltered('pdf')"
+          >
+            <strong>PDF</strong>
+            <small>A4 横向自动分页，可直接下载</small>
+          </button>
+          <button
+            type="button"
+            class="export-option"
+            :disabled="busy || exportBusy !== ''"
+            @click="printVisibleTable"
+          >
+            <strong>快速打印</strong>
+            <small>按当前筛选与排序打开打印预览</small>
           </button>
         </div>
       </div>

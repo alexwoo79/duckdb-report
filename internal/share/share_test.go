@@ -913,7 +913,8 @@ func TestSharePasswordProtection(t *testing.T) {
 	}
 }
 
-func TestShareDatasetExportCSVAndExcel(t *testing.T) {
+func TestShareDatasetExportCSVExcelAndPDF(t *testing.T) {
+	t.Setenv("DUCKDB_REPORT_SHARE_PDF_FONT", writeTestPDFFont(t))
 	fixture := newShareFixture(t)
 	fixture.start(t)
 	saved, err := fixture.manager.SaveShare(context.Background(), model.SaveShareRequest{
@@ -1008,7 +1009,24 @@ func TestShareDatasetExportCSVAndExcel(t *testing.T) {
 		t.Fatalf("Excel export rows = %#v", excelRows)
 	}
 
-	invalidResponse := export("pdf", `["customer"]`)
+	pdfResponse := export("pdf", `["customer","amount"]`)
+	pdfBody, err := io.ReadAll(pdfResponse.Body)
+	pdfResponse.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pdfResponse.StatusCode != http.StatusOK ||
+		pdfResponse.Header.Get("Content-Type") != "application/pdf" ||
+		!bytes.HasPrefix(pdfBody, []byte("%PDF-")) {
+		t.Fatalf(
+			"PDF export status=%d type=%q body=%q",
+			pdfResponse.StatusCode,
+			pdfResponse.Header.Get("Content-Type"),
+			pdfBody[:min(len(pdfBody), 24)],
+		)
+	}
+
+	invalidResponse := export("docx", `["customer"]`)
 	invalidResponse.Body.Close()
 	if invalidResponse.StatusCode != http.StatusBadRequest {
 		t.Fatalf("invalid export format status = %d, want 400", invalidResponse.StatusCode)

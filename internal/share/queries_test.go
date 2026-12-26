@@ -364,6 +364,7 @@ func TestSharedQueryRejectsUnsafeSQL(t *testing.T) {
 }
 
 func TestSharedTableExport(t *testing.T) {
+	t.Setenv("DUCKDB_REPORT_SHARE_PDF_FONT", writeTestPDFFont(t))
 	fixture := newShareFixture(t)
 	fixture.start(t)
 	saved, err := fixture.manager.SaveShare(context.Background(), model.SaveShareRequest{
@@ -389,7 +390,7 @@ func TestSharedTableExport(t *testing.T) {
 	token := strings.TrimPrefix(parsed.Fragment, "t=")
 	base := "http://" + parsed.Host
 
-	for _, format := range []string{"csv", "xlsx"} {
+	for _, format := range []string{"csv", "xlsx", "pdf"} {
 		body, err := json.Marshal(tableExportRequest{
 			Format:  format,
 			Label:   "下钻结果",
@@ -424,13 +425,20 @@ func TestSharedTableExport(t *testing.T) {
 		if response.StatusCode != http.StatusOK || len(data) == 0 {
 			t.Fatalf("%s export status=%d length=%d", format, response.StatusCode, len(data))
 		}
-		if format == "csv" {
+		switch format {
+		case "csv":
 			content := strings.TrimPrefix(string(data), "\uFEFF")
 			if !strings.Contains(content, "名称,金额") || !strings.Contains(content, "A,123.45") {
 				t.Fatalf("CSV export = %q", content)
 			}
-		} else if !bytes.HasPrefix(data, []byte("PK")) {
-			t.Fatalf("XLSX export did not contain a ZIP header: %q", data[:min(len(data), 8)])
+		case "xlsx":
+			if !bytes.HasPrefix(data, []byte("PK")) {
+				t.Fatalf("XLSX export did not contain a ZIP header: %q", data[:min(len(data), 8)])
+			}
+		case "pdf":
+			if !bytes.HasPrefix(data, []byte("%PDF-")) {
+				t.Fatalf("PDF export did not contain a PDF header: %q", data[:min(len(data), 8)])
+			}
 		}
 	}
 }

@@ -49,6 +49,8 @@ func normalizeExportFormat(value string) (string, error) {
 		return "csv", nil
 	case "xlsx", "excel":
 		return "xlsx", nil
+	case "pdf":
+		return "pdf", nil
 	default:
 		return "", fmt.Errorf("%w: 不支持的导出格式 %q", errExportInvalid, value)
 	}
@@ -136,6 +138,16 @@ func (m *Manager) handleDatasetExport(c *gin.Context) {
 			}
 			writeExportError(c, err)
 		}
+		return
+	}
+	if format == "pdf" {
+		m.handleDatasetPDFExport(
+			ctx,
+			identity.ShareID,
+			datasetID,
+			request,
+			c,
+		)
 		return
 	}
 
@@ -490,6 +502,10 @@ func writeExportError(c *gin.Context, err error) {
 	case errors.Is(err, errExportInvalid):
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error": strings.TrimPrefix(err.Error(), errExportInvalid.Error()+": "),
+		})
+	case errors.Is(err, errPDFFontUnavailable):
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"error": "服务器未找到可用于 PDF 导出的中文字体，请安装中文字体后重试",
 		})
 	case errors.Is(err, errInvalidQuery):
 		c.JSON(http.StatusBadRequest, gin.H{
