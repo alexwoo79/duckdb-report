@@ -42,6 +42,7 @@ select {
 
 button {
   cursor: pointer;
+  touch-action: manipulation;
 }
 
 button:disabled {
@@ -51,8 +52,10 @@ button:disabled {
 
 .share-shell {
   height: 100vh;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .share-boot {
@@ -1402,6 +1405,20 @@ tfoot td.frozen {
     right: 8px;
     left: 8px;
     width: auto;
+  }
+
+  .query-bar .export-popover {
+    position: fixed;
+    z-index: 100;
+    top: auto;
+    right: 12px;
+    bottom: max(12px, env(safe-area-inset-bottom));
+    left: 12px;
+    width: auto;
+    max-height: min(72dvh, 520px);
+    padding: 12px;
+    border-radius: 16px;
+    box-shadow: 0 22px 60px rgba(24, 46, 58, 0.28);
   }
 
   .filter-row {
