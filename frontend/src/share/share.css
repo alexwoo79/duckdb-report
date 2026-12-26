@@ -1215,6 +1215,33 @@ tfoot td.frozen {
     padding: 10px 10px 14px;
   }
 
+  .shared-query-panel {
+    padding: 14px;
+  }
+
+  .shared-query-fields {
+    gap: 6px;
+    margin-top: 12px;
+  }
+
+  .shared-query-fields label {
+    display: grid;
+    grid-template-columns: minmax(64px, 0.3fr) minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+  }
+
+  .shared-query-fields label > span {
+    min-width: 0;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+  }
+
+  .shared-query-fields textarea {
+    min-height: 54px;
+  }
+
   .query-bar {
     flex-wrap: wrap;
   }
