@@ -1243,11 +1243,43 @@ tfoot td.frozen {
   }
 
   .query-bar {
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: stretch;
+    gap: 6px;
   }
 
   .search-box {
-    flex-basis: 100%;
+    grid-column: 1 / -1;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .query-bar > .filter-toggle,
+  .query-bar > .toolbar-menu > .filter-toggle,
+  .query-bar .page-size-control {
+    width: 100%;
+    min-width: 0;
+    justify-content: center;
+    gap: 3px;
+    padding: 0 4px;
+    font-size: 10px;
+  }
+
+  .query-bar .page-size-control select {
+    padding: 0;
+  }
+
+  .query-bar > .toolbar-menu {
+    position: static;
+    min-width: 0;
+  }
+
+  .query-bar .toolbar-popover {
+    top: calc(100% + 7px);
+    right: 8px;
+    left: 8px;
+    width: auto;
   }
 
   .filter-row {
