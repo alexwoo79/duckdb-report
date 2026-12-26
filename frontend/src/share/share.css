@@ -344,21 +344,29 @@ button:disabled {
 
 .query-stage {
   height: 100%;
-  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   padding: 14px 20px 16px;
 }
 
 .shared-query-panel {
+  flex: 1;
+  min-height: 0;
   width: 100%;
   max-width: none;
   margin: 0;
   padding: 18px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--panel);
 }
 
 .shared-query-head {
+  flex: 0 0 auto;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -395,6 +403,7 @@ button:disabled {
 }
 
 .shared-query-fields {
+  flex: 0 0 auto;
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 12px;
@@ -433,6 +442,7 @@ button:disabled {
 
 .shared-query-note,
 .shared-query-error {
+  flex: 0 0 auto;
   margin: 14px 0 0;
   font-size: 11px;
 }
@@ -450,7 +460,18 @@ button:disabled {
 }
 
 .shared-query-result {
+  flex: 1 1 0;
+  min-height: 400px;
+  display: flex;
+  flex-direction: column;
   margin-top: 16px;
+}
+
+.shared-query-table-shell {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .shared-query-result-meta {
@@ -471,8 +492,9 @@ button:disabled {
 }
 
 .shared-query-table-shell .table-frame {
+  flex: 1 1 0;
   min-height: 280px;
-  max-height: min(620px, calc(100vh - 330px));
+  max-height: none;
   border-radius: 0 0 10px 10px;
 }
 
@@ -1186,6 +1208,10 @@ tfoot td.frozen {
   }
 
   .data-stage {
+    padding: 10px 10px 14px;
+  }
+
+  .query-stage {
     padding: 10px 10px 14px;
   }
 

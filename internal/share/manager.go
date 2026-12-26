@@ -521,6 +521,16 @@ func (m *Manager) SaveShare(ctx context.Context, request model.SaveShareRequest)
 			return model.Share{}, fmt.Errorf("创建分享数据: %w", err)
 		}
 		defer stage.cleanup()
+		if len(selectedQueries) > 0 {
+			selectedQueries, err = resolveStagedShareQueryOptions(
+				ctx,
+				stage,
+				selectedQueries,
+			)
+			if err != nil {
+				return model.Share{}, fmt.Errorf("解析分享查询下拉选项: %w", err)
+			}
+		}
 		m.dataMu.Lock()
 		if err := commitStagedShareData(stage, targetDir); err != nil {
 			m.dataMu.Unlock()

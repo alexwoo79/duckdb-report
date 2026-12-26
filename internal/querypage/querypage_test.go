@@ -140,3 +140,97 @@ func TestRunRequiresMissingParameter(t *testing.T) {
 		t.Fatalf("Run() error = %v, want missing parameter", err)
 	}
 }
+
+func TestRunLoadsDistinctSelectOptions(t *testing.T) {
+	t.Parallel()
+	store, err := workspace.Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := model.QueryPage{
+		ID:   "contract-status",
+		Name: "Contract status",
+		SQL:  "SELECT $business_type::VARCHAR AS selected",
+		Parameters: []model.QueryPageParameter{
+			{
+				Key:          "business_type",
+				Label:        "业务类型",
+				Type:         model.QueryParamSelect,
+				Required:     true,
+				DefaultValue: "施工",
+				OptionSource: model.QueryParamOptionDistinct,
+				OptionColumn: "contracts.business_type",
+			},
+		},
+	}
+	if err := store.SaveQueryPages([]model.QueryPage{page}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := database.OpenWithBaseDir(
+		context.Background(),
+		store.Database,
+		store.Root,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("close database: %v", err)
+		}
+	})
+	if _, err := db.Query(context.Background(), `
+		CREATE TABLE contracts (
+			id INTEGER,
+			business_type VARCHAR
+		);
+		INSERT INTO contracts VALUES
+			(1, '施工'),
+			(2, '监理'),
+			(3, '施工');
+	`, 20); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := Run(
+		context.Background(),
+		store,
+		db,
+		model.QueryPageRunRequest{ID: page.ID},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(result.Rows[0][0]); got != "施工" {
+		t.Fatalf("default distinct option = %q, want 施工", got)
+	}
+
+	result, err = Run(
+		context.Background(),
+		store,
+		db,
+		model.QueryPageRunRequest{
+			ID:     page.ID,
+			Params: map[string]string{"business_type": "监理"},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(result.Rows[0][0]); got != "监理" {
+		t.Fatalf("selected distinct option = %q, want 监理", got)
+	}
+
+	_, err = Run(
+		context.Background(),
+		store,
+		db,
+		model.QueryPageRunRequest{
+			ID:     page.ID,
+			Params: map[string]string{"business_type": "设计"},
+		},
+	)
+	if err == nil || !strings.Contains(err.Error(), "下拉选项") {
+		t.Fatalf("Run() error = %v, want invalid distinct option", err)
+	}
+}

@@ -505,6 +505,13 @@ func (m *Manager) refreshShare(ctx context.Context, id string) error {
 		return fmt.Errorf("创建最新分享数据: %w", err)
 	}
 	defer stage.cleanup()
+	queries := record.Queries
+	if len(queries) > 0 {
+		queries, err = resolveStagedShareQueryOptions(ctx, stage, queries)
+		if err != nil {
+			return fmt.Errorf("刷新分享查询下拉选项: %w", err)
+		}
+	}
 
 	m.dataMu.Lock()
 	if err := commitStagedShareData(stage, targetDir); err != nil {
@@ -520,6 +527,7 @@ func (m *Manager) refreshShare(ctx context.Context, id string) error {
 		return errors.New("分享不存在")
 	}
 	current.Datasets = stage.datasets
+	current.Queries = queries
 	current.SourceSnapshots = stage.sourceSnapshots
 	current.DataUpdatedAt = updatedAt
 	current.ReportRenderedAt = m.shareReportRenderedAt(current)

@@ -102,6 +102,77 @@ func TestSharedQueryUsesIsolatedSnapshotAndRefresh(t *testing.T) {
 	}
 }
 
+func TestSharedQueryMaterializesDistinctOptions(t *testing.T) {
+	fixture := newShareFixture(t)
+	if err := fixture.store.SaveQueryPages([]model.QueryPage{
+		{
+			ID:   "qry_status",
+			Name: "按状态查询",
+			SQL:  `SELECT id, customer FROM orders WHERE status = $status ORDER BY id`,
+			Parameters: []model.QueryPageParameter{
+				{
+					Key:          "status",
+					Label:        "状态",
+					Type:         model.QueryParamSelect,
+					Required:     true,
+					DefaultValue: "paid",
+					OptionSource: model.QueryParamOptionDistinct,
+					OptionColumn: "orders.status",
+				},
+			},
+			MaxRows: 100,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := fixture.manager.SaveShare(context.Background(), model.SaveShareRequest{
+		Name:     "状态穿透",
+		QueryIDs: []string{"qry_status"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := saved.Queries[0].Parameters[0].Options
+	if fmt.Sprint(options) != "[paid pending]" {
+		t.Fatalf("materialized distinct options = %#v", options)
+	}
+	result, err := fixture.manager.runSharedQuery(
+		context.Background(),
+		saved.ID,
+		"qry_status",
+		shareQueryRequest{Params: map[string]string{"status": "pending"}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RowCount != 1 || fmt.Sprint(result.Rows[0][1]) != "Bob" {
+		t.Fatalf("shared distinct query result = %#v", result)
+	}
+
+	if _, err := fixture.database.Query(
+		context.Background(),
+		`INSERT INTO orders VALUES (5, 'Dana', 99.00, 'refund', '90%')`,
+		10,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.manager.runSharedQuery(
+		context.Background(),
+		saved.ID,
+		"qry_status",
+		shareQueryRequest{Params: map[string]string{"status": "refund"}},
+	); !errors.Is(err, errInvalidQuery) {
+		t.Fatalf("shared snapshot accepted new live option: %v", err)
+	}
+	refreshed, err := fixture.manager.RefreshShareData(context.Background(), saved.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(refreshed.Queries[0].Parameters[0].Options) != "[paid pending refund]" {
+		t.Fatalf("refreshed distinct options = %#v", refreshed.Queries[0].Parameters[0].Options)
+	}
+}
+
 func TestSharedQuerySupportsAttachedCatalogAndWorkspaceQualification(t *testing.T) {
 	fixture := newShareFixture(t)
 	attachExternalOrders(t, fixture)

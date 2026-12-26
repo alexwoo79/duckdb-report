@@ -604,6 +604,12 @@ export async function installBackendFixture(
         GetShareState: () => shareState,
         InspectShareSource: () => shareSource,
         InspectWorkspaceShareSource: () => shareSource,
+        LoadDistinctColumnValues: (column: unknown) => {
+          const value = String(column);
+          if (value.endsWith(".region")) return ["华东", "华南", "华北"];
+          if (value.endsWith(".status")) return ["paid", "pending"];
+          return [];
+        },
         SaveQueryPage: (page: unknown) => page,
         DeleteQueryPage: () => undefined,
         ListSheets: () => [],

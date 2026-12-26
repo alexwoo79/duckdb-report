@@ -11,6 +11,11 @@ const (
 	QueryParamDate = "date"
 	// QueryParamSelect renders a single-choice select input.
 	QueryParamSelect = "select"
+
+	// QueryParamOptionManual uses the saved list of literal options.
+	QueryParamOptionManual = "manual"
+	// QueryParamOptionDistinct loads sorted DISTINCT values from a column.
+	QueryParamOptionDistinct = "distinct"
 )
 
 // QueryPageParameter defines one named input expected by a saved query page.
@@ -22,6 +27,8 @@ type QueryPageParameter struct {
 	DefaultValue string   `json:"defaultValue"`
 	Placeholder  string   `json:"placeholder"`
 	Options      []string `json:"options,omitempty"`
+	OptionSource string   `json:"optionSource,omitempty"`
+	OptionColumn string   `json:"optionColumn,omitempty"`
 }
 
 // QueryPage is a saved read-only SQL query with optional parameters, either

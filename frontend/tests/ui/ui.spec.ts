@@ -1073,6 +1073,25 @@ test.describe("workspace visual system", () => {
     });
   });
 
+  test("distinct select source loads column values into the run form", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await openPrimaryView(page, "查询");
+    await page.getByLabel("选项来源").selectOption("distinct");
+    await page.getByLabel("来源列（表.列）").fill("orders.region");
+    await expect(
+      page.getByText("已自动加载 3 个选项，最多 500 项"),
+    ).toBeVisible();
+
+    const runSelect = page.locator(".query-run-inputs select");
+    await expect(
+      runSelect.locator("option", { hasText: "华东" }),
+    ).toHaveCount(1);
+    await runSelect.selectOption("华东");
+    await expect(runSelect).toHaveValue("华东");
+  });
+
   test("LAN sharing page stays readable in light mode", async ({ page }) => {
     await openApp(page, { theme: "light" });
     await openPrimaryView(page, "分享");

@@ -174,6 +174,8 @@ export type QueryPageParameterType =
   | "date"
   | "select";
 
+export type QueryPageOptionSource = "manual" | "distinct";
+
 export interface QueryPageParameter {
   key: string;
   label: string;
@@ -182,6 +184,8 @@ export interface QueryPageParameter {
   defaultValue: string;
   placeholder: string;
   options?: string[];
+  optionSource?: QueryPageOptionSource;
+  optionColumn?: string;
 }
 
 export interface QueryPage {
@@ -508,6 +512,7 @@ export interface Backend {
   ListRuns(): Promise<RunInfo[]>;
   SaveQueryPage(page: QueryPage): Promise<QueryPage>;
   DeleteQueryPage(id: string): Promise<void>;
+  LoadDistinctColumnValues(column: string): Promise<string[]>;
   RunQueryPage(request: {
     id: string;
     params: Record<string, string>;

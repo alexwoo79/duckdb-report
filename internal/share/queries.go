@@ -11,6 +11,7 @@ import (
 
 	"github.com/alexwoo79/duckdb-report/internal/database"
 	"github.com/alexwoo79/duckdb-report/internal/model"
+	"github.com/alexwoo79/duckdb-report/internal/querypage"
 	"github.com/alexwoo79/duckdb-report/internal/workspace"
 )
 
@@ -178,21 +179,119 @@ func normalizeShareQueryParameters(
 		if parameter.Type == "" {
 			parameter.Type = model.QueryParamText
 		}
+		parameter.OptionSource = strings.ToLower(strings.TrimSpace(parameter.OptionSource))
+		parameter.OptionColumn = strings.TrimSpace(parameter.OptionColumn)
 		switch parameter.Type {
 		case model.QueryParamText,
 			model.QueryParamTextarea,
 			model.QueryParamNumber,
-			model.QueryParamDate,
-			model.QueryParamSelect:
+			model.QueryParamDate:
+			parameter.Options = nil
+			parameter.OptionSource = ""
+			parameter.OptionColumn = ""
+		case model.QueryParamSelect:
+			options := make([]string, 0, len(parameter.Options))
+			seen := make(map[string]struct{}, len(parameter.Options))
+			for _, option := range parameter.Options {
+				option = strings.TrimSpace(option)
+				if option == "" {
+					continue
+				}
+				if _, exists := seen[option]; exists {
+					continue
+				}
+				seen[option] = struct{}{}
+				options = append(options, option)
+			}
+			if parameter.OptionSource == "" {
+				parameter.OptionSource = model.QueryParamOptionManual
+			}
+			parameter.Options = options
+			switch parameter.OptionSource {
+			case model.QueryParamOptionManual:
+				parameter.OptionColumn = ""
+				if len(options) == 0 {
+					return nil, fmt.Errorf("参数 %s 的下拉选项不能为空", parameter.Label)
+				}
+			case model.QueryParamOptionDistinct:
+				if err := querypage.ValidateOptionColumn(parameter.OptionColumn); err != nil {
+					return nil, fmt.Errorf("参数 %s：%w", parameter.Label, err)
+				}
+			default:
+				return nil, fmt.Errorf("参数 %s 的下拉选项来源无效", parameter.Label)
+			}
 		default:
 			return nil, fmt.Errorf("参数 %s 的控件类型无效", parameter.Label)
-		}
-		if parameter.Type == model.QueryParamSelect && len(parameter.Options) == 0 {
-			return nil, fmt.Errorf("参数 %s 的下拉选项不能为空", parameter.Label)
 		}
 		result = append(result, parameter)
 	}
 	return result, nil
+}
+
+func resolveStagedShareQueryOptions(
+	ctx context.Context,
+	stage stagedShareData,
+	queries []persistedShareQuery,
+) ([]persistedShareQuery, error) {
+	if len(queries) == 0 {
+		return queries, nil
+	}
+	attachments := make([]database.ReadOnlyAttachment, 0, len(stage.sourceSnapshots))
+	for _, source := range stage.sourceSnapshots {
+		attachments = append(attachments, database.ReadOnlyAttachment{
+			Name: source.Catalog,
+			Path: filepath.Join(stage.sourcesDirectory, source.File),
+		})
+	}
+	resolved := make([]persistedShareQuery, len(queries))
+	for index, query := range queries {
+		resolved[index] = query
+		resolved[index].Parameters = make(
+			[]model.QueryPageParameter,
+			len(query.Parameters),
+		)
+		for parameterIndex, parameter := range query.Parameters {
+			resolved[index].Parameters[parameterIndex] = parameter
+			if parameter.Type != model.QueryParamSelect ||
+				parameter.OptionSource != model.QueryParamOptionDistinct {
+				continue
+			}
+			options, err := querypage.LoadDistinctColumnValuesFromSnapshot(
+				ctx,
+				stage.queryDatabase,
+				parameter.OptionColumn,
+				querypage.DefaultOptionLimit,
+				attachments,
+			)
+			if err != nil {
+				return nil, fmt.Errorf(
+					"查询页面 %s 参数 %s：%w",
+					query.Name,
+					parameter.Label,
+					err,
+				)
+			}
+			resolved[index].Parameters[parameterIndex].Options = options
+			if parameter.DefaultValue != "" &&
+				!containsShareOption(options, parameter.DefaultValue) {
+				return nil, fmt.Errorf(
+					"查询页面 %s 参数 %s 的默认值不在数据列去重结果中",
+					query.Name,
+					parameter.Label,
+				)
+			}
+		}
+	}
+	return resolved, nil
+}
+
+func containsShareOption(options []string, value string) bool {
+	for _, option := range options {
+		if option == value {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Manager) runSharedQuery(

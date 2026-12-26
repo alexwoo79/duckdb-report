@@ -96,6 +96,8 @@ export namespace model {
 	    defaultValue: string;
 	    placeholder: string;
 	    options?: string[];
+	    optionSource?: string;
+	    optionColumn?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new QueryPageParameter(source);
@@ -110,6 +112,8 @@ export namespace model {
 	        this.defaultValue = source["defaultValue"];
 	        this.placeholder = source["placeholder"];
 	        this.options = source["options"];
+	        this.optionSource = source["optionSource"];
+	        this.optionColumn = source["optionColumn"];
 	    }
 	}
 	export class QueryPage {
