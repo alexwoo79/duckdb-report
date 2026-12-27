@@ -573,6 +573,7 @@ func (a *App) settingsInfoLocked() model.SettingsInfo {
 	return model.SettingsInfo{
 		DisplayName:       a.displayName(),
 		Version:           appversion.Current,
+		Build:             appversion.BuildLabel(),
 		Workspace:         a.config.Workspace,
 		CurrentWorkspace:  currentWorkspace,
 		DefaultWorkspace:  a.defaultWorkspace,

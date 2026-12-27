@@ -37,6 +37,7 @@ export namespace model {
 	export class SettingsInfo {
 	    displayName: string;
 	    version: string;
+	    build: string;
 	    workspace: string;
 	    currentWorkspace: string;
 	    defaultWorkspace: string;
@@ -52,6 +53,7 @@ export namespace model {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.displayName = source["displayName"];
 	        this.version = source["version"];
+	        this.build = source["build"];
 	        this.workspace = source["workspace"];
 	        this.currentWorkspace = source["currentWorkspace"];
 	        this.defaultWorkspace = source["defaultWorkspace"];

@@ -121,6 +121,7 @@ export interface AppSettings {
 export interface SettingsInfo {
   displayName: string;
   version: string;
+  build: string;
   workspace: string;
   currentWorkspace: string;
   defaultWorkspace: string;

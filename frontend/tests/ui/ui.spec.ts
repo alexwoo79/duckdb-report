@@ -46,6 +46,10 @@ test.describe("workspace visual system", () => {
     await openApp(page, { theme: "light" });
     await openPrimaryView(page, "设置");
     await expect(page.getByRole("heading", { name: "设置", exact: true })).toBeVisible();
+    await expect(page.locator(".version-build-badge")).toHaveCount(2);
+    await expect(page.locator(".version-build-badge").first()).toHaveText(
+      "build a1b2c3d-dirty",
+    );
     await expect(page).toHaveScreenshot("settings-light.png", {
       animations: "disabled",
     });

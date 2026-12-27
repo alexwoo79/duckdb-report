@@ -3025,7 +3025,7 @@ p {
 
 .settings-readonly-grid {
   display: grid;
-  grid-template-columns: 100px minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr);
   gap: 8px;
   margin-top: 12px;
 }
@@ -3048,6 +3048,31 @@ p {
   font: calc(11px * var(--ui-font-scale))/1.5 var(--mono);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.settings-version-value {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.version-build-badge {
+  width: max-content;
+  padding: 1px 5px;
+  border: 1px solid color-mix(in srgb, var(--orange) 32%, var(--border));
+  border-radius: 4px;
+  color: var(--orange);
+  background: var(--orange-soft);
+  font: calc(9px * var(--ui-font-scale))/1.45 var(--mono);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+span.version-build-badge {
+  color: var(--orange);
+  font: calc(9px * var(--ui-font-scale))/1.45 var(--mono);
 }
 
 .theme-options {

@@ -130,6 +130,7 @@ const bootstrap = {
   settings: {
     displayName: "DuckDB Report",
     version: "3.0.0",
+    build: "a1b2c3d-dirty",
     workspace: "/Users/alex/Analytics/月度销售分析",
     currentWorkspace: "/Users/alex/Analytics/月度销售分析",
     defaultWorkspace: "/Users/alex/Analytics",
