@@ -255,6 +255,7 @@ export async function installBackendFixture(
     erDiagramManifest?: boolean;
     physicalFKs?: boolean;
     selfRelation?: boolean;
+    shareLink?: boolean;
   } = {},
 ): Promise<void> {
   await page.addInitScript(
@@ -272,6 +273,7 @@ export async function installBackendFixture(
       erDiagramManifest,
       physicalFKs,
       selfRelation,
+      shareLink,
     }) => {
       if (!localStorage.getItem("duckdb-report-theme")) {
         localStorage.setItem("duckdb-report-theme", "dark");
@@ -525,6 +527,48 @@ export async function installBackendFixture(
         }
       }
 
+      const recipientLink = {
+        shareId: "share-demo",
+        recipientId: "recipient-demo",
+        name: "张经理",
+        url: "http://192.168.1.24:8787/s/share-demo#t=demo-token",
+        expiresAt: "",
+        allowedCidrs: [],
+      };
+      const resolvedShareState = shareLink
+        ? {
+            ...shareState,
+            shares: [
+              {
+                id: "share-demo",
+                name: "年度经营分享",
+                runId: "run-20261217",
+                reportFile: "runs/run-20261217/report.html",
+                reportRenderedAt: "2026-12-17T09:20:00Z",
+                disabled: false,
+                passwordProtected: false,
+                datasets: [],
+                queries: [],
+                recipients: [
+                  {
+                    id: "recipient-demo",
+                    name: "张经理",
+                    createdAt: "2026-12-17T09:30:00Z",
+                    expiresAt: "",
+                    revokedAt: "",
+                    allowedCidrs: [],
+                    status: "active",
+                    recoverable: true,
+                  },
+                ],
+                createdAt: "2026-12-17T09:25:00Z",
+                updatedAt: "2026-12-17T09:30:00Z",
+                dataUpdatedAt: "2026-12-17T09:20:00Z",
+              },
+            ],
+          }
+        : shareState;
+
       const implementations: Record<string, (...args: unknown[]) => unknown> = {
         Bootstrap: () => bootstrap,
         LoadSQLCompletions: () => ({
@@ -602,7 +646,8 @@ export async function installBackendFixture(
           };
           return `exports/${String(filename)}`;
         },
-        GetShareState: () => shareState,
+        GetShareState: () => resolvedShareState,
+        GetShareRecipientLink: () => recipientLink,
         InspectShareSource: () => shareSource,
         InspectWorkspaceShareSource: () => shareSource,
         LoadDistinctColumnValues: (column: unknown) => {
@@ -653,6 +698,7 @@ export async function installBackendFixture(
       ),
       physicalFKs: Boolean(options.physicalFKs ?? options.erDiagram),
       selfRelation: Boolean(options.selfRelation),
+      shareLink: Boolean(options.shareLink),
     },
   );
 }
@@ -665,6 +711,7 @@ export async function openApp(
     erDiagramManifest?: boolean;
     physicalFKs?: boolean;
     selfRelation?: boolean;
+    shareLink?: boolean;
   } = {},
 ): Promise<void> {
   await installBackendFixture(page, {
@@ -672,6 +719,7 @@ export async function openApp(
     erDiagramManifest: options.erDiagramManifest,
     physicalFKs: options.physicalFKs,
     selfRelation: options.selfRelation,
+    shareLink: options.shareLink,
   });
   await page.route("**/preview/**", async (route) => {
     await route.fulfill({

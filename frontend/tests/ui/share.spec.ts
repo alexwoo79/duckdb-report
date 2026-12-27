@@ -214,6 +214,347 @@ async function installShareMock(page: Page): Promise<void> {
   );
 }
 
+async function installDisplaySettingsShareMock(page: Page): Promise<void> {
+  const columns = [
+    { name: "项目", type: "VARCHAR", nullable: false },
+    { name: "金额", type: "DECIMAL(18,2)", nullable: true },
+    { name: "完成率", type: "DOUBLE", nullable: true },
+  ];
+  const rows = [
+    ["超限项目", 123456789, 120.5],
+    ["负数项目", -50000, 80],
+  ];
+  const summary = [
+    {
+      column: "项目",
+      count: 2,
+      numericCount: 0,
+      sum: null,
+      avg: null,
+      min: null,
+      max: null,
+    },
+    {
+      column: "金额",
+      count: 2,
+      numericCount: 2,
+      sum: 123406789,
+      avg: 61703394.5,
+      min: -50000,
+      max: 123456789,
+    },
+    {
+      column: "完成率",
+      count: 2,
+      numericCount: 2,
+      sum: 200.5,
+      avg: 100.25,
+      min: 80,
+      max: 120.5,
+    },
+  ];
+
+  await page.route("**/s/display-settings-share", async (route) => {
+    await route.fulfill({
+      path: resolve(process.cwd(), "share.html"),
+      contentType: "text/html; charset=utf-8",
+    });
+  });
+  await page.route(
+    "**/api/v1/shares/display-settings-share/session",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: "{}",
+      });
+    },
+  );
+  await page.route(
+    "**/api/v1/shares/display-settings-share/meta",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          name: "显示设置测试",
+          reportFile: "",
+          dataUpdatedAt: "",
+          datasets: [
+            {
+              id: "metrics",
+              label: "指标表",
+              columns,
+            },
+          ],
+          queries: [
+            {
+              id: "metrics-query",
+              name: "指标查询",
+              description: "",
+              maxRows: 100,
+              parameters: [],
+            },
+          ],
+        }),
+      });
+    },
+  );
+  await page.route(
+    "**/api/v1/shares/display-settings-share/datasets/metrics/query",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          datasetId: "metrics",
+          columns,
+          rows,
+          summary,
+          total: rows.length,
+          page: 1,
+          pageSize: 50,
+          elapsedMs: 1,
+        }),
+      });
+    },
+  );
+  await page.route(
+    "**/api/v1/shares/display-settings-share/queries/metrics-query/run",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          queryId: "metrics-query",
+          resultId: "qrs_display_settings",
+          columns: columns.map((column) => column.name),
+          columnMetadata: columns,
+          rows,
+          summary,
+          total: rows.length,
+          page: 1,
+          pageSize: 50,
+          rowCount: rows.length,
+          truncated: false,
+          elapsedMs: 1,
+          parameters: [],
+        }),
+      });
+    },
+  );
+}
+
+test("share display settings control summary units and cell colors", async ({
+  page,
+}) => {
+  await installDisplaySettingsShareMock(page);
+  await page.goto(
+    "http://127.0.0.1:4173/s/display-settings-share#dataset=metrics",
+  );
+  const table = page.locator(".table-frame table");
+  await expect(table).toBeVisible();
+
+  const highCell = table
+    .locator("tbody tr")
+    .filter({ hasText: "超限项目" })
+    .locator("td")
+    .nth(2);
+  const negativeCell = table
+    .locator("tbody tr")
+    .filter({ hasText: "负数项目" })
+    .locator("td")
+    .nth(1);
+  await expect(highCell).toHaveClass(/warning-high/);
+  await expect(negativeCell).toHaveClass(/warning-negative/);
+
+  const settingsButton = page
+    .locator(".query-bar .filter-toggle")
+    .filter({ hasText: "设置" });
+  await settingsButton.click();
+  const settings = page.locator(".display-settings-popover");
+  await expect(settings).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "合计按万", exact: true }),
+  ).toHaveCount(0);
+  const settingsBounds = await settings.boundingBox();
+  expect(settingsBounds?.x ?? -1).toBeGreaterThanOrEqual(0);
+  expect(
+    (settingsBounds?.x ?? 0) + (settingsBounds?.width ?? 9999),
+  ).toBeLessThanOrEqual(393);
+  expect(settingsBounds?.y ?? -1).toBeGreaterThanOrEqual(0);
+  expect(
+    (settingsBounds?.y ?? 0) + (settingsBounds?.height ?? 9999),
+  ).toBeLessThanOrEqual(852);
+  await expect(
+    settings.getByRole("radio", { name: "原值", exact: true }),
+  ).toHaveAttribute("aria-checked", "true");
+  await expect(
+    settings.getByRole("switch", { name: "负数颜色显示" }),
+  ).toHaveAttribute("aria-checked", "true");
+  await expect(
+    settings.getByRole("switch", { name: "百分比超过 100% 颜色显示" }),
+  ).toHaveAttribute("aria-checked", "true");
+
+  await settings
+    .getByRole("radio", { name: "亿", exact: true })
+    .click();
+  const amountSummary = table
+    .locator("tfoot tr.summary-row td")
+    .nth(1);
+  await expect(amountSummary).toContainText("合计（亿）");
+  await expect(amountSummary).toContainText("1.23");
+  await expect(
+    table.locator("tfoot tr.summary-row td").nth(2),
+  ).toContainText("均值");
+  await expect(
+    table.locator("tfoot tr.summary-row td").nth(2),
+  ).toContainText("100.25");
+
+  await settings
+    .getByRole("switch", { name: "负数颜色显示" })
+    .click();
+  await expect(negativeCell).not.toHaveClass(/warning-negative/);
+  await expect(highCell).toHaveClass(/warning-high/);
+
+  await settings
+    .getByRole("switch", { name: "百分比超过 100% 颜色显示" })
+    .click();
+  await expect(highCell).not.toHaveClass(/warning-high/);
+  await expect(settingsButton).toContainText("3");
+
+  await settings.getByRole("button", { name: "恢复默认" }).click();
+  await expect(amountSummary).toContainText("合计");
+  await expect(amountSummary).toContainText("123,406,789");
+  await expect(negativeCell).toHaveClass(/warning-negative/);
+  await expect(highCell).toHaveClass(/warning-high/);
+  await expect(
+    settings.getByRole("radio", { name: "原值", exact: true }),
+  ).toHaveAttribute("aria-checked", "true");
+});
+
+test("parameter query result table reuses display settings", async ({
+  page,
+}) => {
+  await installDisplaySettingsShareMock(page);
+  await page.goto(
+    "http://127.0.0.1:4173/s/display-settings-share#query=metrics-query",
+  );
+  await page.getByRole("button", { name: "执行查询" }).click();
+  const shell = page.locator(".shared-query-table-shell");
+  await expect(shell).toBeVisible();
+
+  await shell
+    .locator(".query-bar .filter-toggle")
+    .filter({ hasText: "设置" })
+    .click();
+  const settings = shell.locator(".display-settings-popover");
+  await settings.getByRole("radio", { name: "万", exact: true }).click();
+  const amountSummary = shell
+    .locator("tfoot tr.summary-row td")
+    .nth(1);
+  await expect(amountSummary).toContainText("合计（万）");
+  await expect(amountSummary).toContainText("12,340.68");
+
+  const negativeCell = shell
+    .locator("tbody tr")
+    .filter({ hasText: "负数项目" })
+    .locator("td")
+    .nth(1);
+  await expect(negativeCell).toHaveClass(/warning-negative/);
+  await settings
+    .getByRole("switch", { name: "负数颜色显示" })
+    .click();
+  await expect(negativeCell).not.toHaveClass(/warning-negative/);
+});
+
+test("share table column menu supports invert and clear all", async ({
+  page,
+}) => {
+  await installDisplaySettingsShareMock(page);
+  await page.goto(
+    "http://127.0.0.1:4173/s/display-settings-share#dataset=metrics",
+  );
+  const table = page.locator(".table-frame table");
+  await expect(table).toBeVisible();
+
+  const columnButton = page
+    .locator(".query-bar .filter-toggle")
+    .filter({ hasText: "选择列" });
+  await columnButton.click();
+  const popover = page.locator(".column-popover");
+  await expect(popover).toBeVisible();
+  const checkboxes = popover.getByRole("checkbox");
+  await expect(checkboxes).toHaveCount(3);
+  for (const checkbox of await checkboxes.all()) {
+    await expect(checkbox).toBeChecked();
+  }
+
+  await popover.getByRole("button", { name: "反选", exact: true }).click();
+  for (const checkbox of await checkboxes.all()) {
+    await expect(checkbox).not.toBeChecked();
+  }
+  await expect(
+    table.getByText("请先在“选择列”中勾选要显示的列"),
+  ).toBeVisible();
+
+  await popover.getByRole("button", { name: "反选", exact: true }).click();
+  for (const checkbox of await checkboxes.all()) {
+    await expect(checkbox).toBeChecked();
+  }
+  await expect(table.locator("thead th")).toHaveCount(3);
+
+  await popover
+    .getByRole("button", { name: "取消全选", exact: true })
+    .click();
+  for (const checkbox of await checkboxes.all()) {
+    await expect(checkbox).not.toBeChecked();
+  }
+  await expect(
+    table.getByText("请先在“选择列”中勾选要显示的列"),
+  ).toBeVisible();
+
+  await popover
+    .getByRole("button", { name: "显示全部列", exact: true })
+    .click();
+  await expect(table.locator("thead th")).toHaveCount(3);
+});
+
+test("parameter query column menu supports clear all and invert", async ({
+  page,
+}) => {
+  await installDisplaySettingsShareMock(page);
+  await page.goto(
+    "http://127.0.0.1:4173/s/display-settings-share#query=metrics-query",
+  );
+  await page.getByRole("button", { name: "执行查询" }).click();
+  const shell = page.locator(".shared-query-table-shell");
+  await expect(shell).toBeVisible();
+
+  await shell
+    .locator(".query-bar .filter-toggle")
+    .filter({ hasText: "选择列" })
+    .click();
+  const popover = shell.locator(".column-popover");
+  await popover
+    .getByRole("button", { name: "取消全选", exact: true })
+    .click();
+  const checkboxes = popover.getByRole("checkbox");
+  await expect(checkboxes).toHaveCount(3);
+  for (const checkbox of await checkboxes.all()) {
+    await expect(checkbox).not.toBeChecked();
+  }
+  await expect(
+    shell.getByText("请先在“选择列”中勾选要显示的列"),
+  ).toBeVisible();
+
+  await popover.getByRole("button", { name: "反选", exact: true }).click();
+  for (const checkbox of await checkboxes.all()) {
+    await expect(checkbox).toBeChecked();
+  }
+  await expect(shell.locator("thead th")).toHaveCount(3);
+});
+
 test("mobile parameter share export menu keeps layout aligned", async ({
   page,
 }) => {

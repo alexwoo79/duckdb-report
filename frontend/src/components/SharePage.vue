@@ -11,6 +11,7 @@ import type {
   ShareState,
 } from "../types";
 import AppIcon from "./AppIcon.vue";
+import ShareLinkQRCode from "./ShareLinkQRCode.vue";
 
 const props = defineProps<{
   runs: RunInfo[];
@@ -570,6 +571,15 @@ async function copyRecipientLink(recipient: ShareRecipient) {
   } finally {
     busy.value = "";
   }
+}
+
+function handleQrNotice(notice: {
+  kind: "success" | "error";
+  text: string;
+}) {
+  recipientNotice.value = notice;
+  if (notice.kind === "success") feedback.value = notice.text;
+  else error.value = notice.text;
 }
 
 function requestRecipientAction(
@@ -1241,6 +1251,11 @@ onBeforeUnmount(() => {
                 <small>之后可在下方接收人列表中再次读取或复制此链接。</small>
               </div>
               <textarea readonly :value="lastLink.url" rows="3" @focus="selectLinkText"></textarea>
+              <ShareLinkQRCode
+                :url="lastLink.url"
+                :name="lastLink.name"
+                @notice="handleQrNotice"
+              />
               <div class="share-actions-row">
                 <button type="button" class="ghost-button small" @click="copyLink">复制链接</button>
                 <button type="button" class="text-button" @click="openLink">

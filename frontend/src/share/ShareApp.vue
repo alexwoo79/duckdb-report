@@ -13,6 +13,7 @@ import {
 } from "./exportDownload";
 import ExportLayoutControls from "./ExportLayoutControls.vue";
 import ColumnFilterPopover from "./ColumnFilterPopover.vue";
+import ShareDisplaySettingsPanel from "./ShareDisplaySettingsPanel.vue";
 import {
   defaultFilterOperator,
   filterOperators,
@@ -22,6 +23,14 @@ import {
 import { printLayout } from "./printLayout";
 import SharedQueryTable from "./SharedQueryTable.vue";
 import { printTable } from "./tablePrint";
+import {
+  createShareDisplaySettings,
+  customDisplaySettingCount,
+  detectCellHighlight,
+  formatSummaryValue,
+  isCellHighlightEnabled,
+  summaryDisplayUnit,
+} from "./displaySettings";
 
 interface ShareColumn {
   name: string;
@@ -130,15 +139,6 @@ const KEYBOARD_COLUMN_WIDTH_STEP = 16;
 const RATE_COLUMN_PATTERN = /(?:率|比例|占比|百分比|rate|ratio|percent)/i;
 const AVERAGE_COLUMN_PATTERN = /(?:平均|均值|avg|average)/i;
 const IDENTIFIER_COLUMN_PATTERN = /(?:^id$|编号|序号|代码|行号|标识)/i;
-const summaryNumberFormatter = new Intl.NumberFormat("zh-CN", {
-  minimumFractionDigits: 0,
-  maximumFractionDigits: 2,
-});
-const summaryWanFormatter = new Intl.NumberFormat("zh-CN", {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
-
 const shareId = decodeURIComponent(
   window.location.pathname.match(/^\/s\/([^/]+)/)?.[1] ?? "",
 );
@@ -174,6 +174,7 @@ const headerFilterAnchor = ref<{
 } | null>(null);
 const columnsOpen = ref(false);
 const freezeOpen = ref(false);
+const settingsOpen = ref(false);
 const exportOpen = ref(false);
 const exportBusy = ref<"" | "csv" | "xlsx" | "pdf">("");
 const visibleColumnNames = ref<Set<string>>(new Set());
@@ -183,7 +184,7 @@ const resizingColumn = ref<string | null>(null);
 const tableElement = ref<HTMLTableElement | null>(null);
 const tableFrameRef = ref<HTMLElement | null>(null);
 const tableFrameWidth = ref(0);
-const summaryInWan = ref(false);
+const displaySettings = ref(createShareDisplaySettings());
 const page = ref(1);
 const pageSize = ref(50);
 const iframeLoading = ref(true);
@@ -228,6 +229,9 @@ const activeFilterCount = computed(
           filter.operator === "not_null" ||
           filter.value.trim() !== ""),
     ).length,
+);
+const customSettingCount = computed(() =>
+  customDisplaySettingCount(displaySettings.value),
 );
 const allColumns = computed<ShareColumn[]>(
   () => queryResult.value?.columns ?? activeDataset.value?.columns ?? [],
@@ -294,7 +298,9 @@ const renderedColumnWidths = computed<Record<string, number>>(() => {
 const tableWidth = computed(
   () =>
     `${Math.max(
-      1,
+      visibleColumns.value.length === 0
+        ? Math.max(180, tableFrameWidth.value)
+        : 1,
       Math.ceil(
         visibleColumns.value.reduce(
           (total, item) =>
@@ -337,39 +343,21 @@ const summaryCells = computed<SummaryCell[]>(() => {
       };
     }
     const isAverage = isAverageColumn(item.column.name);
-    const useWan = !isAverage && summaryInWan.value;
+    const unit = summaryDisplayUnit(displaySettings.value.summaryUnit);
     const rawValue = isAverage ? summary.avg : summary.sum;
-    const value = useWan
-      ? formatSummaryInWan(rawValue)
-      : formatSummaryNumber(rawValue);
-    const kind = isAverage ? "均值" : useWan ? "合计（万）" : "合计";
+    const value = isAverage
+      ? formatSummaryValue(rawValue, "raw")
+      : formatSummaryValue(rawValue, unit.id);
+    const kind = isAverage ? "均值" : unit.totalLabel;
     return {
       label: cellLabel,
       kind,
       value,
       count: `非空 ${nonNullCount}`,
-      title: `${kind} ${value} · 最小 ${formatSummaryNumber(summary.min)} · 最大 ${formatSummaryNumber(summary.max)} · 非空 ${summary.count.toLocaleString()} 条`,
+      title: `${kind} ${value} · 最小 ${formatSummaryValue(summary.min, "raw")} · 最大 ${formatSummaryValue(summary.max, "raw")} · 非空 ${summary.count.toLocaleString()} 条`,
     };
   });
 });
-
-function formatSummaryNumber(value: unknown): string {
-  if (value === null || value === undefined || value === "") return "—";
-  const numericValue = typeof value === "number" ? value : Number(value);
-  if (!Number.isFinite(numericValue)) return String(value);
-  return summaryNumberFormatter.format(numericValue);
-}
-
-function formatSummaryInWan(value: unknown): string {
-  if (value === null || value === undefined || value === "") return "—";
-  const numericValue = typeof value === "number" ? value : Number(value);
-  if (!Number.isFinite(numericValue)) return String(value);
-  return summaryWanFormatter.format(numericValue / 10000);
-}
-
-function toggleSummaryUnit() {
-  summaryInWan.value = !summaryInWan.value;
-}
 
 function resetTablePresentation(dataset?: ShareDataset | null) {
   visibleColumnNames.value = new Set(
@@ -381,6 +369,7 @@ function resetTablePresentation(dataset?: ShareDataset | null) {
     : {};
   columnsOpen.value = false;
   freezeOpen.value = false;
+  settingsOpen.value = false;
   exportOpen.value = false;
 }
 
@@ -388,6 +377,7 @@ function toggleColumnsMenu() {
   columnsOpen.value = !columnsOpen.value;
   if (columnsOpen.value) {
     freezeOpen.value = false;
+    settingsOpen.value = false;
     exportOpen.value = false;
   }
 }
@@ -396,6 +386,7 @@ function toggleFreezeMenu() {
   freezeOpen.value = !freezeOpen.value;
   if (freezeOpen.value) {
     columnsOpen.value = false;
+    settingsOpen.value = false;
     exportOpen.value = false;
   }
 }
@@ -405,6 +396,7 @@ function toggleExportMenu() {
   if (exportOpen.value) {
     columnsOpen.value = false;
     freezeOpen.value = false;
+    settingsOpen.value = false;
   }
 }
 
@@ -413,13 +405,22 @@ function closeToolbarMenus(event: PointerEvent) {
   if (target instanceof Element && target.closest(".toolbar-menu")) return;
   columnsOpen.value = false;
   freezeOpen.value = false;
+  settingsOpen.value = false;
   exportOpen.value = false;
+}
+
+function toggleSettingsMenu() {
+  settingsOpen.value = !settingsOpen.value;
+  if (settingsOpen.value) {
+    columnsOpen.value = false;
+    freezeOpen.value = false;
+    exportOpen.value = false;
+  }
 }
 
 function toggleColumn(name: string) {
   const next = new Set(visibleColumnNames.value);
   if (next.has(name)) {
-    if (next.size <= 1) return;
     next.delete(name);
   } else {
     next.add(name);
@@ -434,6 +435,23 @@ function toggleColumn(name: string) {
 function showAllColumns() {
   visibleColumnNames.value = new Set(
     allColumns.value.map((column) => column.name),
+  );
+  frozenColumnCount.value = Math.min(
+    frozenColumnCount.value,
+    maxFrozenColumns.value,
+  );
+}
+
+function clearAllColumns() {
+  visibleColumnNames.value = new Set();
+  frozenColumnCount.value = 0;
+}
+
+function invertColumns() {
+  visibleColumnNames.value = new Set(
+    allColumns.value
+      .filter((column) => !visibleColumnNames.value.has(column.name))
+      .map((column) => column.name),
   );
   frozenColumnCount.value = Math.min(
     frozenColumnCount.value,
@@ -941,6 +959,7 @@ function openReport() {
   activeTab.value = "report";
   columnsOpen.value = false;
   freezeOpen.value = false;
+  settingsOpen.value = false;
   exportOpen.value = false;
   setViewHash("report");
 }
@@ -1007,6 +1026,7 @@ function toggleFilters() {
   if (filtersOpen.value) {
     columnsOpen.value = false;
     freezeOpen.value = false;
+    settingsOpen.value = false;
     exportOpen.value = false;
   }
   if (filtersOpen.value && filters.value.length === 0) addFilter();
@@ -1025,6 +1045,7 @@ function openColumnFilter(event: MouseEvent, column: string) {
   filtersOpen.value = false;
   columnsOpen.value = false;
   freezeOpen.value = false;
+  settingsOpen.value = false;
   exportOpen.value = false;
   headerFilterColumn.value = column;
   headerFilterAnchor.value = {
@@ -1181,40 +1202,33 @@ function isAverageColumn(columnName: string): boolean {
   );
 }
 
-function numericCellValue(value: unknown): number | null {
-  if (typeof value === "number") {
-    return Number.isFinite(value) ? value : null;
-  }
-  if (typeof value !== "string") return null;
-  const normalized = value.replace(/,/g, "").replace(/%/g, "").trim();
-  if (!normalized) return null;
-  const numericValue = Number(normalized);
-  return Number.isFinite(numericValue) ? numericValue : null;
-}
-
 function cellWarning(
   columnName: string,
   value: unknown,
-): "high" | "negative" | null {
-  const numericValue = numericCellValue(value);
-  if (numericValue === null) return null;
-  if (RATE_COLUMN_PATTERN.test(columnName) && numericValue > 100) {
-    return "high";
-  }
-  if (numericValue < 0) return "negative";
-  return null;
+): "percentageAbove100" | "negative" | null {
+  return detectCellHighlight(columnName, value);
 }
 
 function cellWarningClass(columnName: string, value: unknown): string {
   const warning = cellWarning(columnName, value);
-  if (warning === "high") return "warning-high";
-  if (warning === "negative") return "warning-negative";
+  if (
+    warning === "percentageAbove100" &&
+    isCellHighlightEnabled(displaySettings.value, warning)
+  ) {
+    return "warning-high";
+  }
+  if (
+    warning === "negative" &&
+    isCellHighlightEnabled(displaySettings.value, warning)
+  ) {
+    return "warning-negative";
+  }
   return "";
 }
 
 function cellWarningTitle(columnName: string, value: unknown): string {
   const warning = cellWarning(columnName, value);
-  if (warning === "high") {
+  if (warning === "percentageAbove100") {
     return `${columnName} 超过 100%：${formatCell(value)}`;
   }
   if (warning === "negative") {
@@ -1429,17 +1443,13 @@ onBeforeUnmount(() => {
                       <input
                         type="checkbox"
                         :checked="visibleColumnNames.has(column.name)"
-                        :disabled="
-                          visibleColumnNames.has(column.name) &&
-                          visibleColumns.length <= 1
-                        "
                         @change="toggleColumn(column.name)"
                       />
                       <span>{{ column.name }}</span>
                       <small>{{ column.type }}</small>
                     </label>
                   </div>
-                  <div class="popover-actions">
+                  <div class="popover-actions column-actions">
                     <button
                       type="button"
                       class="text-button"
@@ -1447,6 +1457,22 @@ onBeforeUnmount(() => {
                       @click="showAllColumns"
                     >
                       显示全部列
+                    </button>
+                    <button
+                      type="button"
+                      class="text-button"
+                      :disabled="visibleColumns.length === 0"
+                      @click="clearAllColumns"
+                    >
+                      取消全选
+                    </button>
+                    <button
+                      type="button"
+                      class="text-button"
+                      :disabled="allColumns.length === 0"
+                      @click="invertColumns"
+                    >
+                      反选
                     </button>
                   </div>
                 </div>
@@ -1494,16 +1520,28 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
               </div>
-              <button
-                type="button"
-                class="filter-toggle"
-                :class="{ active: summaryInWan }"
-                :aria-pressed="summaryInWan"
-                title="将汇总行中的合计值除以 10,000 显示；均值和其他数据不变"
-                @click="toggleSummaryUnit"
-              >
-                合计按万
-              </button>
+              <div class="toolbar-menu">
+                <button
+                  type="button"
+                  class="filter-toggle"
+                  :class="{ active: settingsOpen || customSettingCount > 0 }"
+                  aria-haspopup="dialog"
+                  :aria-expanded="settingsOpen"
+                  title="调整合计显示单位和数据颜色强调"
+                  @click="toggleSettingsMenu"
+                >
+                  设置
+                  <span v-if="customSettingCount">{{ customSettingCount }}</span>
+                </button>
+                <div
+                  v-if="settingsOpen"
+                  class="toolbar-popover display-settings-popover"
+                  role="dialog"
+                  aria-label="显示设置"
+                >
+                  <ShareDisplaySettingsPanel v-model="displaySettings" />
+                </div>
+              </div>
               <div class="toolbar-menu">
                 <button
                   type="button"
@@ -1722,29 +1760,46 @@ onBeforeUnmount(() => {
                   </tr>
                 </thead>
                 <tbody>
-                  <tr v-for="(row, rowIndex) in queryResult.rows" :key="rowIndex">
-                    <td
-                      v-for="(item, visibleIndex) in visibleColumns"
-                      :key="item.column.name"
-                      :class="[
-                        cellWarningClass(item.column.name, row[item.index]),
-                        {
-                          null:
-                            row[item.index] === null ||
-                            row[item.index] === undefined,
-                          frozen: isFrozenColumn(visibleIndex),
-                          'frozen-edge': isFrozenEdge(visibleIndex),
-                        },
-                      ]"
-                      :style="columnCellStyle(visibleIndex)"
-                      :title="cellTitle(item.column.name, row[item.index])"
+                  <template v-if="visibleColumns.length">
+                    <tr
+                      v-for="(row, rowIndex) in queryResult.rows"
+                      :key="rowIndex"
                     >
-                      {{ formatCell(row[item.index]) }}
-                    </td>
-                  </tr>
-                  <tr v-if="queryResult.rows.length === 0">
-                    <td :colspan="visibleColumns.length" class="empty-cell">
-                      没有符合条件的数据
+                      <td
+                        v-for="(item, visibleIndex) in visibleColumns"
+                        :key="item.column.name"
+                        :class="[
+                          cellWarningClass(item.column.name, row[item.index]),
+                          {
+                            null:
+                              row[item.index] === null ||
+                              row[item.index] === undefined,
+                            frozen: isFrozenColumn(visibleIndex),
+                            'frozen-edge': isFrozenEdge(visibleIndex),
+                          },
+                        ]"
+                        :style="columnCellStyle(visibleIndex)"
+                        :title="cellTitle(item.column.name, row[item.index])"
+                      >
+                        {{ formatCell(row[item.index]) }}
+                      </td>
+                    </tr>
+                  </template>
+                  <tr
+                    v-if="
+                      visibleColumns.length === 0 ||
+                      queryResult.rows.length === 0
+                    "
+                  >
+                    <td
+                      :colspan="Math.max(1, visibleColumns.length)"
+                      class="empty-cell"
+                    >
+                      {{
+                        visibleColumns.length === 0
+                          ? "请先在“选择列”中勾选要显示的列"
+                          : "没有符合条件的数据"
+                      }}
                     </td>
                   </tr>
                 </tbody>

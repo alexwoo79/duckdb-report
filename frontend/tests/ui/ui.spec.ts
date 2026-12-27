@@ -1112,6 +1112,100 @@ test.describe("workspace visual system", () => {
     });
   });
 
+  test("LAN share link shows copyable and downloadable QR code", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      const state = window as Window & { __qrClipboard?: string };
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          write: async () => {
+            state.__qrClipboard = "image";
+          },
+          writeText: async () => {
+            state.__qrClipboard = "text";
+          },
+        },
+      });
+      class MockClipboardItem {
+        constructor(readonly items: Record<string, Blob>) {}
+      }
+      Object.defineProperty(window, "ClipboardItem", {
+        configurable: true,
+        value: MockClipboardItem,
+      });
+    });
+    await openApp(page, { theme: "light", shareLink: true });
+    await openPrimaryView(page, "分享");
+    await expect(page.getByRole("heading", { name: "局域网分享" })).toBeVisible();
+
+    await page
+      .getByRole("button", { name: "复制链接", exact: true })
+      .click();
+    const qrPanel = page.locator(".share-qr-panel");
+    await expect(qrPanel).toBeVisible();
+    const qrLayout = await qrPanel.evaluate((element) => {
+      const panel = element as HTMLElement;
+      const canvas = panel.querySelector("canvas");
+      const rect = panel.getBoundingClientRect();
+      return {
+        canvasWidth: canvas?.getBoundingClientRect().width ?? 0,
+        clientWidth: panel.clientWidth,
+        scrollWidth: panel.scrollWidth,
+        right: rect.right,
+        viewportWidth: window.innerWidth,
+      };
+    });
+    expect(qrLayout.canvasWidth).toBeCloseTo(132, 1);
+    expect(qrLayout.scrollWidth).toBeLessThanOrEqual(qrLayout.clientWidth + 1);
+    expect(qrLayout.right).toBeLessThanOrEqual(qrLayout.viewportWidth);
+    const qrCanvas = qrPanel.locator("canvas");
+    await expect(qrCanvas).toHaveAttribute("aria-label", "张经理链接二维码");
+    const qrMetrics = await qrCanvas.evaluate((element) => {
+      const canvas = element as HTMLCanvasElement;
+      const context = canvas.getContext("2d");
+      if (!context) return { width: 0, height: 0, darkPixels: 0 };
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      let darkPixels = 0;
+      for (let index = 0; index < pixels.length; index += 4) {
+        if (pixels[index] < 80 && pixels[index + 1] < 80 && pixels[index + 2] < 80) {
+          darkPixels += 1;
+        }
+      }
+      return {
+        width: canvas.width,
+        height: canvas.height,
+        darkPixels,
+      };
+    });
+    expect(qrMetrics.width).toBeGreaterThanOrEqual(160);
+    expect(qrMetrics.width).toBe(qrMetrics.height);
+    expect(qrMetrics.darkPixels).toBeGreaterThan(500);
+
+    await qrPanel
+      .getByRole("button", { name: "复制二维码", exact: true })
+      .click();
+    await expect(page.locator(".recipient-notice")).toContainText(
+      "二维码图片已复制到剪贴板。",
+    );
+    expect(
+      await page.evaluate(
+        () => (window as Window & { __qrClipboard?: string }).__qrClipboard,
+      ),
+    ).toBe("image");
+
+    const downloadPromise = page.waitForEvent("download");
+    await qrPanel
+      .getByRole("button", { name: "下载二维码", exact: true })
+      .click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toBe("张经理-分享二维码.png");
+    await expect(page.locator(".recipient-notice")).toContainText(
+      "二维码 PNG 图片已下载。",
+    );
+  });
+
   test("warm paper theme keeps sharing controls easy to scan", async ({
     page,
   }) => {

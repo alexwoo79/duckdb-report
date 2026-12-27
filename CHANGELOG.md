@@ -1,5 +1,23 @@
 # Changelog
 
+## v3.1.1 - 2026-12-27
+
+### Added
+
+- Add shared-page display settings for summary units (`原值` / `万` / `亿`) and
+  optional color highlights for negative values and percentages above 100%.
+- Add “取消全选” and “反选” actions to shared table column selection, including a
+  clear empty state when no columns are visible.
+- Show a QR code for each recipient’s LAN share link with image copy and PNG
+  download actions.
+
+### Fixed
+
+- Resolve relative file paths in DuckDB `FROM` and `JOIN` replacement scans
+  against the active workspace.
+- Create the missing workspace `sql/` directory before opening the SQL save
+  dialog.
+
 ## v3.1.0 - 2026-12-21
 
 ### Added
