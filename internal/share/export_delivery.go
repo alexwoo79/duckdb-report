@@ -66,22 +66,43 @@ func (m *Manager) buildDatasetExportArtifact(
 	format string,
 	layout pdfPageLayout,
 ) (exportArtifact, error) {
+	return m.buildSharedExportArtifact(
+		ctx,
+		m.streamDatasetExport,
+		shareID,
+		datasetID,
+		request,
+		format,
+		layout,
+	)
+}
+
+func (m *Manager) buildSharedExportArtifact(
+	ctx context.Context,
+	stream exportStreamer,
+	shareID string,
+	resourceID string,
+	request exportRequest,
+	format string,
+	layout pdfPageLayout,
+) (exportArtifact, error) {
 	switch format {
 	case "pdf":
-		return m.buildDatasetPDFExportArtifact(
+		return m.buildSharedPDFExportArtifact(
 			ctx,
+			stream,
 			shareID,
-			datasetID,
+			resourceID,
 			request,
 			layout,
 		)
 	case "csv":
 		var buffer bytes.Buffer
 		var selected exportSelection
-		err := m.streamDatasetExport(
+		err := stream(
 			ctx,
 			shareID,
-			datasetID,
+			resourceID,
 			request,
 			func(selection exportSelection, rows *sql.Rows) error {
 				selected = selection
@@ -138,10 +159,10 @@ func (m *Manager) buildDatasetExportArtifact(
 	case "xlsx":
 		var selected exportSelection
 		var workbook *excelize.File
-		err := m.streamDatasetExport(
+		err := stream(
 			ctx,
 			shareID,
-			datasetID,
+			resourceID,
 			request,
 			func(selection exportSelection, rows *sql.Rows) error {
 				selected = selection

@@ -12,6 +12,13 @@ import {
   type ExportTicketResponse,
 } from "./exportDownload";
 import ExportLayoutControls from "./ExportLayoutControls.vue";
+import ColumnFilterPopover from "./ColumnFilterPopover.vue";
+import {
+  defaultFilterOperator,
+  filterOperators,
+  isCompleteFilter,
+  type FilterRow,
+} from "./filters";
 import { printLayout } from "./printLayout";
 import SharedQueryTable from "./SharedQueryTable.vue";
 import { printTable } from "./tablePrint";
@@ -56,8 +63,14 @@ interface ShareMeta {
 
 interface QueryPageResult {
   queryId: string;
+  resultId: string;
   columns: string[];
+  columnMetadata: ShareColumn[];
   rows: unknown[][];
+  summary: ColumnSummary[];
+  total: number;
+  page: number;
+  pageSize: number;
   rowCount: number;
   truncated: boolean;
   elapsedMs: number;
@@ -96,13 +109,6 @@ interface SummaryCell {
   value: string;
   count: string;
   title: string;
-}
-
-interface FilterRow {
-  key: number;
-  column: string;
-  operator: string;
-  value: string;
 }
 
 class SessionError extends Error {}
@@ -159,6 +165,13 @@ const sortColumn = ref("");
 const sortDirection = ref<"" | "asc" | "desc">("");
 const filters = ref<FilterRow[]>([]);
 const filtersOpen = ref(false);
+const headerFilterColumn = ref("");
+const headerFilterAnchor = ref<{
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+} | null>(null);
 const columnsOpen = ref(false);
 const freezeOpen = ref(false);
 const exportOpen = ref(false);
@@ -947,6 +960,8 @@ function openDataset(index: number) {
     sortDirection.value = "";
     filters.value = [];
     filtersOpen.value = false;
+    headerFilterColumn.value = "";
+    headerFilterAnchor.value = null;
     page.value = 1;
     queryResult.value = null;
   }
@@ -976,23 +991,62 @@ function toggleSort(column: string) {
 }
 
 function addFilter() {
-  const column = activeDataset.value?.columns[0]?.name ?? "";
+  const definition = activeDataset.value?.columns[0];
   filters.value.push({
     key: nextFilterKey++,
-    column,
-    operator: "contains",
+    column: definition?.name ?? "",
+    operator: defaultFilterOperator(definition?.type ?? ""),
     value: "",
   });
 }
 
 function toggleFilters() {
   filtersOpen.value = !filtersOpen.value;
+  headerFilterColumn.value = "";
+  headerFilterAnchor.value = null;
   if (filtersOpen.value) {
     columnsOpen.value = false;
     freezeOpen.value = false;
     exportOpen.value = false;
   }
   if (filtersOpen.value && filters.value.length === 0) addFilter();
+}
+
+function columnFilterCount(column: string): number {
+  return filters.value.filter(
+    (filter) => filter.column === column && isCompleteFilter(filter),
+  ).length;
+}
+
+function openColumnFilter(event: MouseEvent, column: string) {
+  const target = event.currentTarget;
+  if (!(target instanceof HTMLElement)) return;
+  const bounds = target.getBoundingClientRect();
+  filtersOpen.value = false;
+  columnsOpen.value = false;
+  freezeOpen.value = false;
+  exportOpen.value = false;
+  headerFilterColumn.value = column;
+  headerFilterAnchor.value = {
+    left: bounds.left,
+    top: bounds.top,
+    right: bounds.right,
+    bottom: bounds.bottom,
+  };
+}
+
+function closeColumnFilter() {
+  headerFilterColumn.value = "";
+  headerFilterAnchor.value = null;
+}
+
+function applyColumnFilters(next: FilterRow[]) {
+  filters.value = next.map((filter) => ({
+    ...filter,
+    key: nextFilterKey++,
+  }));
+  closeColumnFilter();
+  applyFilters();
 }
 
 function removeFilter(index: number) {
@@ -1540,15 +1594,13 @@ onBeforeUnmount(() => {
                   </option>
                 </select>
                 <select v-model="filter.operator">
-                  <option value="contains">包含</option>
-                  <option value="eq">等于</option>
-                  <option value="neq">不等于</option>
-                  <option value="gt">大于</option>
-                  <option value="gte">大于等于</option>
-                  <option value="lt">小于</option>
-                  <option value="lte">小于等于</option>
-                  <option value="is_null">为空</option>
-                  <option value="not_null">非空</option>
+                  <option
+                    v-for="operator in filterOperators"
+                    :key="operator.value"
+                    :value="operator.value"
+                  >
+                    {{ operator.label }}
+                  </option>
                 </select>
                 <input
                   v-model="filter.value"
@@ -1605,15 +1657,41 @@ onBeforeUnmount(() => {
                       }"
                       :style="columnCellStyle(visibleIndex)"
                     >
-                      <button
-                        type="button"
-                        class="column-sort"
-                        :title="`${item.column.name} · ${item.column.type}`"
-                        @click="toggleSort(item.column.name)"
-                      >
-                        <strong>{{ item.column.name }}</strong>
-                        <em>{{ sortMark(item.column.name) }}</em>
-                      </button>
+                      <div class="column-heading">
+                        <button
+                          type="button"
+                          class="column-sort"
+                          :title="`${item.column.name} · ${item.column.type}`"
+                          @click="toggleSort(item.column.name)"
+                        >
+                          <strong>{{ item.column.name }}</strong>
+                          <em>{{ sortMark(item.column.name) }}</em>
+                        </button>
+                        <button
+                          type="button"
+                          class="column-filter-trigger"
+                          :class="{
+                            active:
+                              headerFilterColumn === item.column.name ||
+                              columnFilterCount(item.column.name) > 0,
+                          }"
+                          :aria-label="`筛选列「${item.column.name}」`"
+                          :title="`筛选「${item.column.name}」`"
+                          @click.stop="
+                            openColumnFilter($event, item.column.name)
+                          "
+                        >
+                          <svg viewBox="0 0 20 20" aria-hidden="true">
+                            <path
+                              d="M3 4h14l-5.4 6.2v4.3l-3.2 1.6v-5.9L3 4Z"
+                              fill="currentColor"
+                            />
+                          </svg>
+                          <span v-if="columnFilterCount(item.column.name)">
+                            {{ columnFilterCount(item.column.name) }}
+                          </span>
+                        </button>
+                      </div>
                       <span
                         class="column-resizer"
                         :class="{
@@ -1725,6 +1803,15 @@ onBeforeUnmount(() => {
                 </button>
               </div>
             </footer>
+            <ColumnFilterPopover
+              v-if="headerFilterColumn && headerFilterAnchor"
+              :columns="activeDataset?.columns ?? []"
+              :model-value="filters"
+              :active-column="headerFilterColumn"
+              :anchor="headerFilterAnchor"
+              @apply="applyColumnFilters"
+              @close="closeColumnFilter"
+            />
           </template>
         </section>
 

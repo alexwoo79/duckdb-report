@@ -173,19 +173,20 @@ func normalizePDFPageLayout(
 	}, nil
 }
 
-func (m *Manager) buildDatasetPDFExportArtifact(
+func (m *Manager) buildSharedPDFExportArtifact(
 	ctx context.Context,
+	stream exportStreamer,
 	shareID string,
-	datasetID string,
+	resourceID string,
 	request exportRequest,
 	layout pdfPageLayout,
 ) (exportArtifact, error) {
 	var selected exportSelection
 	rows := make([][]any, 0)
-	err := m.streamDatasetExport(
+	err := stream(
 		ctx,
 		shareID,
-		datasetID,
+		resourceID,
 		request,
 		func(selection exportSelection, queryRows *sql.Rows) error {
 			selected = selection

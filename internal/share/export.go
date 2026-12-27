@@ -46,6 +46,14 @@ type exportSelection struct {
 	columns      []model.ShareColumn
 }
 
+type exportStreamer func(
+	context.Context,
+	string,
+	string,
+	exportRequest,
+	func(exportSelection, *sql.Rows) error,
+) error
+
 func normalizeExportFormat(value string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "csv":
@@ -267,14 +275,37 @@ func (m *Manager) streamDatasetExport(
 	if err := db.PingContext(ctx); err != nil {
 		return fmt.Errorf("连接分享数据: %w", err)
 	}
+	return streamPreparedDatasetExport(
+		ctx,
+		db,
+		dataset,
+		shareName,
+		"",
+		request,
+		consume,
+	)
+}
 
-	scope, err := prepareQueryScope(dataset, queryRequest{
-		Page:     1,
-		PageSize: defaultPageSize,
-		Search:   request.Search,
-		Sort:     request.Sort,
-		Filters:  request.Filters,
-	})
+func streamPreparedDatasetExport(
+	ctx context.Context,
+	db *sql.DB,
+	dataset model.ShareDataset,
+	shareName string,
+	defaultOrderColumn string,
+	request exportRequest,
+	consume func(exportSelection, *sql.Rows) error,
+) error {
+	scope, err := prepareQueryScopeWithDefaultOrder(
+		dataset,
+		queryRequest{
+			Page:     1,
+			PageSize: defaultPageSize,
+			Search:   request.Search,
+			Sort:     request.Sort,
+			Filters:  request.Filters,
+		},
+		defaultOrderColumn,
+	)
 	if err != nil {
 		return fmt.Errorf("%w: %v", errInvalidQuery, err)
 	}
@@ -518,6 +549,8 @@ func exportFilename(shareName, datasetLabel, extension string) string {
 
 func writeExportError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, errQueryResultNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": "查询结果已失效，请重新执行查询"})
 	case errors.Is(err, errShareNotFound), errors.Is(err, errDatasetNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": "数据集不存在"})
 	case errors.Is(err, errExportTooLarge):

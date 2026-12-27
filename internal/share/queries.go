@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/alexwoo79/duckdb-report/internal/database"
 	"github.com/alexwoo79/duckdb-report/internal/model"
@@ -20,13 +21,19 @@ type shareQueryRequest struct {
 }
 
 type shareQueryResponse struct {
-	QueryID    string   `json:"queryId"`
-	Columns    []string `json:"columns"`
-	Rows       [][]any  `json:"rows"`
-	RowCount   int      `json:"rowCount"`
-	Truncated  bool     `json:"truncated"`
-	ElapsedMS  int64    `json:"elapsedMs"`
-	Parameters []string `json:"parameters"`
+	QueryID        string              `json:"queryId"`
+	ResultID       string              `json:"resultId"`
+	Columns        []string            `json:"columns"`
+	ColumnMetadata []model.ShareColumn `json:"columnMetadata"`
+	Rows           [][]any             `json:"rows"`
+	Summary        []columnSummary     `json:"summary"`
+	Total          int64               `json:"total"`
+	Page           int                 `json:"page"`
+	PageSize       int                 `json:"pageSize"`
+	RowCount       int                 `json:"rowCount"`
+	Truncated      bool                `json:"truncated"`
+	ElapsedMS      int64               `json:"elapsedMs"`
+	Parameters     []string            `json:"parameters"`
 }
 
 func queryDatabasePath(dataDir string) string {
@@ -300,6 +307,23 @@ func (m *Manager) runSharedQuery(
 	queryID string,
 	request shareQueryRequest,
 ) (shareQueryResponse, error) {
+	return m.runSharedQueryForIdentity(
+		ctx,
+		accessIdentity{ShareID: shareID},
+		queryID,
+		request,
+	)
+}
+
+func (m *Manager) runSharedQueryForIdentity(
+	ctx context.Context,
+	identity accessIdentity,
+	queryID string,
+	request shareQueryRequest,
+) (shareQueryResponse, error) {
+	shareID := identity.ShareID
+	m.cleanupQueryResults()
+
 	select {
 	case m.querySlots <- struct{}{}:
 		defer func() { <-m.querySlots }()
@@ -378,9 +402,18 @@ func (m *Manager) runSharedQuery(
 	if limit <= 0 || limit > 5000 {
 		limit = 500
 	}
-	result, err := database.QueryReadOnlyFileWithAttachments(
+	resultID, err := newIdentifier("qrs_")
+	if err != nil {
+		return shareQueryResponse{}, err
+	}
+	if err := os.MkdirAll(m.queryResultsRoot(), 0o700); err != nil {
+		return shareQueryResponse{}, fmt.Errorf("创建查询结果目录: %w", err)
+	}
+	resultFile := filepath.Join(m.queryResultsRoot(), resultID+".duckdb")
+	materialized, err := database.MaterializeReadOnlyQueryWithAttachments(
 		ctx,
 		queryPath,
+		resultFile,
 		query.SQL,
 		limit,
 		args,
@@ -389,14 +422,51 @@ func (m *Manager) runSharedQuery(
 	if err != nil {
 		return shareQueryResponse{}, err
 	}
-	return shareQueryResponse{
+	columns := append([]model.ShareColumn(nil), materialized.Columns...)
+	columnNames := make([]string, len(columns))
+	for index, column := range columns {
+		columnNames[index] = column.Name
+	}
+	m.registerQueryResult(sharedQueryResult{
+		ID:         resultID,
+		ShareID:    shareID,
+		GrantID:    identity.GrantID,
 		QueryID:    query.ID,
-		Columns:    result.Columns,
-		Rows:       result.Rows,
-		RowCount:   result.RowCount,
-		Truncated:  result.Truncated,
-		ElapsedMS:  result.ElapsedMS,
-		Parameters: names,
+		File:       resultFile,
+		Columns:    columns,
+		RowCount:   int(materialized.RowCount),
+		Truncated:  materialized.Truncated,
+		Parameters: append([]string(nil), names...),
+		CreatedAt:  time.Now(),
+	})
+	dataset := model.ShareDataset{
+		ID:      queryResultTableName,
+		Columns: columns,
+	}
+	page, err := m.queryStoredDataset(
+		ctx,
+		resultFile,
+		dataset,
+		queryResultOrderColumn,
+		queryRequest{Page: 1, PageSize: defaultPageSize},
+	)
+	if err != nil {
+		return shareQueryResponse{}, err
+	}
+	return shareQueryResponse{
+		QueryID:        query.ID,
+		ResultID:       resultID,
+		Columns:        columnNames,
+		ColumnMetadata: columns,
+		Rows:           page.Rows,
+		Summary:        page.Summary,
+		Total:          page.Total,
+		Page:           page.Page,
+		PageSize:       page.PageSize,
+		RowCount:       int(materialized.RowCount),
+		Truncated:      materialized.Truncated,
+		ElapsedMS:      materialized.ElapsedMS + page.ElapsedMS,
+		Parameters:     names,
 	}, nil
 }
 

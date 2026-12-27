@@ -1017,6 +1017,67 @@ td.frozen-edge {
   font-size: 12px;
 }
 
+.column-heading {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding-right: 10px;
+}
+
+.column-heading .column-sort {
+  flex: 1;
+  min-width: 0;
+  padding-right: 4px;
+}
+
+.column-filter-trigger {
+  position: relative;
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--subtle);
+  background: transparent;
+  cursor: pointer;
+}
+
+.column-filter-trigger:hover,
+.column-filter-trigger:focus-visible {
+  color: var(--accent);
+  background: var(--accent-soft);
+  outline: none;
+}
+
+.column-filter-trigger.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.column-filter-trigger svg {
+  width: 14px;
+  height: 14px;
+}
+
+.column-filter-trigger span {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 8px;
+  color: #fff;
+  background: var(--accent);
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 15px;
+  text-align: center;
+}
+
 .column-resizer {
   position: absolute;
   z-index: 8;

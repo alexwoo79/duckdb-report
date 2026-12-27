@@ -346,6 +346,84 @@ func TestSharedQueryHTTPAPI(t *testing.T) {
 	if result.RowCount != 1 || fmt.Sprint(result.Rows[0][1]) != "Alice" {
 		t.Fatalf("query API result = %#v", result)
 	}
+	if result.ResultID == "" {
+		t.Fatal("query API did not return a result identifier")
+	}
+	filterBody, err := json.Marshal(queryRequest{
+		Page:     1,
+		PageSize: 50,
+		Filters: []queryFilter{
+			{Column: "customer", Operator: "eq", Value: "Bob"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	filterRequest, err := http.NewRequest(
+		http.MethodPost,
+		base+"/api/v1/shares/"+saved.ID+"/query-results/"+
+			result.ResultID+"/query",
+		bytes.NewReader(filterBody),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filterRequest.Header.Set("Authorization", "Bearer "+token)
+	filterRequest.Header.Set("Content-Type", "application/json")
+	filterResponse, err := http.DefaultClient.Do(filterRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer filterResponse.Body.Close()
+	if filterResponse.StatusCode != http.StatusOK {
+		t.Fatalf("query result filter status = %d", filterResponse.StatusCode)
+	}
+	var filtered queryResponse
+	if err := json.NewDecoder(filterResponse.Body).Decode(&filtered); err != nil {
+		t.Fatal(err)
+	}
+	if filtered.Total != 0 || len(filtered.Rows) != 0 {
+		t.Fatalf("server-filtered query API result = %#v", filtered)
+	}
+
+	exportBody, err := json.Marshal(exportRequest{
+		Format:   "csv",
+		Delivery: "file",
+		Filters: []queryFilter{
+			{Column: "customer", Operator: "eq", Value: "Alice"},
+		},
+		Columns: []string{"customer"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exportRequestHTTP, err := http.NewRequest(
+		http.MethodPost,
+		base+"/api/v1/shares/"+saved.ID+"/query-results/"+
+			result.ResultID+"/export",
+		bytes.NewReader(exportBody),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exportRequestHTTP.Header.Set("Authorization", "Bearer "+token)
+	exportRequestHTTP.Header.Set("Content-Type", "application/json")
+	exportResponse, err := http.DefaultClient.Do(exportRequestHTTP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer exportResponse.Body.Close()
+	if exportResponse.StatusCode != http.StatusOK {
+		t.Fatalf("query result export status = %d", exportResponse.StatusCode)
+	}
+	exportedCSV, err := io.ReadAll(exportResponse.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(exportedCSV), "Alice") ||
+		strings.Contains(string(exportedCSV), "Bob") {
+		t.Fatalf("query result export CSV = %q", exportedCSV)
+	}
 }
 
 func TestSharedQueryRejectsUnsafeSQL(t *testing.T) {

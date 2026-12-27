@@ -54,6 +54,7 @@ type Manager struct {
 	snapshotMu      sync.Mutex
 	dataMu          sync.RWMutex
 	exportTicketMu  sync.Mutex
+	queryResultMu   sync.Mutex
 	store           *workspace.Store
 	database        *database.Service
 	shareRoot       string
@@ -77,6 +78,7 @@ type Manager struct {
 	limiter         *rateLimiter
 	passwordLimiter *rateLimiter
 	exportTickets   map[string]exportTicket
+	queryResults    map[string]*sharedQueryResult
 	interfacesFn    func() []model.ShareInterface
 	stateListener   func(model.ShareState)
 }
@@ -91,6 +93,7 @@ func New(store *workspace.Store, database *database.Service) *Manager {
 		database:        database,
 		shares:          make(map[string]*persistedShare),
 		exportTickets:   make(map[string]exportTicket),
+		queryResults:    make(map[string]*sharedQueryResult),
 		settings:        serviceSettings{Port: defaultPort},
 		querySlots:      make(chan struct{}, maxConcurrentSQL),
 		limiter:         newRateLimiter(),
@@ -106,6 +109,8 @@ func New(store *workspace.Store, database *database.Service) *Manager {
 		manager.initErr = err
 	} else if err := manager.loadStateLocked(); err != nil {
 		manager.initErr = err
+	} else if err := os.RemoveAll(filepath.Join(manager.dataRoot, queryResultDirectory)); err != nil {
+		manager.initErr = fmt.Errorf("清理过期查询结果: %w", err)
 	}
 	return manager
 }

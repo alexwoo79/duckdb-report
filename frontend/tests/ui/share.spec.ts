@@ -88,27 +88,42 @@ async function installShareMock(page: Page): Promise<void> {
   await page.route(
     "**/api/v1/shares/mobile-export/queries/contracts/run",
     async (route) => {
+      const columns = [
+        "合同编号",
+        "业务类型",
+        "项目名称",
+        "签订日期",
+        "合同金额",
+        "合同状态",
+      ];
+      const rows = Array.from({ length: 12 }, (_, index) => [
+        `CRCCRE-JT-JTZB-G-2023-${String(index + 1).padStart(4, "0")}`,
+        "研究业务",
+        "重点城市更新项目",
+        "2023-09-07",
+        123456.78,
+        "正常推进",
+      ]);
       await route.fulfill({
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({
           queryId: "contracts",
-          columns: [
-            "合同编号",
-            "业务类型",
-            "项目名称",
-            "签订日期",
-            "合同金额",
-            "合同状态",
+          resultId: "qrs_mobile_contracts",
+          columns,
+          columnMetadata: [
+            { name: "合同编号", type: "VARCHAR", nullable: false },
+            { name: "业务类型", type: "VARCHAR", nullable: true },
+            { name: "项目名称", type: "VARCHAR", nullable: true },
+            { name: "签订日期", type: "DATE", nullable: true },
+            { name: "合同金额", type: "DECIMAL(18,2)", nullable: true },
+            { name: "合同状态", type: "VARCHAR", nullable: true },
           ],
-          rows: Array.from({ length: 12 }, (_, index) => [
-            `CRCCRE-JT-JTZB-G-2023-${String(index + 1).padStart(4, "0")}`,
-            "研究业务",
-            "重点城市更新项目",
-            "2023-09-07",
-            123456.78,
-            "正常推进",
-          ]),
+          rows,
+          summary: [],
+          total: 12,
+          page: 1,
+          pageSize: 50,
           rowCount: 12,
           truncated: false,
           elapsedMs: 2,
@@ -123,7 +138,46 @@ async function installShareMock(page: Page): Promise<void> {
     },
   );
   await page.route(
-    "**/api/v1/shares/mobile-export/exports/table",
+    "**/api/v1/shares/mobile-export/query-results/qrs_mobile_contracts/query",
+    async (route) => {
+      const payload = route.request().postDataJSON() as {
+        page?: number;
+        pageSize?: number;
+      };
+      const columns = [
+        { name: "合同编号", type: "VARCHAR", nullable: false },
+        { name: "业务类型", type: "VARCHAR", nullable: true },
+        { name: "项目名称", type: "VARCHAR", nullable: true },
+        { name: "签订日期", type: "DATE", nullable: true },
+        { name: "合同金额", type: "DECIMAL(18,2)", nullable: true },
+        { name: "合同状态", type: "VARCHAR", nullable: true },
+      ];
+      const pageSize = payload.pageSize ?? 50;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          datasetId: "result",
+          columns,
+          rows: Array.from({ length: 12 }, (_, index) => [
+            `CRCCRE-JT-JTZB-G-2023-${String(index + 1).padStart(4, "0")}`,
+            "研究业务",
+            "重点城市更新项目",
+            "2023-09-07",
+            123456.78,
+            "正常推进",
+          ]).slice(0, pageSize),
+          summary: [],
+          total: 12,
+          page: payload.page ?? 1,
+          pageSize,
+          elapsedMs: 1,
+        }),
+      });
+    },
+  );
+  await page.route(
+    "**/api/v1/shares/mobile-export/query-results/qrs_mobile_contracts/export",
     async (route) => {
       const payload = route.request().postDataJSON() as {
         paperSize?: string;
@@ -296,6 +350,66 @@ test("mobile parameter share export menu keeps layout aligned", async ({
   }));
   expect(printState.called).toBe(true);
   expect(printState.rule).toContain("size: A3 portrait");
+});
+
+test("column header filter sends the condition to the server query", async ({
+  page,
+}) => {
+  await installShareMock(page);
+  const filterRequests: Array<{
+    page?: number;
+    filters?: Array<{ column: string; operator: string; value: string }>;
+  }> = [];
+  page.on("request", (request) => {
+    if (
+      request.method() === "POST" &&
+      request.url().endsWith(
+        "/query-results/qrs_mobile_contracts/query",
+      )
+    ) {
+      filterRequests.push(request.postDataJSON());
+    }
+  });
+  await page.goto(
+    "http://127.0.0.1:4173/s/mobile-export#query=contracts",
+  );
+  await page.getByRole("button", { name: "执行查询" }).click();
+  await expect(page.locator(".shared-query-table-shell")).toBeVisible();
+
+  await page
+    .getByRole("button", { name: "筛选列「合同状态」" })
+    .click();
+  const popover = page.locator(".column-filter-popover");
+  await expect(popover).toBeVisible();
+  await expect(popover).toContainText("筛选 · 合同状态");
+  const compactMetrics = await popover.evaluate((element) => {
+    const title = element.querySelector(".column-filter-head strong");
+    const input = element.querySelector(".column-filter-row input");
+    const header = element.querySelector(".column-filter-head");
+    return {
+      titleFont: title ? getComputedStyle(title).fontSize : "",
+      inputFont: input ? getComputedStyle(input).fontSize : "",
+      headerHeight: header?.getBoundingClientRect().height,
+    };
+  });
+  expect(compactMetrics.titleFont).toBe("12px");
+  expect(compactMetrics.inputFont).toBe("11px");
+  expect(compactMetrics.headerHeight ?? 999).toBeLessThanOrEqual(36);
+  const bounds = await popover.boundingBox();
+  expect(bounds?.x ?? -1).toBeGreaterThanOrEqual(0);
+  expect(
+    (bounds?.x ?? 0) + (bounds?.width ?? 9999),
+  ).toBeLessThanOrEqual(393);
+
+  await popover.getByPlaceholder("输入筛选值").fill("正常推进");
+  await popover.getByRole("button", { name: "确定" }).click();
+  await expect.poll(() => filterRequests.length).toBeGreaterThanOrEqual(1);
+  expect(filterRequests.at(-1)?.filters).toEqual([
+    { column: "合同状态", operator: "contains", value: "正常推进" },
+  ]);
+  await expect(
+    page.locator(".column-filter-trigger.active"),
+  ).toContainText("1");
 });
 
 test("mobile share without a report does not probe or download one", async ({
