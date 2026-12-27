@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"os"
@@ -100,10 +101,20 @@ func OpenWithBaseDir(ctx context.Context, path, baseDir string) (*Service, error
 		}
 		baseDir = absolute
 	}
-	db, err := sql.Open("duckdb", path)
+	connector, err := duckdb.NewConnector(path, func(execer driver.ExecerContext) error {
+		if baseDir == "" {
+			return nil
+		}
+		query := "SET file_search_path = " + quoteLiteral(baseDir)
+		if _, err := execer.ExecContext(context.Background(), query, nil); err != nil {
+			return fmt.Errorf("set duckdb file search path: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, fmt.Errorf("open duckdb: %w", err)
 	}
+	db := sql.OpenDB(connector)
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	if err := db.PingContext(ctx); err != nil {

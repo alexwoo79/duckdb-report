@@ -172,9 +172,27 @@ func TestQueryAndImportResolveFromWorkspace(t *testing.T) {
 		t.Fatalf("MkdirAll() error = %v", err)
 	}
 	sourcePath := filepath.Join(importRoot, "source.csv")
-	if err := os.WriteFile(sourcePath, []byte("value\n1\n"), 0o644); err != nil {
+	if err := os.WriteFile(sourcePath, []byte("id,value\n1,alpha\n2,beta\n"), 0o644); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
+	labelsPath := filepath.Join(importRoot, "labels.csv")
+	if err := os.WriteFile(labelsPath, []byte("id,label\n1,first\n2,second\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	replacement, err := service.Query(context.Background(), `
+		SELECT count(*) AS rows
+		FROM 'data/source.csv' AS source
+		JOIN 'data/labels.csv' AS labels USING (id);
+	`, 1)
+	if err != nil {
+		t.Fatalf("Query() replacement scan error = %v", err)
+	}
+	if replacement.RowCount != 1 || len(replacement.Rows) != 1 ||
+		len(replacement.Rows[0]) != 1 || replacement.Rows[0][0] != int64(2) {
+		t.Fatalf("replacement scan result = %#v, want one row with count 2", replacement)
+	}
+
 	result, err := service.Import(context.Background(), model.ImportRequest{
 		Path:  "data/source.csv",
 		Kind:  "csv",
