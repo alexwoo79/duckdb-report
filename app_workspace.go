@@ -291,14 +291,22 @@ func (a *App) saveWorkspaceTextAs(
 	defaultDirectory string,
 ) (model.FileContent, error) {
 	kind := strings.ToUpper(strings.TrimPrefix(format.extension, "."))
-	path, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+	if err := os.MkdirAll(defaultDirectory, 0o755); err != nil {
+		return model.FileContent{}, fmt.Errorf("create %s directory: %w", kind, err)
+	}
+	options := runtime.SaveDialogOptions{
 		Title:            format.title,
 		DefaultDirectory: defaultDirectory,
 		DefaultFilename:  format.prefix + time.Now().Format("20060102-150405") + format.extension,
 		Filters: []runtime.FileFilter{
 			{DisplayName: format.displayName, Pattern: "*" + format.extension},
 		},
-	})
+	}
+	saveFileDialog := a.saveFileDialog
+	if saveFileDialog == nil {
+		saveFileDialog = runtime.SaveFileDialog
+	}
+	path, err := saveFileDialog(a.ctx, options)
 	if err != nil {
 		return model.FileContent{}, fmt.Errorf("choose %s destination: %w", kind, err)
 	}

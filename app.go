@@ -55,6 +55,7 @@ type App struct {
 	longOperationMu      sync.Mutex
 	watchMu              sync.Mutex
 	fileWatcher          *workspace.FileWatcher
+	saveFileDialog       func(context.Context, runtime.SaveDialogOptions) (string, error)
 }
 
 type reportService interface {
