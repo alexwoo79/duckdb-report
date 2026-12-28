@@ -60,8 +60,9 @@ func ResolveSQL(
 // validates that it is a single read-only SELECT or WITH statement, and binds
 // declared named parameters through DuckDB's native parameter support. Missing
 // values fall back to parameter defaults; required values, numeric conversion,
-// and select options are validated before execution. A non-positive MaxRows
-// defaults to 500, and context cancellation is honored by the database query.
+// manual select options, and live DISTINCT select options are validated before
+// execution. A non-positive MaxRows defaults to 500, and context cancellation
+// is honored by the database query.
 func Run(
 	ctx context.Context,
 	store *workspace.Store,
@@ -94,7 +95,7 @@ func Run(
 	if err != nil {
 		return model.QueryPageRunResult{}, err
 	}
-	args, err := parameterArgs(page, names, request.Params)
+	args, err := parameterArgs(ctx, db, page, names, request.Params)
 	if err != nil {
 		return model.QueryPageRunResult{}, err
 	}
@@ -114,6 +115,8 @@ func Run(
 }
 
 func parameterArgs(
+	ctx context.Context,
+	db *database.Service,
 	page *model.QueryPage,
 	names []string,
 	values map[string]string,
@@ -139,6 +142,20 @@ func parameterArgs(
 		}
 		if parameter.Required && strings.TrimSpace(value) == "" {
 			return nil, fmt.Errorf("缺少必填参数：%s", parameter.Label)
+		}
+		if parameter.Type == model.QueryParamSelect &&
+			parameter.OptionSource == model.QueryParamOptionDistinct &&
+			strings.TrimSpace(value) != "" {
+			options, err := LoadDistinctColumnValues(
+				ctx,
+				db,
+				parameter.OptionColumn,
+				DefaultOptionLimit,
+			)
+			if err != nil {
+				return nil, fmt.Errorf("参数 %s 加载下拉选项失败: %w", parameter.Label, err)
+			}
+			parameter.Options = options
 		}
 		converted, err := parameterValue(parameter, value)
 		if err != nil {

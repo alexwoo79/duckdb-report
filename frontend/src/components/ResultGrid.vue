@@ -3,6 +3,13 @@ import { computed, ref, watch } from "vue";
 import type { QueryResult } from "../types";
 import { backend, errorMessage, formatNumber } from "../api";
 import AppIcon from "./AppIcon.vue";
+import ColumnFilterPopover from "../share/ColumnFilterPopover.vue";
+import {
+  isCompleteFilter,
+  normalizeFilters,
+  type FilterColumn,
+  type FilterRow,
+} from "../share/filters";
 
 const props = defineProps<{
   result: QueryResult | null;
@@ -23,6 +30,15 @@ const exportNote = ref("");
 const searchQuery = ref("");
 const sortColumn = ref<number | null>(null);
 const sortDirection = ref<"asc" | "desc" | null>(null);
+const filters = ref<FilterRow[]>([]);
+const headerFilterColumn = ref("");
+const headerFilterAnchor = ref<{
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+} | null>(null);
+let nextFilterKey = 1;
 
 watch(
   () => props.result,
@@ -33,12 +49,19 @@ watch(
     searchQuery.value = "";
     sortColumn.value = null;
     sortDirection.value = null;
+    filters.value = [];
+    headerFilterColumn.value = "";
+    headerFilterAnchor.value = null;
   },
 );
 
-watch([searchQuery, sortColumn, sortDirection], () => {
-  page.value = 1;
-});
+watch(
+  [searchQuery, sortColumn, sortDirection, filters],
+  () => {
+    page.value = 1;
+  },
+  { deep: true },
+);
 
 const indexedRows = computed(() =>
   (props.result?.rows ?? []).map((row, originalIndex) => ({
@@ -47,14 +70,97 @@ const indexedRows = computed(() =>
   })),
 );
 
+const filterColumns = computed<FilterColumn[]>(() =>
+  (props.result?.columns ?? []).map((name, columnIndex) => {
+    const sample = props.result?.rows.find(
+      (row) => row[columnIndex] !== null && row[columnIndex] !== undefined,
+    )?.[columnIndex];
+    return {
+      name,
+      type:
+        typeof sample === "number"
+          ? "DOUBLE"
+          : typeof sample === "boolean"
+            ? "BOOLEAN"
+            : "VARCHAR",
+    };
+  }),
+);
+
+const activeFilterCount = computed(
+  () => filters.value.filter(isCompleteFilter).length,
+);
+
+function numericValue(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value !== "string") return null;
+  const normalized = value.replace(/,/g, "").replace(/%$/, "").trim();
+  if (!normalized) return null;
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function matchesFilter(value: unknown, filter: FilterRow): boolean {
+  if (filter.operator === "is_null") {
+    return value === null || value === undefined;
+  }
+  if (filter.operator === "not_null") {
+    return value !== null && value !== undefined;
+  }
+  if (value === null || value === undefined) return false;
+  const actual = String(value);
+  const expected = filter.value.trim();
+  const actualLower = actual.toLocaleLowerCase();
+  const expectedLower = expected.toLocaleLowerCase();
+  if (filter.operator === "contains") {
+    return actualLower.includes(expectedLower);
+  }
+  const leftNumber = numericValue(value);
+  const rightNumber = numericValue(expected);
+  const bothNumeric = leftNumber !== null && rightNumber !== null;
+  const equal = bothNumeric
+    ? leftNumber === rightNumber
+    : actualLower === expectedLower;
+  if (filter.operator === "eq") return equal;
+  if (filter.operator === "neq") return !equal;
+  const comparison = bothNumeric
+    ? Math.sign((leftNumber ?? 0) - (rightNumber ?? 0))
+    : actual.localeCompare(expected, "zh-CN", {
+        numeric: true,
+        sensitivity: "base",
+      });
+  if (filter.operator === "gt") return comparison > 0;
+  if (filter.operator === "gte") return comparison >= 0;
+  if (filter.operator === "lt") return comparison < 0;
+  if (filter.operator === "lte") return comparison <= 0;
+  return true;
+}
+
 const filteredRows = computed(() => {
   const query = searchQuery.value.trim().toLocaleLowerCase();
-  if (!query) return indexedRows.value;
-  return indexedRows.value.filter(({ row }) =>
-    row.some((value) =>
-      formatNumber(value).toLocaleLowerCase().includes(query),
-    ),
+  const columnIndexes = new Map(
+    (props.result?.columns ?? []).map((name, index) => [name, index]),
   );
+  const completeFilters = normalizeFilters(filters.value);
+  return indexedRows.value.filter(({ row }) => {
+    if (
+      query &&
+      !row.some((value) =>
+        formatNumber(value).toLocaleLowerCase().includes(query),
+      )
+    ) {
+      return false;
+    }
+    return completeFilters.every((filter) => {
+      const columnIndex = columnIndexes.get(filter.column);
+      return (
+        columnIndex === undefined ||
+        matchesFilter(row[columnIndex], filter)
+      );
+    });
+  });
 });
 
 const sortedRows = computed(() => {
@@ -110,6 +216,43 @@ function toggleSort(column: number) {
   }
 }
 
+function columnFilterCount(columnName: string): number {
+  return filters.value.filter(
+    (filter) => filter.column === columnName && isCompleteFilter(filter),
+  ).length;
+}
+
+function openColumnFilter(event: MouseEvent, columnName: string) {
+  const target = event.currentTarget;
+  if (!(target instanceof HTMLElement)) return;
+  const bounds = target.getBoundingClientRect();
+  headerFilterColumn.value = columnName;
+  headerFilterAnchor.value = {
+    left: bounds.left,
+    top: bounds.top,
+    right: bounds.right,
+    bottom: bounds.bottom,
+  };
+}
+
+function closeColumnFilter() {
+  headerFilterColumn.value = "";
+  headerFilterAnchor.value = null;
+}
+
+function applyColumnFilters(next: FilterRow[]) {
+  filters.value = next.map((filter) => ({
+    ...filter,
+    key: nextFilterKey++,
+  }));
+  closeColumnFilter();
+}
+
+function clearColumnFilters() {
+  filters.value = [];
+  closeColumnFilter();
+}
+
 async function exportResult(format: "csv" | "parquet") {
   if (!props.result || exportBusy.value) return;
   exportBusy.value = format;
@@ -160,10 +303,19 @@ async function exportResult(format: "csv" | "parquet") {
             <AppIcon name="search" :size="13" />
             <input v-model="searchQuery" type="search" placeholder="搜索当前结果" />
           </label>
-          <span v-if="searchQuery.trim()">
+          <span v-if="searchQuery.trim() || activeFilterCount">
             筛选 {{ sortedRows.length.toLocaleString() }} / {{ result.rowCount.toLocaleString() }} 行
           </span>
           <span v-else>{{ result.rowCount.toLocaleString() }} 行</span>
+          <button
+            v-if="activeFilterCount"
+            type="button"
+            class="result-filter-clear"
+            :title="`清除 ${activeFilterCount} 个列筛选条件`"
+            @click="clearColumnFilters"
+          >
+            {{ activeFilterCount }} 项列筛选 · 清除
+          </button>
           <span v-if="result.truncated" class="warning-text">已截断</span>
           <span>{{ result.elapsedMs }} ms</span>
           <span>{{ result.columns.length }} 列</span>
@@ -202,12 +354,36 @@ async function exportResult(format: "csv" | "parquet") {
                   :key="column"
                   :aria-sort="sortColumn === columnIndex ? (sortDirection === 'asc' ? 'ascending' : sortDirection === 'desc' ? 'descending' : 'none') : 'none'"
                 >
-                  <button class="result-sort" @click="toggleSort(columnIndex)">
-                    <span>{{ column }}</span>
-                    <span class="sort-indicator">
-                      {{ sortColumn === columnIndex && sortDirection === "asc" ? "↑" : sortColumn === columnIndex && sortDirection === "desc" ? "↓" : "↕" }}
-                    </span>
-                  </button>
+                  <div class="result-heading">
+                    <button class="result-sort" @click="toggleSort(columnIndex)">
+                      <span>{{ column }}</span>
+                      <span class="sort-indicator">
+                        {{ sortColumn === columnIndex && sortDirection === "asc" ? "↑" : sortColumn === columnIndex && sortDirection === "desc" ? "↓" : "↕" }}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      class="result-filter-trigger"
+                      :class="{
+                        active:
+                          headerFilterColumn === column ||
+                          columnFilterCount(column) > 0,
+                      }"
+                      :aria-label="`筛选列「${column}」`"
+                      :title="`筛选「${column}」`"
+                      @click.stop="openColumnFilter($event, column)"
+                    >
+                      <svg viewBox="0 0 20 20" aria-hidden="true">
+                        <path
+                          d="M3 4h14l-5.4 6.2v4.3l-3.2 1.6v-5.9L3 4Z"
+                          fill="currentColor"
+                        />
+                      </svg>
+                      <span v-if="columnFilterCount(column)">
+                        {{ columnFilterCount(column) }}
+                      </span>
+                    </button>
+                  </div>
                 </th>
               </tr>
             </thead>
@@ -235,7 +411,7 @@ async function exportResult(format: "csv" | "parquet") {
               </tr>
               <tr v-if="visibleRows.length === 0">
                 <td :colspan="result.columns.length + 1 + (editable ? 1 : 0)" class="table-empty">
-                  {{ searchQuery.trim() ? "没有匹配搜索条件的数据。" : "查询执行成功，没有返回记录。" }}
+                  {{ searchQuery.trim() || activeFilterCount ? "没有符合当前搜索或筛选条件的数据。" : "查询执行成功，没有返回记录。" }}
                 </td>
               </tr>
             </tbody>
@@ -251,6 +427,15 @@ async function exportResult(format: "csv" | "parquet") {
           </button>
         </div>
       </template>
+      <ColumnFilterPopover
+        v-if="headerFilterColumn && headerFilterAnchor"
+        :columns="filterColumns"
+        :model-value="filters"
+        :active-column="headerFilterColumn"
+        :anchor="headerFilterAnchor"
+        @apply="applyColumnFilters"
+        @close="closeColumnFilter"
+      />
     </div>
   </Teleport>
 </template>

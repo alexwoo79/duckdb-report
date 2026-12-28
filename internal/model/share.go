@@ -9,13 +9,15 @@ type ShareColumn struct {
 
 // ShareDatasetSelection chooses a table or view to include in a share.
 type ShareDatasetSelection struct {
-	Schema string `json:"schema"`
-	Name   string `json:"name"`
+	Catalog string `json:"catalog,omitempty"`
+	Schema  string `json:"schema"`
+	Name    string `json:"name"`
 }
 
 // ShareDatasetCandidate describes a table or view available for sharing from a
 // report run or workspace snapshot.
 type ShareDatasetCandidate struct {
+	Catalog string        `json:"catalog"`
 	Schema  string        `json:"schema"`
 	Name    string        `json:"name"`
 	Type    string        `json:"type"`
@@ -29,6 +31,7 @@ type ShareSourceInfo struct {
 	ReportFile       string                  `json:"reportFile"`
 	ReportRenderedAt string                  `json:"reportRenderedAt"`
 	DataSnapshotAt   string                  `json:"dataSnapshotAt"`
+	CurrentCatalog   string                  `json:"currentCatalog"`
 	Datasets         []ShareDatasetCandidate `json:"datasets"`
 }
 
@@ -36,6 +39,7 @@ type ShareSourceInfo struct {
 type ShareDataset struct {
 	ID      string        `json:"id"`
 	Label   string        `json:"label"`
+	Catalog string        `json:"catalog,omitempty"`
 	Schema  string        `json:"schema"`
 	Name    string        `json:"name"`
 	Columns []ShareColumn `json:"columns"`

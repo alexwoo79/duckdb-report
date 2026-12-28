@@ -16,6 +16,7 @@ import (
 	"github.com/alexwoo79/duckdb-report/internal/settings"
 	"github.com/alexwoo79/duckdb-report/internal/workflow"
 	"github.com/alexwoo79/duckdb-report/internal/workspace"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 func TestOutputPath(t *testing.T) {
@@ -168,6 +169,45 @@ func newWorkspaceSwitchTestApp(t *testing.T, root string) *App {
 		}
 	})
 	return app
+}
+
+func TestSaveSQLAsCreatesMissingSQLDirectory(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	sqlDirectory := filepath.Join(root, "sql")
+	app := &App{
+		ctx: context.Background(),
+		store: &workspace.Store{
+			Root: root,
+			SQL:  sqlDirectory,
+		},
+	}
+	app.saveFileDialog = func(_ context.Context, options runtime.SaveDialogOptions) (string, error) {
+		info, err := os.Stat(options.DefaultDirectory)
+		if err != nil {
+			t.Fatalf("default SQL directory was not created before save dialog: %v", err)
+		}
+		if !info.IsDir() {
+			t.Fatalf("default SQL path is not a directory: %s", options.DefaultDirectory)
+		}
+		return filepath.Join(options.DefaultDirectory, options.DefaultFilename), nil
+	}
+
+	saved, err := app.SaveSQLAs("SELECT 1 AS value;\n")
+	if err != nil {
+		t.Fatalf("SaveSQLAs() error = %v", err)
+	}
+	if !strings.HasPrefix(saved.Path, "sql/") || filepath.Ext(saved.Path) != ".sql" {
+		t.Fatalf("saved SQL path = %q, want a workspace SQL file", saved.Path)
+	}
+	content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(saved.Path)))
+	if err != nil {
+		t.Fatalf("read saved SQL file: %v", err)
+	}
+	if string(content) != "SELECT 1 AS value;\n" {
+		t.Fatalf("saved SQL content = %q", content)
+	}
 }
 
 func TestLoadDataCatalog(t *testing.T) {

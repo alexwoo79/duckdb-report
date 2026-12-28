@@ -74,7 +74,10 @@ func (m *Manager) router() *gin.Engine {
 	api.POST("/datasets/:datasetId/query", m.handleDatasetQuery)
 	api.POST("/datasets/:datasetId/export", m.handleDatasetExport)
 	api.POST("/queries/:queryId/run", m.handleQueryRun)
+	api.POST("/query-results/:resultId/query", m.handleQueryResultQuery)
+	api.POST("/query-results/:resultId/export", m.handleQueryResultExport)
 	api.POST("/exports/table", m.handleTableExport)
+	api.GET("/exports/:ticketId", m.handleExportTicket)
 	return engine
 }
 
@@ -350,6 +353,9 @@ func (m *Manager) handleShareMeta(c *gin.Context) {
 		datasets = append(datasets, model.ShareDataset{
 			ID:      dataset.ID,
 			Label:   dataset.Label,
+			Catalog: dataset.Catalog,
+			Schema:  dataset.Schema,
+			Name:    dataset.Name,
 			Columns: append([]model.ShareColumn{}, dataset.Columns...),
 		})
 	}
@@ -391,6 +397,9 @@ func (m *Manager) handleDatasetSchema(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{
 			"id":      dataset.ID,
 			"label":   dataset.Label,
+			"catalog": dataset.Catalog,
+			"schema":  dataset.Schema,
+			"name":    dataset.Name,
 			"columns": append([]model.ShareColumn{}, dataset.Columns...),
 		})
 		return
@@ -439,7 +448,7 @@ func (m *Manager) handleQueryRun(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), queryTimeout)
 	defer cancel()
-	result, err := m.runSharedQuery(ctx, identity.ShareID, queryID, request)
+	result, err := m.runSharedQueryForIdentity(ctx, identity, queryID, request)
 	if err == nil {
 		c.JSON(http.StatusOK, result)
 		return
@@ -455,6 +464,36 @@ func (m *Manager) handleQueryRun(c *gin.Context) {
 	default:
 		slog.Error("shared query page failed", "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询失败，请稍后重试"})
+	}
+}
+
+func (m *Manager) handleQueryResultQuery(c *gin.Context) {
+	identity := c.MustGet(accessContextKey).(accessIdentity)
+	resultID := strings.TrimSpace(c.Param("resultId"))
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
+	var request queryRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "查询参数格式无效"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), queryTimeout)
+	defer cancel()
+	result, err := m.querySharedResult(ctx, identity, resultID, request)
+	if err == nil {
+		c.JSON(http.StatusOK, result)
+		return
+	}
+	switch {
+	case errors.Is(err, errQueryResultNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": "查询结果已失效，请重新执行查询"})
+	case errors.Is(err, errInvalidQuery):
+		message := strings.TrimPrefix(err.Error(), errInvalidQuery.Error()+": ")
+		c.JSON(http.StatusBadRequest, gin.H{"error": message})
+	case errors.Is(err, context.DeadlineExceeded):
+		c.JSON(http.StatusGatewayTimeout, gin.H{"error": "查询超时，请缩小筛选范围后重试"})
+	default:
+		slog.Error("shared query result filtering failed", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "筛选失败，请稍后重试"})
 	}
 }
 
@@ -532,6 +571,11 @@ func (m *Manager) handleReportFile(c *gin.Context) {
 		return
 	}
 	if extension == ".html" || extension == ".htm" {
+		// Report documents are opened inside the share viewer. Some mobile
+		// browsers turn an iframe response without an explicit disposition
+		// into a download, so keep report HTML inline even when the report is
+		// opened directly.
+		c.Header("Content-Disposition", "inline")
 		c.Header(
 			"Content-Security-Policy",
 			"sandbox allow-scripts allow-forms allow-popups allow-downloads",

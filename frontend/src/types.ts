@@ -121,6 +121,7 @@ export interface AppSettings {
 export interface SettingsInfo {
   displayName: string;
   version: string;
+  build: string;
   workspace: string;
   currentWorkspace: string;
   defaultWorkspace: string;
@@ -174,6 +175,8 @@ export type QueryPageParameterType =
   | "date"
   | "select";
 
+export type QueryPageOptionSource = "manual" | "distinct";
+
 export interface QueryPageParameter {
   key: string;
   label: string;
@@ -182,6 +185,8 @@ export interface QueryPageParameter {
   defaultValue: string;
   placeholder: string;
   options?: string[];
+  optionSource?: QueryPageOptionSource;
+  optionColumn?: string;
 }
 
 export interface QueryPage {
@@ -391,11 +396,13 @@ export interface ShareColumn {
 }
 
 export interface ShareDatasetSelection {
+  catalog?: string;
   schema: string;
   name: string;
 }
 
 export interface ShareDatasetCandidate {
+  catalog: string;
   schema: string;
   name: string;
   type: string;
@@ -407,12 +414,14 @@ export interface ShareSourceInfo {
   reportFile: string;
   reportRenderedAt: string;
   dataSnapshotAt: string;
+  currentCatalog: string;
   datasets: ShareDatasetCandidate[];
 }
 
 export interface ShareDataset {
   id: string;
   label: string;
+  catalog?: string;
   schema?: string;
   name?: string;
   columns: ShareColumn[];
@@ -504,6 +513,7 @@ export interface Backend {
   ListRuns(): Promise<RunInfo[]>;
   SaveQueryPage(page: QueryPage): Promise<QueryPage>;
   DeleteQueryPage(id: string): Promise<void>;
+  LoadDistinctColumnValues(column: string): Promise<string[]>;
   RunQueryPage(request: {
     id: string;
     params: Record<string, string>;

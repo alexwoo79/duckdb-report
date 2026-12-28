@@ -37,6 +37,7 @@ export namespace model {
 	export class SettingsInfo {
 	    displayName: string;
 	    version: string;
+	    build: string;
 	    workspace: string;
 	    currentWorkspace: string;
 	    defaultWorkspace: string;
@@ -52,6 +53,7 @@ export namespace model {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.displayName = source["displayName"];
 	        this.version = source["version"];
+	        this.build = source["build"];
 	        this.workspace = source["workspace"];
 	        this.currentWorkspace = source["currentWorkspace"];
 	        this.defaultWorkspace = source["defaultWorkspace"];
@@ -96,6 +98,8 @@ export namespace model {
 	    defaultValue: string;
 	    placeholder: string;
 	    options?: string[];
+	    optionSource?: string;
+	    optionColumn?: string;
 
 	    static createFrom(source: any = {}) {
 	        return new QueryPageParameter(source);
@@ -110,6 +114,8 @@ export namespace model {
 	        this.defaultValue = source["defaultValue"];
 	        this.placeholder = source["placeholder"];
 	        this.options = source["options"];
+	        this.optionSource = source["optionSource"];
+	        this.optionColumn = source["optionColumn"];
 	    }
 	}
 	export class QueryPage {
@@ -824,6 +830,7 @@ export namespace model {
 	    }
 	}
 	export class ShareDatasetSelection {
+	    catalog?: string;
 	    schema: string;
 	    name: string;
 
@@ -833,6 +840,7 @@ export namespace model {
 
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.catalog = source["catalog"];
 	        this.schema = source["schema"];
 	        this.name = source["name"];
 	    }
@@ -963,6 +971,7 @@ export namespace model {
 	export class ShareDataset {
 	    id: string;
 	    label: string;
+	    catalog?: string;
 	    schema: string;
 	    name: string;
 	    columns: ShareColumn[];
@@ -975,6 +984,7 @@ export namespace model {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
 	        this.label = source["label"];
+	        this.catalog = source["catalog"];
 	        this.schema = source["schema"];
 	        this.name = source["name"];
 	        this.columns = this.convertValues(source["columns"], ShareColumn);
@@ -1055,6 +1065,7 @@ export namespace model {
 
 
 	export class ShareDatasetCandidate {
+	    catalog: string;
 	    schema: string;
 	    name: string;
 	    type: string;
@@ -1066,6 +1077,7 @@ export namespace model {
 
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.catalog = source["catalog"];
 	        this.schema = source["schema"];
 	        this.name = source["name"];
 	        this.type = source["type"];
@@ -1150,6 +1162,7 @@ export namespace model {
 	    reportFile: string;
 	    reportRenderedAt: string;
 	    dataSnapshotAt: string;
+	    currentCatalog: string;
 	    datasets: ShareDatasetCandidate[];
 
 	    static createFrom(source: any = {}) {
@@ -1162,6 +1175,7 @@ export namespace model {
 	        this.reportFile = source["reportFile"];
 	        this.reportRenderedAt = source["reportRenderedAt"];
 	        this.dataSnapshotAt = source["dataSnapshotAt"];
+	        this.currentCatalog = source["currentCatalog"];
 	        this.datasets = this.convertValues(source["datasets"], ShareDatasetCandidate);
 	    }
 

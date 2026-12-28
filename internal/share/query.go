@@ -77,11 +77,12 @@ type datasetQueryPlan struct {
 }
 
 type queryScope struct {
-	normalized queryRequest
-	columns    map[string]model.ShareColumn
-	tableAlias string
-	where      string
-	args       []any
+	normalized         queryRequest
+	columns            map[string]model.ShareColumn
+	tableAlias         string
+	defaultOrderColumn string
+	where              string
+	args               []any
 }
 
 func (m *Manager) queryDataset(
@@ -90,6 +91,16 @@ func (m *Manager) queryDataset(
 	datasetID string,
 	request queryRequest,
 ) (queryResponse, error) {
+	select {
+	case m.querySlots <- struct{}{}:
+		defer func() { <-m.querySlots }()
+	case <-ctx.Done():
+		return queryResponse{}, ctx.Err()
+	}
+
+	m.dataMu.RLock()
+	defer m.dataMu.RUnlock()
+
 	m.mu.Lock()
 	record, ok := m.shares[shareID]
 	if !ok {
@@ -101,6 +112,7 @@ func (m *Manager) queryDataset(
 	for _, candidate := range record.Datasets {
 		if candidate.ID == datasetID {
 			dataset = candidate
+			dataset.Columns = append([]model.ShareColumn{}, candidate.Columns...)
 			found = true
 			break
 		}
@@ -110,16 +122,22 @@ func (m *Manager) queryDataset(
 		return queryResponse{}, errDatasetNotFound
 	}
 
-	select {
-	case m.querySlots <- struct{}{}:
-		defer func() { <-m.querySlots }()
-	case <-ctx.Done():
-		return queryResponse{}, ctx.Err()
-	}
+	return m.queryStoredDataset(
+		ctx,
+		shareDatabasePath(m.shareDataDir(shareID)),
+		dataset,
+		"",
+		request,
+	)
+}
 
-	m.dataMu.RLock()
-	defer m.dataMu.RUnlock()
-	path := shareDatabasePath(m.shareDataDir(shareID))
+func (m *Manager) queryStoredDataset(
+	ctx context.Context,
+	path string,
+	dataset model.ShareDataset,
+	defaultOrderColumn string,
+	request queryRequest,
+) (queryResponse, error) {
 	db, err := sql.Open("duckdb", readOnlyDSN(path))
 	if err != nil {
 		return queryResponse{}, fmt.Errorf("打开分享数据: %w", err)
@@ -130,7 +148,11 @@ func (m *Manager) queryDataset(
 	}
 
 	started := time.Now()
-	plan, err := buildDatasetQuery(dataset, request)
+	plan, err := buildDatasetQueryWithDefaultOrder(
+		dataset,
+		request,
+		defaultOrderColumn,
+	)
 	if err != nil {
 		return queryResponse{}, fmt.Errorf("%w: %v", errInvalidQuery, err)
 	}
@@ -223,7 +245,19 @@ func buildDatasetQuery(
 	dataset model.ShareDataset,
 	request queryRequest,
 ) (datasetQueryPlan, error) {
-	scope, err := prepareQueryScope(dataset, request)
+	return buildDatasetQueryWithDefaultOrder(dataset, request, "")
+}
+
+func buildDatasetQueryWithDefaultOrder(
+	dataset model.ShareDataset,
+	request queryRequest,
+	defaultOrderColumn string,
+) (datasetQueryPlan, error) {
+	scope, err := prepareQueryScopeWithDefaultOrder(
+		dataset,
+		request,
+		defaultOrderColumn,
+	)
 	if err != nil {
 		return datasetQueryPlan{}, err
 	}
@@ -293,6 +327,14 @@ func buildDatasetQuery(
 func prepareQueryScope(
 	dataset model.ShareDataset,
 	request queryRequest,
+) (queryScope, error) {
+	return prepareQueryScopeWithDefaultOrder(dataset, request, "")
+}
+
+func prepareQueryScopeWithDefaultOrder(
+	dataset model.ShareDataset,
+	request queryRequest,
+	defaultOrderColumn string,
 ) (queryScope, error) {
 	normalized := queryRequest{
 		Page:     request.Page,
@@ -390,16 +432,21 @@ func prepareQueryScope(
 		where = " WHERE " + strings.Join(conditions, " AND ")
 	}
 	return queryScope{
-		normalized: normalized,
-		columns:    columns,
-		tableAlias: tableAlias,
-		where:      where,
-		args:       args,
+		normalized:         normalized,
+		columns:            columns,
+		tableAlias:         tableAlias,
+		defaultOrderColumn: defaultOrderColumn,
+		where:              where,
+		args:               args,
 	}, nil
 }
 
 func (s queryScope) orderBySQL() (string, error) {
 	if len(s.normalized.Sort) == 0 {
+		if s.defaultOrderColumn != "" {
+			return " ORDER BY " + s.tableAlias + "." +
+				quoteIdentifier(s.defaultOrderColumn) + " ASC", nil
+		}
 		return "", nil
 	}
 	parts := make([]string, 0, len(s.normalized.Sort))

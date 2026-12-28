@@ -2781,7 +2781,19 @@ onBeforeUnmount(() => {
                   <input v-model="settingsDraft.displayName" maxlength="80" placeholder="DuckDB Report Studio" />
                 </label>
                 <div class="settings-readonly-grid">
-                  <div><span>当前版本</span><code>{{ state?.settings.version || "未知" }}</code></div>
+                  <div>
+                    <span>当前版本</span>
+                    <div class="settings-version-value">
+                      <code>{{ state?.settings.version || "未知" }}</code>
+                      <span
+                        v-if="state?.settings.build"
+                        class="version-build-badge"
+                        :title="`非正式版本 · Build ${state.settings.build}`"
+                      >
+                        build {{ state.settings.build }}
+                      </span>
+                    </div>
+                  </div>
                   <div><span>配置文件</span><code>{{ state?.settings.settingsPath }}</code></div>
                 </div>
               </section>
@@ -2790,7 +2802,13 @@ onBeforeUnmount(() => {
                 <span class="eyebrow">ABOUT</span>
                 <h2>{{ state?.settings.displayName }}</h2>
                 <p>本地 DuckDB + SQL + Quarto 分析工作台。数据与报告默认不会上传到外部服务。</p>
-                <code>duckdb_report {{ state?.settings.version }} · Go + Vue 3 + Wails</code>
+                <code>
+                  duckdb_report {{ state?.settings.version }}
+                  <template v-if="state?.settings.build">
+                    · build {{ state.settings.build }}
+                  </template>
+                  · Go + Vue 3 + Wails
+                </code>
               </section>
 
               <section class="settings-card settings-update-card">
@@ -2835,6 +2853,13 @@ onBeforeUnmount(() => {
                   <div class="update-version-cell">
                     <span>当前版本</span>
                     <strong>{{ releaseVersion(state?.settings.version) }}</strong>
+                    <small
+                      v-if="state?.settings.build"
+                      class="version-build-badge"
+                      :title="`非正式版本 · Build ${state.settings.build}`"
+                    >
+                      build {{ state.settings.build }}
+                    </small>
                   </div>
                   <AppIcon name="chevron" :size="16" />
                   <div class="update-version-cell latest">

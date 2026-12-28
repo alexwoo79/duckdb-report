@@ -98,6 +98,10 @@ export function LoadDataCatalog() {
   return window['go']['main']['App']['LoadDataCatalog']();
 }
 
+export function LoadDistinctColumnValues(arg1) {
+  return window['go']['main']['App']['LoadDistinctColumnValues'](arg1);
+}
+
 export function LoadERDiagramInfo(arg1) {
   return window['go']['main']['App']['LoadERDiagramInfo'](arg1);
 }

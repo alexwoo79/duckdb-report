@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/alexwoo79/duckdb-report/internal/database"
 	"github.com/alexwoo79/duckdb-report/internal/model"
+	"github.com/alexwoo79/duckdb-report/internal/querypage"
 	"github.com/alexwoo79/duckdb-report/internal/workspace"
 )
 
@@ -19,17 +21,43 @@ type shareQueryRequest struct {
 }
 
 type shareQueryResponse struct {
-	QueryID    string   `json:"queryId"`
-	Columns    []string `json:"columns"`
-	Rows       [][]any  `json:"rows"`
-	RowCount   int      `json:"rowCount"`
-	Truncated  bool     `json:"truncated"`
-	ElapsedMS  int64    `json:"elapsedMs"`
-	Parameters []string `json:"parameters"`
+	QueryID        string              `json:"queryId"`
+	ResultID       string              `json:"resultId"`
+	Columns        []string            `json:"columns"`
+	ColumnMetadata []model.ShareColumn `json:"columnMetadata"`
+	Rows           [][]any             `json:"rows"`
+	Summary        []columnSummary     `json:"summary"`
+	Total          int64               `json:"total"`
+	Page           int                 `json:"page"`
+	PageSize       int                 `json:"pageSize"`
+	RowCount       int                 `json:"rowCount"`
+	Truncated      bool                `json:"truncated"`
+	ElapsedMS      int64               `json:"elapsedMs"`
+	Parameters     []string            `json:"parameters"`
 }
 
 func queryDatabasePath(dataDir string) string {
+	return filepath.Join(dataDir, "workspace.duckdb")
+}
+
+func legacyQueryDatabasePath(dataDir string) string {
 	return filepath.Join(dataDir, "queries.duckdb")
+}
+
+func existingQueryDatabasePath(dataDir string) (string, error) {
+	for _, path := range []string{
+		queryDatabasePath(dataDir),
+		legacyQueryDatabasePath(dataDir),
+	} {
+		info, err := os.Stat(path)
+		if err == nil && !info.IsDir() {
+			return path, nil
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("检查查询页面数据快照: %w", err)
+		}
+	}
+	return "", errors.New("查询页面数据快照不存在")
 }
 
 func (m *Manager) loadSelectedShareQueries(
@@ -158,21 +186,119 @@ func normalizeShareQueryParameters(
 		if parameter.Type == "" {
 			parameter.Type = model.QueryParamText
 		}
+		parameter.OptionSource = strings.ToLower(strings.TrimSpace(parameter.OptionSource))
+		parameter.OptionColumn = strings.TrimSpace(parameter.OptionColumn)
 		switch parameter.Type {
 		case model.QueryParamText,
 			model.QueryParamTextarea,
 			model.QueryParamNumber,
-			model.QueryParamDate,
-			model.QueryParamSelect:
+			model.QueryParamDate:
+			parameter.Options = nil
+			parameter.OptionSource = ""
+			parameter.OptionColumn = ""
+		case model.QueryParamSelect:
+			options := make([]string, 0, len(parameter.Options))
+			seen := make(map[string]struct{}, len(parameter.Options))
+			for _, option := range parameter.Options {
+				option = strings.TrimSpace(option)
+				if option == "" {
+					continue
+				}
+				if _, exists := seen[option]; exists {
+					continue
+				}
+				seen[option] = struct{}{}
+				options = append(options, option)
+			}
+			if parameter.OptionSource == "" {
+				parameter.OptionSource = model.QueryParamOptionManual
+			}
+			parameter.Options = options
+			switch parameter.OptionSource {
+			case model.QueryParamOptionManual:
+				parameter.OptionColumn = ""
+				if len(options) == 0 {
+					return nil, fmt.Errorf("参数 %s 的下拉选项不能为空", parameter.Label)
+				}
+			case model.QueryParamOptionDistinct:
+				if err := querypage.ValidateOptionColumn(parameter.OptionColumn); err != nil {
+					return nil, fmt.Errorf("参数 %s：%w", parameter.Label, err)
+				}
+			default:
+				return nil, fmt.Errorf("参数 %s 的下拉选项来源无效", parameter.Label)
+			}
 		default:
 			return nil, fmt.Errorf("参数 %s 的控件类型无效", parameter.Label)
-		}
-		if parameter.Type == model.QueryParamSelect && len(parameter.Options) == 0 {
-			return nil, fmt.Errorf("参数 %s 的下拉选项不能为空", parameter.Label)
 		}
 		result = append(result, parameter)
 	}
 	return result, nil
+}
+
+func resolveStagedShareQueryOptions(
+	ctx context.Context,
+	stage stagedShareData,
+	queries []persistedShareQuery,
+) ([]persistedShareQuery, error) {
+	if len(queries) == 0 {
+		return queries, nil
+	}
+	attachments := make([]database.ReadOnlyAttachment, 0, len(stage.sourceSnapshots))
+	for _, source := range stage.sourceSnapshots {
+		attachments = append(attachments, database.ReadOnlyAttachment{
+			Name: source.Catalog,
+			Path: filepath.Join(stage.sourcesDirectory, source.File),
+		})
+	}
+	resolved := make([]persistedShareQuery, len(queries))
+	for index, query := range queries {
+		resolved[index] = query
+		resolved[index].Parameters = make(
+			[]model.QueryPageParameter,
+			len(query.Parameters),
+		)
+		for parameterIndex, parameter := range query.Parameters {
+			resolved[index].Parameters[parameterIndex] = parameter
+			if parameter.Type != model.QueryParamSelect ||
+				parameter.OptionSource != model.QueryParamOptionDistinct {
+				continue
+			}
+			options, err := querypage.LoadDistinctColumnValuesFromSnapshot(
+				ctx,
+				stage.queryDatabase,
+				parameter.OptionColumn,
+				querypage.DefaultOptionLimit,
+				attachments,
+			)
+			if err != nil {
+				return nil, fmt.Errorf(
+					"查询页面 %s 参数 %s：%w",
+					query.Name,
+					parameter.Label,
+					err,
+				)
+			}
+			resolved[index].Parameters[parameterIndex].Options = options
+			if parameter.DefaultValue != "" &&
+				!containsShareOption(options, parameter.DefaultValue) {
+				return nil, fmt.Errorf(
+					"查询页面 %s 参数 %s 的默认值不在数据列去重结果中",
+					query.Name,
+					parameter.Label,
+				)
+			}
+		}
+	}
+	return resolved, nil
+}
+
+func containsShareOption(options []string, value string) bool {
+	for _, option := range options {
+		if option == value {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Manager) runSharedQuery(
@@ -181,6 +307,33 @@ func (m *Manager) runSharedQuery(
 	queryID string,
 	request shareQueryRequest,
 ) (shareQueryResponse, error) {
+	return m.runSharedQueryForIdentity(
+		ctx,
+		accessIdentity{ShareID: shareID},
+		queryID,
+		request,
+	)
+}
+
+func (m *Manager) runSharedQueryForIdentity(
+	ctx context.Context,
+	identity accessIdentity,
+	queryID string,
+	request shareQueryRequest,
+) (shareQueryResponse, error) {
+	shareID := identity.ShareID
+	m.cleanupQueryResults()
+
+	select {
+	case m.querySlots <- struct{}{}:
+		defer func() { <-m.querySlots }()
+	case <-ctx.Done():
+		return shareQueryResponse{}, ctx.Err()
+	}
+
+	m.dataMu.RLock()
+	defer m.dataMu.RUnlock()
+
 	m.mu.Lock()
 	record, ok := m.shares[shareID]
 	if !ok {
@@ -196,6 +349,7 @@ func (m *Manager) runSharedQuery(
 			break
 		}
 	}
+	sourceSnapshots := append([]persistedShareSource{}, record.SourceSnapshots...)
 	m.mu.Unlock()
 	if query == nil {
 		return shareQueryResponse{}, errDatasetNotFound
@@ -235,37 +389,112 @@ func (m *Manager) runSharedQuery(
 		}
 		args[name] = converted
 	}
-	select {
-	case m.querySlots <- struct{}{}:
-		defer func() { <-m.querySlots }()
-	case <-ctx.Done():
-		return shareQueryResponse{}, ctx.Err()
+	dataDir := m.shareDataDir(shareID)
+	queryPath, err := existingQueryDatabasePath(dataDir)
+	if err != nil {
+		return shareQueryResponse{}, err
 	}
-	m.dataMu.RLock()
-	defer m.dataMu.RUnlock()
+	attachments, err := querySnapshotAttachments(dataDir, sourceSnapshots)
+	if err != nil {
+		return shareQueryResponse{}, err
+	}
 	limit := query.MaxRows
 	if limit <= 0 || limit > 5000 {
 		limit = 500
 	}
-	result, err := database.QueryReadOnlyFileWithNamed(
+	resultID, err := newIdentifier("qrs_")
+	if err != nil {
+		return shareQueryResponse{}, err
+	}
+	if err := os.MkdirAll(m.queryResultsRoot(), 0o700); err != nil {
+		return shareQueryResponse{}, fmt.Errorf("创建查询结果目录: %w", err)
+	}
+	resultFile := filepath.Join(m.queryResultsRoot(), resultID+".duckdb")
+	materialized, err := database.MaterializeReadOnlyQueryWithAttachments(
 		ctx,
-		queryDatabasePath(m.shareDataDir(shareID)),
+		queryPath,
+		resultFile,
 		query.SQL,
 		limit,
 		args,
+		attachments,
+	)
+	if err != nil {
+		return shareQueryResponse{}, err
+	}
+	columns := append([]model.ShareColumn(nil), materialized.Columns...)
+	columnNames := make([]string, len(columns))
+	for index, column := range columns {
+		columnNames[index] = column.Name
+	}
+	m.registerQueryResult(sharedQueryResult{
+		ID:         resultID,
+		ShareID:    shareID,
+		GrantID:    identity.GrantID,
+		QueryID:    query.ID,
+		File:       resultFile,
+		Columns:    columns,
+		RowCount:   int(materialized.RowCount),
+		Truncated:  materialized.Truncated,
+		Parameters: append([]string(nil), names...),
+		CreatedAt:  time.Now(),
+	})
+	dataset := model.ShareDataset{
+		ID:      queryResultTableName,
+		Columns: columns,
+	}
+	page, err := m.queryStoredDataset(
+		ctx,
+		resultFile,
+		dataset,
+		queryResultOrderColumn,
+		queryRequest{Page: 1, PageSize: defaultPageSize},
 	)
 	if err != nil {
 		return shareQueryResponse{}, err
 	}
 	return shareQueryResponse{
-		QueryID:    query.ID,
-		Columns:    result.Columns,
-		Rows:       result.Rows,
-		RowCount:   result.RowCount,
-		Truncated:  result.Truncated,
-		ElapsedMS:  result.ElapsedMS,
-		Parameters: names,
+		QueryID:        query.ID,
+		ResultID:       resultID,
+		Columns:        columnNames,
+		ColumnMetadata: columns,
+		Rows:           page.Rows,
+		Summary:        page.Summary,
+		Total:          page.Total,
+		Page:           page.Page,
+		PageSize:       page.PageSize,
+		RowCount:       int(materialized.RowCount),
+		Truncated:      materialized.Truncated,
+		ElapsedMS:      materialized.ElapsedMS + page.ElapsedMS,
+		Parameters:     names,
 	}, nil
+}
+
+func querySnapshotAttachments(
+	dataDir string,
+	sources []persistedShareSource,
+) ([]database.ReadOnlyAttachment, error) {
+	result := make([]database.ReadOnlyAttachment, 0, len(sources))
+	sourcesDirectory := shareSourcesDirectory(dataDir)
+	for _, source := range sources {
+		catalogName := strings.TrimSpace(source.Catalog)
+		filename := strings.TrimSpace(source.File)
+		if catalogName == "" || filename == "" ||
+			filepath.Base(filename) != filename || !safeIDPattern(filename) {
+			return nil, errors.New("外部 catalog 快照配置无效")
+		}
+		path := filepath.Join(sourcesDirectory, filename)
+		relative, err := filepath.Rel(sourcesDirectory, path)
+		if err != nil || relative == ".." ||
+			strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+			return nil, errors.New("外部 catalog 快照路径无效")
+		}
+		result = append(result, database.ReadOnlyAttachment{
+			Name: catalogName,
+			Path: path,
+		})
+	}
+	return result, nil
 }
 
 func shareQueryParameterValue(parameter model.QueryPageParameter, value string) (any, error) {

@@ -21,11 +21,12 @@ import (
 )
 
 const (
-	defaultPort       = 41735
-	queryTimeout      = 15 * time.Second
-	maxConcurrentSQL  = 4
-	defaultShareName  = "未命名分享"
-	maxShareNameRunes = 80
+	defaultPort             = 41735
+	queryTimeout            = 15 * time.Second
+	artifactValidateTimeout = 30 * time.Second
+	maxConcurrentSQL        = 4
+	defaultShareName        = "未命名分享"
+	maxShareNameRunes       = 80
 )
 
 func safeIDPattern(value string) bool {
@@ -50,7 +51,10 @@ func safeIDPattern(value string) bool {
 // retained and returned by methods that require the manager to be ready.
 type Manager struct {
 	mu              sync.Mutex
+	snapshotMu      sync.Mutex
 	dataMu          sync.RWMutex
+	exportTicketMu  sync.Mutex
+	queryResultMu   sync.Mutex
 	store           *workspace.Store
 	database        *database.Service
 	shareRoot       string
@@ -73,6 +77,8 @@ type Manager struct {
 	querySlots      chan struct{}
 	limiter         *rateLimiter
 	passwordLimiter *rateLimiter
+	exportTickets   map[string]exportTicket
+	queryResults    map[string]*sharedQueryResult
 	interfacesFn    func() []model.ShareInterface
 	stateListener   func(model.ShareState)
 }
@@ -86,6 +92,8 @@ func New(store *workspace.Store, database *database.Service) *Manager {
 		store:           store,
 		database:        database,
 		shares:          make(map[string]*persistedShare),
+		exportTickets:   make(map[string]exportTicket),
+		queryResults:    make(map[string]*sharedQueryResult),
 		settings:        serviceSettings{Port: defaultPort},
 		querySlots:      make(chan struct{}, maxConcurrentSQL),
 		limiter:         newRateLimiter(),
@@ -101,6 +109,8 @@ func New(store *workspace.Store, database *database.Service) *Manager {
 		manager.initErr = err
 	} else if err := manager.loadStateLocked(); err != nil {
 		manager.initErr = err
+	} else if err := os.RemoveAll(filepath.Join(manager.dataRoot, queryResultDirectory)); err != nil {
+		manager.initErr = fmt.Errorf("清理过期查询结果: %w", err)
 	}
 	return manager
 }
@@ -178,6 +188,36 @@ func (m *Manager) emitState() {
 // running service, persists the selected bind settings, and monitors the
 // interface so the server stops if the address disappears.
 func (m *Manager) Start(ctx context.Context, request model.ShareServiceStartRequest) (model.ShareState, error) {
+	m.snapshotMu.Lock()
+	snapshotLocked := true
+	defer func() {
+		if snapshotLocked {
+			m.snapshotMu.Unlock()
+		}
+	}()
+
+	m.mu.Lock()
+	if m.initErr != nil {
+		err := m.initErr
+		m.mu.Unlock()
+		return model.ShareState{}, err
+	}
+	if m.running {
+		m.mu.Unlock()
+		return model.ShareState{}, errors.New("局域网分享服务已经启动")
+	}
+	m.mu.Unlock()
+
+	validationCtx, cancelValidation := context.WithTimeout(
+		ctx,
+		artifactValidateTimeout,
+	)
+	if err := m.validateEnabledShareArtifacts(validationCtx); err != nil {
+		cancelValidation()
+		return model.ShareState{}, err
+	}
+	cancelValidation()
+
 	m.mu.Lock()
 	if m.initErr != nil {
 		err := m.initErr
@@ -254,6 +294,8 @@ func (m *Manager) Start(ctx context.Context, request model.ShareServiceStartRequ
 		return model.ShareState{}, err
 	}
 	m.mu.Unlock()
+	m.snapshotMu.Unlock()
+	snapshotLocked = false
 
 	go func() {
 		err := server.Serve(listener)
@@ -378,6 +420,14 @@ func (m *Manager) monitorInterface(address string, stopCh <-chan struct{}) {
 // while a non-empty value replaces the stored hash. An empty ID creates a new
 // share.
 func (m *Manager) SaveShare(ctx context.Context, request model.SaveShareRequest) (model.Share, error) {
+	m.snapshotMu.Lock()
+	snapshotLocked := true
+	defer func() {
+		if snapshotLocked {
+			m.snapshotMu.Unlock()
+		}
+	}()
+
 	m.mu.Lock()
 	if m.initErr != nil {
 		err := m.initErr
@@ -463,48 +513,49 @@ func (m *Manager) SaveShare(ctx context.Context, request model.SaveShareRequest)
 		return model.Share{}, errors.New("DuckDB 服务不可用")
 	}
 
-	m.dataMu.Lock()
-	temporarySnapshot := ""
+	datasets := []model.ShareDataset{}
+	sourceSnapshots := []persistedShareSource{}
 	targetDir := m.shareDataDir(id)
 	needsSnapshot := len(request.Datasets) > 0 || len(selectedQueries) > 0
 	if needsSnapshot {
-		if err := os.MkdirAll(targetDir, 0o700); err != nil {
-			m.dataMu.Unlock()
-			return model.Share{}, fmt.Errorf("创建分享数据目录: %w", err)
-		}
-		suffix, err := newIdentifier("")
+		stage, err := stageShareData(
+			ctx,
+			targetDir,
+			database,
+			request.Datasets,
+			len(selectedQueries) > 0,
+		)
 		if err != nil {
+			return model.Share{}, fmt.Errorf("创建分享数据: %w", err)
+		}
+		defer stage.cleanup()
+		if len(selectedQueries) > 0 {
+			selectedQueries, err = resolveStagedShareQueryOptions(
+				ctx,
+				stage,
+				selectedQueries,
+			)
+			if err != nil {
+				return model.Share{}, fmt.Errorf("解析分享查询下拉选项: %w", err)
+			}
+		}
+		m.dataMu.Lock()
+		if err := commitStagedShareData(stage, targetDir); err != nil {
 			m.dataMu.Unlock()
 			return model.Share{}, err
 		}
-		temporarySnapshot = filepath.Join(targetDir, "snapshot-"+suffix+".duckdb")
-		if err := database.Snapshot(ctx, temporarySnapshot); err != nil {
-			_ = os.Remove(temporarySnapshot)
-			m.dataMu.Unlock()
-			return model.Share{}, fmt.Errorf("创建当前工作库快照: %w", err)
+		m.dataMu.Unlock()
+		datasets = stage.datasets
+		sourceSnapshots = stage.sourceSnapshots
+	} else {
+		m.dataMu.Lock()
+		err := commitStagedShareData(stagedShareData{}, targetDir)
+		m.dataMu.Unlock()
+		if err != nil {
+			return model.Share{}, err
 		}
 	}
-	datasets, _, err := m.materializeLocked(ctx, id, temporarySnapshot, request.Datasets)
-	if err == nil {
-		queryPath := queryDatabasePath(targetDir)
-		if len(selectedQueries) > 0 {
-			if replaceErr := replaceFile(temporarySnapshot, queryPath); replaceErr != nil {
-				err = fmt.Errorf("保存查询页面数据快照: %w", replaceErr)
-			} else {
-				temporarySnapshot = ""
-			}
-		} else if removeErr := os.Remove(queryPath); removeErr != nil &&
-			!errors.Is(removeErr, os.ErrNotExist) {
-			err = fmt.Errorf("移除旧查询页面数据快照: %w", removeErr)
-		}
-	}
-	if temporarySnapshot != "" {
-		_ = os.Remove(temporarySnapshot)
-	}
-	m.dataMu.Unlock()
-	if err != nil {
-		return model.Share{}, err
-	}
+
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	m.mu.Lock()
 	record, exists := m.shares[id]
@@ -517,6 +568,10 @@ func (m *Manager) SaveShare(ctx context.Context, request model.SaveShareRequest)
 		previous = *record
 		previous.Datasets = append([]model.ShareDataset{}, record.Datasets...)
 		previous.Queries = append([]persistedShareQuery{}, record.Queries...)
+		previous.SourceSnapshots = append(
+			[]persistedShareSource{},
+			record.SourceSnapshots...,
+		)
 		previous.Grants = append([]persistedGrant{}, record.Grants...)
 	}
 	if !exists {
@@ -536,6 +591,7 @@ func (m *Manager) SaveShare(ctx context.Context, request model.SaveShareRequest)
 	record.PasswordHash = passwordHash
 	record.Datasets = datasets
 	record.Queries = selectedQueries
+	record.SourceSnapshots = sourceSnapshots
 	record.UpdatedAt = now
 	record.DataUpdatedAt = now
 	m.shares[id] = record
@@ -550,6 +606,8 @@ func (m *Manager) SaveShare(ctx context.Context, request model.SaveShareRequest)
 	}
 	view := m.shareViewLocked(record)
 	m.mu.Unlock()
+	m.snapshotMu.Unlock()
+	snapshotLocked = false
 	m.emitState()
 	return view, nil
 }
@@ -575,8 +633,20 @@ func (m *Manager) RefreshShareData(ctx context.Context, id string) (model.Share,
 // data. It returns an error when the share does not exist.
 func (m *Manager) DeleteShare(id string) error {
 	id = strings.TrimSpace(id)
+	m.snapshotMu.Lock()
+	snapshotLocked := true
+	defer func() {
+		if snapshotLocked {
+			m.snapshotMu.Unlock()
+		}
+	}()
 	m.dataMu.Lock()
-	defer m.dataMu.Unlock()
+	dataLocked := true
+	defer func() {
+		if dataLocked {
+			m.dataMu.Unlock()
+		}
+	}()
 	m.mu.Lock()
 	record, ok := m.shares[id]
 	if !ok {
@@ -592,9 +662,17 @@ func (m *Manager) DeleteShare(id string) error {
 	dataDir := m.shareDataDir(id)
 	m.mu.Unlock()
 	if err := os.RemoveAll(dataDir); err != nil {
+		m.dataMu.Unlock()
+		dataLocked = false
+		m.snapshotMu.Unlock()
+		snapshotLocked = false
 		m.emitState()
 		return fmt.Errorf("删除分享数据: %w", err)
 	}
+	m.dataMu.Unlock()
+	dataLocked = false
+	m.snapshotMu.Unlock()
+	snapshotLocked = false
 	m.emitState()
 	return nil
 }
@@ -904,6 +982,14 @@ func (m *Manager) RestoreRecipient(shareID, recipientID string) error {
 // state is a no-op.
 func (m *Manager) SetShareEnabled(shareID string, enabled bool) error {
 	shareID = strings.TrimSpace(shareID)
+	m.snapshotMu.Lock()
+	snapshotLocked := true
+	defer func() {
+		if snapshotLocked {
+			m.snapshotMu.Unlock()
+		}
+	}()
+
 	m.mu.Lock()
 	record, ok := m.shares[shareID]
 	if !ok {
@@ -913,6 +999,33 @@ func (m *Manager) SetShareEnabled(shareID string, enabled bool) error {
 	if record.Disabled == !enabled {
 		m.mu.Unlock()
 		return nil
+	}
+	copied := persistedShare{
+		ID:              record.ID,
+		Name:            record.Name,
+		Datasets:        append([]model.ShareDataset{}, record.Datasets...),
+		Queries:         append([]persistedShareQuery{}, record.Queries...),
+		SourceSnapshots: append([]persistedShareSource{}, record.SourceSnapshots...),
+	}
+	m.mu.Unlock()
+
+	if enabled {
+		ctx, cancel := context.WithTimeout(
+			context.Background(),
+			artifactValidateTimeout,
+		)
+		err := m.validateShareArtifacts(ctx, &copied)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("无法启用分享“%s”：%w", copied.Name, err)
+		}
+	}
+
+	m.mu.Lock()
+	record, ok = m.shares[shareID]
+	if !ok {
+		m.mu.Unlock()
+		return errors.New("分享不存在")
 	}
 	previousDisabled := record.Disabled
 	previousUpdatedAt := record.UpdatedAt
@@ -925,6 +1038,8 @@ func (m *Manager) SetShareEnabled(shareID string, enabled bool) error {
 		return err
 	}
 	m.mu.Unlock()
+	m.snapshotMu.Unlock()
+	snapshotLocked = false
 	m.emitState()
 	return nil
 }

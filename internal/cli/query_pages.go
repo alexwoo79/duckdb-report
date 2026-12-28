@@ -252,12 +252,18 @@ func writeQueryPageDetail(writer io.Writer, page model.QueryPage) error {
 			if parameter.Required {
 				required = ", required"
 			}
+			optionSource := ""
+			if parameter.Type == model.QueryParamSelect &&
+				parameter.OptionSource == model.QueryParamOptionDistinct {
+				optionSource = ", distinct: " + parameter.OptionColumn
+			}
 			if _, err := fmt.Fprintf(
 				writer,
-				"  %s (%s%s)\n",
+				"  %s (%s%s%s)\n",
 				parameter.Key,
 				parameter.Type,
 				required,
+				optionSource,
 			); err != nil {
 				return err
 			}

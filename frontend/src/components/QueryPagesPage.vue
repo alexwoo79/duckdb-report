@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { backend, errorMessage } from "../api";
 import { extractSQLParameters } from "../sqlParameters";
 import type {
@@ -41,6 +41,11 @@ const resultSource = ref("");
 const sqlEditorRef = ref<{ getValue(): string } | null>(null);
 const runValues = reactive<Record<string, string>>({});
 const parameterOptions = reactive<Record<string, string>>({});
+const optionLoading = reactive<Record<string, boolean>>({});
+const optionErrors = reactive<Record<string, string>>({});
+const optionTimers = new Map<string, number>();
+const optionRequests = new Map<string, number>();
+let optionRequestSequence = 0;
 let sqlSyncTimer: number | undefined;
 
 function emptyPage(): QueryPage {
@@ -58,6 +63,39 @@ function emptyPage(): QueryPage {
 }
 
 const form = reactive<QueryPage>(emptyPage());
+
+function quoteSQLPathPart(value: string): string {
+  if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)) return value;
+  return `"${value.replaceAll('"', '""')}"`;
+}
+
+const optionColumnSuggestions = computed(() => {
+  const suggestions = new Set<string>();
+  for (const table of props.tables) {
+    if (!table.name) continue;
+    const relations: string[][] = [];
+    if (table.schema) {
+      relations.push([table.schema, table.name]);
+    }
+    if (table.catalog && table.schema) {
+      relations.push([table.catalog, table.schema, table.name]);
+    }
+    if (!table.schema || table.schema === "main") {
+      relations.push([table.name]);
+    }
+    for (const column of table.columns) {
+      for (const relation of relations) {
+        suggestions.add(
+          [...relation, column.name].map(quoteSQLPathPart).join("."),
+        );
+      }
+    }
+  }
+  return [...suggestions].sort((left, right) =>
+    left.localeCompare(right, "zh-CN"),
+  );
+});
+
 function parameterTypeLabel(type: QueryPageParameterType): string {
   switch (type) {
     case "textarea":
@@ -94,7 +132,12 @@ function syncParametersFromSQL(sql: string) {
           required: true,
           defaultValue: "",
           placeholder: "",
+          optionSource: "manual",
+          optionColumn: "",
         };
+    parameter.optionSource =
+      parameter.optionSource === "distinct" ? "distinct" : "manual";
+    parameter.optionColumn = parameter.optionColumn ?? "";
     parameterOptions[name] = (parameter.options ?? []).join(", ");
     if (!(name in runValues)) {
       runValues[name] = parameter.defaultValue ?? "";
@@ -112,12 +155,21 @@ function applyPage(page: QueryPage) {
     parameters: page.parameters.map((parameter) => ({
       ...parameter,
       options: [...(parameter.options ?? [])],
+      optionSource:
+        parameter.optionSource === "distinct" ? "distinct" : "manual",
+      optionColumn: parameter.optionColumn ?? "",
     })),
   });
   sourceMode.value = page.sqlFile ? "file" : "inline";
   effectiveSQL.value = page.sql ?? "";
   effectiveSQLFile.value = page.sqlFile ?? "";
   for (const key of Object.keys(parameterOptions)) delete parameterOptions[key];
+  for (const key of Object.keys(optionLoading)) delete optionLoading[key];
+  for (const key of Object.keys(optionErrors)) delete optionErrors[key];
+  for (const timer of optionTimers.values()) window.clearTimeout(timer);
+  optionTimers.clear();
+  optionRequests.clear();
+  optionRequestSequence += 1;
   for (const parameter of form.parameters) {
     parameterOptions[parameter.key] = (parameter.options ?? []).join(", ");
   }
@@ -170,6 +222,7 @@ async function selectSavedPage(id: string) {
       effectiveSQL.value = page.sql;
       syncParametersFromSQL(page.sql);
     }
+    void refreshAllDistinctOptions();
   } finally {
     loading.value = false;
   }
@@ -219,6 +272,155 @@ function setParameterOptions(key: string, event: Event) {
     .filter(Boolean);
 }
 
+async function refreshDistinctOptions(key: string): Promise<boolean> {
+  const parameter = form.parameters.find((candidate) => candidate.key === key);
+  if (!parameter) return true;
+  if (
+    parameter.type !== "select" ||
+    parameter.optionSource !== "distinct"
+  ) {
+    optionLoading[key] = false;
+    optionErrors[key] = "";
+    return true;
+  }
+  const column = (parameter.optionColumn ?? "").trim();
+  const requestID = ++optionRequestSequence;
+  optionRequests.set(key, requestID);
+  optionErrors[key] = "";
+  if (!column) {
+    optionLoading[key] = false;
+    optionErrors[key] = "请填写来源列，例如 contracts.business_type";
+    parameter.options = [];
+    return false;
+  }
+  if (!column.includes(".")) {
+    optionLoading[key] = false;
+    optionErrors[key] = "来源列需包含表名，例如 contracts.business_type";
+    parameter.options = [];
+    return false;
+  }
+  optionLoading[key] = true;
+  try {
+    const values = await backend().LoadDistinctColumnValues(column);
+    if (optionRequests.get(key) !== requestID) return true;
+    const current = form.parameters.find(
+      (candidate) => candidate.key === key,
+    );
+    if (
+      !current ||
+      current.type !== "select" ||
+      current.optionSource !== "distinct" ||
+      (current.optionColumn ?? "").trim() !== column
+    ) {
+      return true;
+    }
+    current.options = values;
+    const selected = runValues[key] ?? "";
+    if (selected && !values.includes(selected)) {
+      runValues[key] =
+        current.defaultValue && values.includes(current.defaultValue)
+          ? current.defaultValue
+          : "";
+    } else if (
+      !selected &&
+      current.defaultValue &&
+      values.includes(current.defaultValue)
+    ) {
+      runValues[key] = current.defaultValue;
+    }
+    return true;
+  } catch (caught) {
+    if (optionRequests.get(key) !== requestID) return true;
+    const current = form.parameters.find(
+      (candidate) => candidate.key === key,
+    );
+    if (current) current.options = [];
+    optionErrors[key] = errorMessage(caught);
+    return false;
+  } finally {
+    if (optionRequests.get(key) === requestID) {
+      optionLoading[key] = false;
+    }
+  }
+}
+
+async function refreshAllDistinctOptions(): Promise<boolean> {
+  const parameters = form.parameters.filter(
+    (parameter) =>
+      parameter.type === "select" && parameter.optionSource === "distinct",
+  );
+  const results = await Promise.all(
+    parameters.map((parameter) => refreshDistinctOptions(parameter.key)),
+  );
+  return results.every(Boolean);
+}
+
+function onOptionColumnInput(parameter: QueryPageParameter, event: Event) {
+  const value = event.target instanceof HTMLInputElement ? event.target.value : "";
+  parameter.optionColumn = value;
+  optionErrors[parameter.key] = "";
+  const existing = optionTimers.get(parameter.key);
+  if (existing) window.clearTimeout(existing);
+  if (!value.trim()) {
+    parameter.options = [];
+    optionLoading[parameter.key] = false;
+    return;
+  }
+  optionTimers.set(
+    parameter.key,
+    window.setTimeout(() => {
+      optionTimers.delete(parameter.key);
+      void refreshDistinctOptions(parameter.key);
+    }, 320),
+  );
+}
+
+function onOptionSourceChange(parameter: QueryPageParameter, event: Event) {
+  const value = event.target instanceof HTMLSelectElement ? event.target.value : "";
+  parameter.optionSource = value === "distinct" ? "distinct" : "manual";
+  optionErrors[parameter.key] = "";
+  optionLoading[parameter.key] = false;
+  if (parameter.optionSource === "distinct") {
+    parameter.options = [];
+    void refreshDistinctOptions(parameter.key);
+  } else {
+    parameterOptions[parameter.key] = (parameter.options ?? []).join(", ");
+  }
+}
+
+function onParameterTypeChange(parameter: QueryPageParameter) {
+  if (parameter.type !== "select") {
+    parameter.options = [];
+    parameter.optionSource = "manual";
+    parameter.optionColumn = "";
+    parameterOptions[parameter.key] = "";
+    optionErrors[parameter.key] = "";
+    optionLoading[parameter.key] = false;
+    return;
+  }
+  parameter.optionSource =
+    parameter.optionSource === "distinct" ? "distinct" : "manual";
+  parameter.optionColumn = parameter.optionColumn ?? "";
+  parameter.options = parameter.options ?? [];
+  parameterOptions[parameter.key] = parameter.options.join(", ");
+  if (parameter.optionSource === "distinct") {
+    void refreshDistinctOptions(parameter.key);
+  }
+}
+
+function firstDistinctOptionError(): string {
+  for (const parameter of form.parameters) {
+    if (
+      parameter.type === "select" &&
+      parameter.optionSource === "distinct" &&
+      optionErrors[parameter.key]
+    ) {
+      return optionErrors[parameter.key];
+    }
+  }
+  return "";
+}
+
 function updateParameterDefault(parameter: QueryPageParameter, value: string) {
   parameter.defaultValue = value;
   if (!(parameter.key in runValues) || runValues[parameter.key] === "") {
@@ -256,6 +458,16 @@ async function savePage(silent = false): Promise<boolean> {
         required: parameter.required,
         defaultValue: parameter.defaultValue ?? "",
         placeholder: parameter.placeholder ?? "",
+        optionSource:
+          parameter.type === "select"
+            ? parameter.optionSource === "distinct"
+              ? "distinct"
+              : "manual"
+            : undefined,
+        optionColumn:
+          parameter.type === "select" && parameter.optionSource === "distinct"
+            ? (parameter.optionColumn ?? "").trim()
+            : undefined,
         options: parameter.type === "select" ? [...(parameter.options ?? [])] : undefined,
       })),
       maxRows: Number(form.maxRows) || 500,
@@ -264,6 +476,7 @@ async function savePage(silent = false): Promise<boolean> {
     const pendingValues = { ...runValues };
     applyPage(saved);
     Object.assign(runValues, pendingValues);
+    await refreshAllDistinctOptions();
     if (!silent) feedback.value = "查询页面已保存。";
     emit("changed");
     return true;
@@ -303,6 +516,11 @@ async function runPage() {
       syncParametersFromSQL(form.sql);
     }
     if (!(await savePage(true))) return;
+    const optionError = firstDistinctOptionError();
+    if (optionError) {
+      error.value = optionError;
+      return;
+    }
     const values = Object.fromEntries(
       form.parameters.map((parameter) => [
         parameter.key,
@@ -328,6 +546,7 @@ watch(
     const latest = pages.find((page) => page.id === form.id);
     if (latest && latest.updatedAt !== form.updatedAt) {
       applyPage(latest);
+      void refreshAllDistinctOptions();
     }
   },
 );
@@ -342,6 +561,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (sqlSyncTimer) window.clearTimeout(sqlSyncTimer);
+  for (const timer of optionTimers.values()) window.clearTimeout(timer);
+  optionTimers.clear();
 });
 </script>
 
@@ -483,65 +704,146 @@ onBeforeUnmount(() => {
               <span class="eyebrow">CONTROLS</span>
               <strong>参数控件</strong>
             </div>
-            <small>名称来自 SQL 中的 $参数</small>
+            <small>每个参数独立配置 · 名称来自 SQL 中的 $参数</small>
           </div>
           <div class="query-parameter-rows">
-            <div v-for="parameter in form.parameters" :key="parameter.key" class="query-parameter-row">
-              <div class="query-parameter-key">
-                <span>SQL 参数</span>
-                <code>${{ parameter.key }}</code>
-              </div>
-              <label class="query-parameter-field">
-                <span>显示名称</span>
-                <input v-model="parameter.label" placeholder="显示名称" />
-              </label>
-              <label class="query-parameter-field">
-                <span>控件类型</span>
-                <select v-model="parameter.type">
-                  <option value="text">{{ parameterTypeLabel("text") }}</option>
-                  <option value="textarea">{{ parameterTypeLabel("textarea") }}</option>
-                  <option value="number">{{ parameterTypeLabel("number") }}</option>
-                  <option value="date">{{ parameterTypeLabel("date") }}</option>
-                  <option value="select">{{ parameterTypeLabel("select") }}</option>
-                </select>
-              </label>
-              <div class="query-parameter-field">
-                <span>约束</span>
-                <label class="query-required-toggle">
-                  <input v-model="parameter.required" type="checkbox" />
-                  <span>必填</span>
+            <article
+              v-for="(parameter, index) in form.parameters"
+              :key="parameter.key"
+              class="query-parameter-item"
+              :class="{ 'is-select': parameter.type === 'select' }"
+            >
+              <header class="query-parameter-item-head">
+                <div class="query-parameter-item-title">
+                  <span class="query-parameter-item-index">
+                    {{ String(index + 1).padStart(2, "0") }}
+                  </span>
+                  <div>
+                    <span>SQL 参数</span>
+                    <code>${{ parameter.key }}</code>
+                  </div>
+                </div>
+                <div class="query-parameter-item-actions">
+                  <span class="query-parameter-type-pill">
+                    {{ parameterTypeLabel(parameter.type) }}
+                  </span>
+                  <label class="query-required-toggle">
+                    <input v-model="parameter.required" type="checkbox" />
+                    <span>必填</span>
+                  </label>
+                </div>
+              </header>
+
+              <div class="query-parameter-grid">
+                <label class="query-parameter-field">
+                  <span>显示名称</span>
+                  <input v-model="parameter.label" placeholder="显示名称" />
+                </label>
+                <label class="query-parameter-field">
+                  <span>控件类型</span>
+                  <select
+                    v-model="parameter.type"
+                    @change="onParameterTypeChange(parameter)"
+                  >
+                    <option value="text">{{ parameterTypeLabel("text") }}</option>
+                    <option value="textarea">{{ parameterTypeLabel("textarea") }}</option>
+                    <option value="number">{{ parameterTypeLabel("number") }}</option>
+                    <option value="date">{{ parameterTypeLabel("date") }}</option>
+                    <option value="select">{{ parameterTypeLabel("select") }}</option>
+                  </select>
+                </label>
+                <label class="query-parameter-field">
+                  <span>默认值</span>
+                  <input
+                    :value="parameter.defaultValue"
+                    placeholder="可选"
+                    @input="onParameterDefaultInput(parameter, $event)"
+                  />
+                </label>
+                <label class="query-parameter-field">
+                  <span>输入提示</span>
+                  <input v-model="parameter.placeholder" placeholder="可选" />
                 </label>
               </div>
-              <label
-                class="query-parameter-field"
-                :class="{ 'query-parameter-wide': parameter.type !== 'select' }"
-              >
-                <span>默认值</span>
-                <input
-                  :value="parameter.defaultValue"
-                  placeholder="可选"
-                  @input="onParameterDefaultInput(parameter, $event)"
-                />
-              </label>
-              <label
-                class="query-parameter-field"
-                :class="{ 'query-parameter-wide': parameter.type !== 'select' }"
-              >
-                <span>输入提示</span>
-                <input v-model="parameter.placeholder" placeholder="可选" />
-              </label>
-              <label
+
+              <section
                 v-if="parameter.type === 'select'"
-                class="query-parameter-field query-parameter-wide"
+                class="query-parameter-options-panel"
               >
-                <span>下拉选项</span>
-                <input
-                  :value="parameterOptions[parameter.key] ?? ''"
-                  placeholder="用逗号分隔"
-                  @input="setParameterOptions(parameter.key, $event)"
-                />
-              </label>
-            </div>
+                <div class="query-parameter-section-head">
+                  <strong>下拉选项</strong>
+                  <small>手动维护，或按数据列自动读取 DISTINCT 值</small>
+                </div>
+                <div class="query-parameter-options-grid">
+                  <label class="query-parameter-field">
+                    <span>选项来源</span>
+                    <select
+                      :value="parameter.optionSource === 'distinct' ? 'distinct' : 'manual'"
+                      @change="onOptionSourceChange(parameter, $event)"
+                    >
+                      <option value="manual">手动输入</option>
+                      <option value="distinct">数据列去重（DISTINCT）</option>
+                    </select>
+                  </label>
+                  <label
+                    v-if="parameter.optionSource !== 'distinct'"
+                    class="query-parameter-field"
+                  >
+                    <span>选项列表</span>
+                    <input
+                      :value="parameterOptions[parameter.key] ?? ''"
+                      placeholder="用逗号分隔"
+                      @input="setParameterOptions(parameter.key, $event)"
+                    />
+                  </label>
+                  <div
+                    v-else
+                    class="query-parameter-field query-option-column-field"
+                  >
+                    <div class="query-parameter-field-head">
+                      <label :for="`query-option-column-${parameter.key}`">
+                        来源列（表.列）
+                      </label>
+                      <button
+                        type="button"
+                        class="query-option-refresh"
+                        :disabled="optionLoading[parameter.key]"
+                        @click="refreshDistinctOptions(parameter.key)"
+                      >
+                        {{ optionLoading[parameter.key] ? "读取中…" : "刷新" }}
+                      </button>
+                    </div>
+                    <input
+                      :id="`query-option-column-${parameter.key}`"
+                      :value="parameter.optionColumn ?? ''"
+                      :list="`query-option-columns-${parameter.key}`"
+                      placeholder="例如 contracts.business_type"
+                      @input="onOptionColumnInput(parameter, $event)"
+                    />
+                    <datalist :id="`query-option-columns-${parameter.key}`">
+                      <option
+                        v-for="suggestion in optionColumnSuggestions"
+                        :key="suggestion"
+                        :value="suggestion"
+                      />
+                    </datalist>
+                    <small
+                      v-if="optionErrors[parameter.key]"
+                      class="query-option-hint error"
+                    >
+                      {{ optionErrors[parameter.key] }}
+                    </small>
+                    <small v-else class="query-option-hint">
+                      {{
+                        optionLoading[parameter.key]
+                          ? "正在自动读取 DISTINCT 值…"
+                          : `已自动加载 ${parameter.options?.length ?? 0} 个选项，最多 500 项`
+                      }}
+                    </small>
+                  </div>
+                </div>
+              </section>
+            </article>
           </div>
         </section>
 
@@ -573,8 +875,11 @@ onBeforeUnmount(() => {
               <select
                 v-else-if="parameter.type === 'select'"
                 v-model="runValues[parameter.key]"
+                :disabled="optionLoading[parameter.key]"
               >
-                <option value="">请选择</option>
+                <option value="">
+                  {{ optionLoading[parameter.key] ? "正在加载选项…" : "请选择" }}
+                </option>
                 <option v-for="option in parameter.options ?? []" :key="option" :value="option">
                   {{ option }}
                 </option>
@@ -811,24 +1116,141 @@ textarea {
 }
 
 .query-parameter-rows {
+  display: grid;
+  grid-template-columns: repeat(
+    auto-fit,
+    minmax(min(100%, 420px), 1fr)
+  );
+  gap: 14px;
+  align-items: start;
+}
+
+.query-parameter-item {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-}
-
-.query-parameter-row {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px 12px;
-  align-items: end;
+  gap: 14px;
   min-width: 0;
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--panel-2);
+  padding: 14px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--blue) 16%, var(--border));
+  border-radius: 14px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--panel) 88%, var(--panel-2)),
+    var(--panel-2)
+  );
+  box-shadow:
+    0 1px 2px color-mix(in srgb, var(--shadow) 14%, transparent),
+    0 8px 22px color-mix(in srgb, var(--shadow) 8%, transparent);
 }
 
-.query-parameter-key,
+.query-parameter-item::before {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--blue) 48%, transparent),
+    transparent 72%
+  );
+  content: "";
+  pointer-events: none;
+}
+
+.query-parameter-item.is-select::before {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--teal) 52%, transparent),
+    transparent 72%
+  );
+}
+
+.query-parameter-item-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 76%, transparent);
+}
+
+.query-parameter-item-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.query-parameter-item-index {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid color-mix(in srgb, var(--blue) 28%, var(--border));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--blue) 9%, var(--panel));
+  color: var(--blue);
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: calc(10px * var(--ui-font-scale));
+  font-weight: 800;
+}
+
+.query-parameter-item-title > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.query-parameter-item-title > div > span {
+  color: var(--subtle);
+  font-size: calc(10px * var(--ui-font-scale));
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.query-parameter-item-title code {
+  overflow: hidden;
+  color: var(--blue);
+  font-size: calc(13px * var(--ui-font-scale));
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.query-parameter-item-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.query-parameter-type-pill {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--panel) 78%, transparent);
+  color: var(--muted);
+  font-size: calc(10px * var(--ui-font-scale));
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.query-parameter-grid,
+.query-parameter-options-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  align-items: start;
+}
+
 .query-parameter-field {
   min-width: 0;
   display: flex;
@@ -836,35 +1258,90 @@ textarea {
   gap: 5px;
 }
 
-.query-parameter-key {
-  align-self: stretch;
-  justify-content: flex-end;
-}
-
-.query-parameter-key span,
 .query-parameter-field > span {
   color: var(--subtle);
   font-size: calc(11px * var(--ui-font-scale));
   font-weight: 700;
 }
 
-.query-parameter-key code {
-  height: var(--query-control-height);
-  display: flex;
-  align-items: center;
-  padding: 0 10px;
-  overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--blue) 22%, var(--border));
-  border-radius: 8px;
-  color: var(--blue);
-  background: color-mix(in srgb, var(--blue) 7%, var(--panel));
-  font-size: calc(11px * var(--ui-font-scale));
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.query-parameter-item input,
+.query-parameter-item select {
+  background: color-mix(in srgb, var(--panel) 90%, var(--bg-deep));
 }
 
-.query-parameter-wide {
-  grid-column: span 2;
+.query-parameter-options-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--teal) 22%, var(--border));
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--teal) 4%, var(--panel-2));
+}
+
+.query-parameter-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.query-parameter-section-head strong {
+  color: var(--text);
+  font-size: calc(11px * var(--ui-font-scale));
+}
+
+.query-parameter-section-head small {
+  color: var(--subtle);
+  font-size: calc(10px * var(--ui-font-scale));
+}
+
+.query-parameter-options-grid {
+  grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.58fr);
+}
+
+.query-option-column-field {
+  gap: 6px;
+}
+
+.query-parameter-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.query-parameter-field-head label {
+  color: var(--subtle);
+  font-size: calc(11px * var(--ui-font-scale));
+  font-weight: 700;
+}
+
+.query-option-refresh {
+  padding: 2px 7px;
+  border: 1px solid color-mix(in srgb, var(--blue) 28%, var(--border));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--blue) 7%, var(--panel));
+  color: var(--blue);
+  font: inherit;
+  font-size: calc(10px * var(--ui-font-scale));
+  cursor: pointer;
+}
+
+.query-option-refresh:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.query-option-hint {
+  color: var(--subtle);
+  font-size: calc(10px * var(--ui-font-scale));
+  line-height: 1.35;
+}
+
+.query-option-hint.error {
+  color: var(--red);
 }
 
 .query-parameter-field input,
@@ -875,16 +1352,16 @@ textarea {
 }
 
 .query-required-toggle {
-  height: var(--query-control-height);
+  height: 30px;
   display: flex;
   align-items: center;
   gap: 5px;
-  padding: 0 10px;
+  padding: 0 9px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 999px;
   color: var(--muted);
   background: var(--panel);
-  font-size: calc(11px * var(--ui-font-scale));
+  font-size: calc(10px * var(--ui-font-scale));
 }
 
 .query-required-toggle input {
@@ -935,8 +1412,10 @@ textarea {
 }
 
 @media (max-width: 720px) {
-  .query-parameter-row {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .query-parameter-rows,
+  .query-parameter-grid,
+  .query-parameter-options-grid {
+    grid-template-columns: 1fr;
   }
 }
 </style>

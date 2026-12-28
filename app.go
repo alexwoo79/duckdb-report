@@ -55,6 +55,7 @@ type App struct {
 	longOperationMu      sync.Mutex
 	watchMu              sync.Mutex
 	fileWatcher          *workspace.FileWatcher
+	saveFileDialog       func(context.Context, runtime.SaveDialogOptions) (string, error)
 }
 
 type reportService interface {
@@ -573,6 +574,7 @@ func (a *App) settingsInfoLocked() model.SettingsInfo {
 	return model.SettingsInfo{
 		DisplayName:       a.displayName(),
 		Version:           appversion.Current,
+		Build:             appversion.BuildLabel(),
 		Workspace:         a.config.Workspace,
 		CurrentWorkspace:  currentWorkspace,
 		DefaultWorkspace:  a.defaultWorkspace,

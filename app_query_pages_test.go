@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/alexwoo79/duckdb-report/internal/model"
@@ -168,5 +170,88 @@ func TestQueryPageRejectsWriteStatements(t *testing.T) {
 		SQL:  "DELETE FROM contracts",
 	}); err == nil {
 		t.Fatal("write statement must be rejected")
+	}
+}
+
+func TestQueryPageDistinctSelectOptions(t *testing.T) {
+	t.Parallel()
+	app := newWorkspaceSwitchTestApp(t, t.TempDir())
+	if _, err := app.database.Query(context.Background(), `
+		CREATE TABLE contracts (
+			id INTEGER,
+			business_type VARCHAR
+		);
+		INSERT INTO contracts VALUES
+			(1, '施工'),
+			(2, '监理'),
+			(3, '施工'),
+			(4, NULL);
+	`, 20); err != nil {
+		t.Fatal(err)
+	}
+
+	options, err := app.LoadDistinctColumnValues("contracts.business_type")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(options, ","); got != "施工,监理" {
+		t.Fatalf("LoadDistinctColumnValues() = %q, want 施工,监理", got)
+	}
+
+	saved, err := app.SaveQueryPage(model.QueryPage{
+		Name: "合同业务类型",
+		SQL:  "SELECT $business_type::VARCHAR AS business_type",
+		Parameters: []model.QueryPageParameter{
+			{
+				Key:          "business_type",
+				Label:        "业务类型",
+				Type:         model.QueryParamSelect,
+				Required:     true,
+				DefaultValue: "施工",
+				OptionSource: model.QueryParamOptionDistinct,
+				OptionColumn: "contracts.business_type",
+			},
+		},
+		MaxRows: 50,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parameter := saved.Parameters[0]
+	if parameter.OptionSource != model.QueryParamOptionDistinct ||
+		parameter.OptionColumn != "contracts.business_type" {
+		t.Fatalf("saved distinct parameter = %#v", parameter)
+	}
+
+	result, err := app.RunQueryPage(model.QueryPageRunRequest{ID: saved.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(result.Rows[0][0]); got != "施工" {
+		t.Fatalf("distinct default result = %q, want 施工", got)
+	}
+	_, err = app.RunQueryPage(model.QueryPageRunRequest{
+		ID:     saved.ID,
+		Params: map[string]string{"business_type": "设计"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "下拉选项") {
+		t.Fatalf("RunQueryPage() error = %v, want invalid distinct option", err)
+	}
+
+	_, err = app.SaveQueryPage(model.QueryPage{
+		Name: "危险来源列",
+		SQL:  "SELECT $status::VARCHAR AS status",
+		Parameters: []model.QueryPageParameter{
+			{
+				Key:          "status",
+				Label:        "状态",
+				Type:         model.QueryParamSelect,
+				OptionSource: model.QueryParamOptionDistinct,
+				OptionColumn: "contracts.status; DROP TABLE contracts",
+			},
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "来源列") {
+		t.Fatalf("SaveQueryPage() error = %v, want invalid source column", err)
 	}
 }

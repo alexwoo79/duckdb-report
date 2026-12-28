@@ -409,6 +409,9 @@ textarea:focus-visible {
 
 .app-body {
   --sidebar-width: 264px;
+  /* Only the custom titlebar is a native window-drag surface. Interactive
+     controls below it must always receive mouse clicks. */
+  --wails-draggable: no-drag;
   position: relative;
   height: calc(100% - 44px);
   display: grid;
@@ -2532,8 +2535,15 @@ p {
   padding: 0;
 }
 
+.result-heading {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
 .result-sort {
-  width: 100%;
+  min-width: 0;
+  flex: 1;
   height: 29px;
   display: flex;
   align-items: center;
@@ -2549,9 +2559,75 @@ p {
   cursor: pointer;
 }
 
+.result-filter-trigger {
+  position: relative;
+  width: 25px;
+  height: 25px;
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  margin-right: 3px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  color: var(--subtle);
+  background: transparent;
+  cursor: pointer;
+}
+
+.result-filter-trigger:hover,
+.result-filter-trigger:focus-visible {
+  color: var(--blue);
+  background: var(--blue-soft);
+  outline: none;
+}
+
+.result-filter-trigger.active {
+  color: var(--blue);
+  background: var(--blue-soft);
+}
+
+.result-filter-trigger svg {
+  width: 13px;
+  height: 13px;
+}
+
+.result-filter-trigger span {
+  position: absolute;
+  top: -3px;
+  right: -4px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 7px;
+  color: var(--panel);
+  background: var(--blue);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+}
+
 .result-sort:hover {
   color: var(--text);
   background: color-mix(in srgb, var(--blue-soft) 55%, transparent);
+}
+
+.result-filter-clear {
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--blue) 28%, var(--border));
+  border-radius: 6px;
+  color: var(--blue);
+  background: var(--blue-soft);
+  font: inherit;
+  font-size: calc(10px * var(--ui-font-scale));
+  cursor: pointer;
+}
+
+.result-filter-clear:hover {
+  border-color: color-mix(in srgb, var(--blue) 45%, var(--border));
 }
 
 .sort-indicator {
@@ -2949,7 +3025,7 @@ p {
 
 .settings-readonly-grid {
   display: grid;
-  grid-template-columns: 100px minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr);
   gap: 8px;
   margin-top: 12px;
 }
@@ -2972,6 +3048,31 @@ p {
   font: calc(11px * var(--ui-font-scale))/1.5 var(--mono);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.settings-version-value {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.version-build-badge {
+  width: max-content;
+  padding: 1px 5px;
+  border: 1px solid color-mix(in srgb, var(--orange) 32%, var(--border));
+  border-radius: 4px;
+  color: var(--orange);
+  background: var(--orange-soft);
+  font: calc(9px * var(--ui-font-scale))/1.45 var(--mono);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+span.version-build-badge {
+  color: var(--orange);
+  font: calc(9px * var(--ui-font-scale))/1.45 var(--mono);
 }
 
 .theme-options {

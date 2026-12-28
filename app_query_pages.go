@@ -144,6 +144,25 @@ func (a *App) RunQueryPage(request model.QueryPageRunRequest) (model.QueryPageRu
 	return querypage.Run(ctx, a.store, a.database, request)
 }
 
+// LoadDistinctColumnValues returns sorted distinct values for an
+// automatically populated select parameter column. The column must use a
+// qualified identifier such as contracts.status or main.contracts.status.
+func (a *App) LoadDistinctColumnValues(column string) ([]string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.initErr != nil {
+		return nil, a.initErr
+	}
+	ctx, cancel := context.WithTimeout(a.operationContext(), 30*time.Second)
+	defer cancel()
+	return querypage.LoadDistinctColumnValues(
+		ctx,
+		a.database,
+		strings.TrimSpace(column),
+		querypage.DefaultOptionLimit,
+	)
+}
+
 func (a *App) resolveQueryPageSQL(fileValue, inlineValue string) (string, string, error) {
 	return querypage.ResolveSQL(a.store, fileValue, inlineValue)
 }
@@ -181,11 +200,16 @@ func normalizeQueryPageParameters(
 			parameter.Type = model.QueryParamText
 		}
 		parameter.Placeholder = strings.TrimSpace(parameter.Placeholder)
+		parameter.OptionSource = strings.ToLower(strings.TrimSpace(parameter.OptionSource))
+		parameter.OptionColumn = strings.TrimSpace(parameter.OptionColumn)
 		switch parameter.Type {
 		case model.QueryParamText,
 			model.QueryParamTextarea,
 			model.QueryParamNumber,
 			model.QueryParamDate:
+			parameter.Options = nil
+			parameter.OptionSource = ""
+			parameter.OptionColumn = ""
 		case model.QueryParamSelect:
 			options := make([]string, 0, len(parameter.Options))
 			seen := make(map[string]struct{})
@@ -200,27 +224,39 @@ func normalizeQueryPageParameters(
 				seen[option] = struct{}{}
 				options = append(options, option)
 			}
-			if len(options) == 0 {
-				return nil, fmt.Errorf("参数 %s 的下拉选项不能为空", parameter.Label)
+			if parameter.OptionSource == "" {
+				parameter.OptionSource = model.QueryParamOptionManual
 			}
 			parameter.Options = options
+			switch parameter.OptionSource {
+			case model.QueryParamOptionManual:
+				parameter.OptionColumn = ""
+				if len(options) == 0 {
+					return nil, fmt.Errorf("参数 %s 的下拉选项不能为空", parameter.Label)
+				}
+				if parameter.DefaultValue != "" && !containsOption(options, parameter.DefaultValue) {
+					return nil, fmt.Errorf("参数 %s 的默认值不在下拉选项中", parameter.Label)
+				}
+			case model.QueryParamOptionDistinct:
+				if err := querypage.ValidateOptionColumn(parameter.OptionColumn); err != nil {
+					return nil, fmt.Errorf("参数 %s：%w", parameter.Label, err)
+				}
+			default:
+				return nil, fmt.Errorf("参数 %s 的下拉选项来源无效", parameter.Label)
+			}
 		default:
 			return nil, fmt.Errorf("参数 %s 的控件类型无效", parameter.Label)
-		}
-		if parameter.Type == model.QueryParamSelect &&
-			parameter.DefaultValue != "" {
-			validDefault := false
-			for _, option := range parameter.Options {
-				if option == parameter.DefaultValue {
-					validDefault = true
-					break
-				}
-			}
-			if !validDefault {
-				return nil, fmt.Errorf("参数 %s 的默认值不在下拉选项中", parameter.Label)
-			}
 		}
 		result = append(result, parameter)
 	}
 	return result, nil
+}
+
+func containsOption(options []string, value string) bool {
+	for _, option := range options {
+		if option == value {
+			return true
+		}
+	}
+	return false
 }

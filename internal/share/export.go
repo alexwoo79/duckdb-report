@@ -30,11 +30,14 @@ var (
 )
 
 type exportRequest struct {
-	Format  string        `json:"format"`
-	Search  string        `json:"search"`
-	Sort    []querySort   `json:"sort"`
-	Filters []queryFilter `json:"filters"`
-	Columns []string      `json:"columns"`
+	Format      string        `json:"format"`
+	Delivery    string        `json:"delivery"`
+	Search      string        `json:"search"`
+	Sort        []querySort   `json:"sort"`
+	Filters     []queryFilter `json:"filters"`
+	Columns     []string      `json:"columns"`
+	PaperSize   string        `json:"paperSize,omitempty"`
+	Orientation string        `json:"orientation,omitempty"`
 }
 
 type exportSelection struct {
@@ -43,12 +46,22 @@ type exportSelection struct {
 	columns      []model.ShareColumn
 }
 
+type exportStreamer func(
+	context.Context,
+	string,
+	string,
+	exportRequest,
+	func(exportSelection, *sql.Rows) error,
+) error
+
 func normalizeExportFormat(value string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "csv":
 		return "csv", nil
 	case "xlsx", "excel":
 		return "xlsx", nil
+	case "pdf":
+		return "pdf", nil
 	default:
 		return "", fmt.Errorf("%w: 不支持的导出格式 %q", errExportInvalid, value)
 	}
@@ -68,8 +81,41 @@ func (m *Manager) handleDatasetExport(c *gin.Context) {
 		writeExportError(c, err)
 		return
 	}
+	delivery, err := normalizeExportDelivery(request.Delivery)
+	if err != nil {
+		writeExportError(c, err)
+		return
+	}
+	layout := defaultPDFPageLayout()
+	if format == "pdf" {
+		layout, err = normalizePDFPageLayout(
+			request.PaperSize,
+			request.Orientation,
+		)
+		if err != nil {
+			writeExportError(c, err)
+			return
+		}
+	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), exportTimeout)
 	defer cancel()
+
+	if delivery == exportDeliveryTicket || format == "pdf" {
+		artifact, err := m.buildDatasetExportArtifact(
+			ctx,
+			identity.ShareID,
+			datasetID,
+			request,
+			format,
+			layout,
+		)
+		if err != nil {
+			writeExportError(c, err)
+			return
+		}
+		m.deliverExportArtifact(c, identity.ShareID, delivery, artifact)
+		return
+	}
 
 	if format == "csv" {
 		wroteResponse := false
@@ -138,7 +184,6 @@ func (m *Manager) handleDatasetExport(c *gin.Context) {
 		}
 		return
 	}
-
 	var workbook *excelize.File
 	var selected exportSelection
 	err = m.streamDatasetExport(
@@ -187,6 +232,16 @@ func (m *Manager) streamDatasetExport(
 	request exportRequest,
 	consume func(exportSelection, *sql.Rows) error,
 ) error {
+	select {
+	case m.querySlots <- struct{}{}:
+		defer func() { <-m.querySlots }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+
+	m.dataMu.RLock()
+	defer m.dataMu.RUnlock()
+
 	m.mu.Lock()
 	record, ok := m.shares[shareID]
 	if !ok {
@@ -198,6 +253,7 @@ func (m *Manager) streamDatasetExport(
 	for _, candidate := range record.Datasets {
 		if candidate.ID == datasetID {
 			dataset = candidate
+			dataset.Columns = append([]model.ShareColumn{}, candidate.Columns...)
 			found = true
 			break
 		}
@@ -208,15 +264,6 @@ func (m *Manager) streamDatasetExport(
 		return errDatasetNotFound
 	}
 
-	select {
-	case m.querySlots <- struct{}{}:
-		defer func() { <-m.querySlots }()
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-
-	m.dataMu.RLock()
-	defer m.dataMu.RUnlock()
 	db, err := sql.Open(
 		"duckdb",
 		readOnlyDSN(shareDatabasePath(m.shareDataDir(shareID))),
@@ -228,14 +275,37 @@ func (m *Manager) streamDatasetExport(
 	if err := db.PingContext(ctx); err != nil {
 		return fmt.Errorf("连接分享数据: %w", err)
 	}
+	return streamPreparedDatasetExport(
+		ctx,
+		db,
+		dataset,
+		shareName,
+		"",
+		request,
+		consume,
+	)
+}
 
-	scope, err := prepareQueryScope(dataset, queryRequest{
-		Page:     1,
-		PageSize: defaultPageSize,
-		Search:   request.Search,
-		Sort:     request.Sort,
-		Filters:  request.Filters,
-	})
+func streamPreparedDatasetExport(
+	ctx context.Context,
+	db *sql.DB,
+	dataset model.ShareDataset,
+	shareName string,
+	defaultOrderColumn string,
+	request exportRequest,
+	consume func(exportSelection, *sql.Rows) error,
+) error {
+	scope, err := prepareQueryScopeWithDefaultOrder(
+		dataset,
+		queryRequest{
+			Page:     1,
+			PageSize: defaultPageSize,
+			Search:   request.Search,
+			Sort:     request.Sort,
+			Filters:  request.Filters,
+		},
+		defaultOrderColumn,
+	)
 	if err != nil {
 		return fmt.Errorf("%w: %v", errInvalidQuery, err)
 	}
@@ -479,6 +549,8 @@ func exportFilename(shareName, datasetLabel, extension string) string {
 
 func writeExportError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, errQueryResultNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": "查询结果已失效，请重新执行查询"})
 	case errors.Is(err, errShareNotFound), errors.Is(err, errDatasetNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": "数据集不存在"})
 	case errors.Is(err, errExportTooLarge):
@@ -488,6 +560,10 @@ func writeExportError(c *gin.Context, err error) {
 	case errors.Is(err, errExportInvalid):
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error": strings.TrimPrefix(err.Error(), errExportInvalid.Error()+": "),
+		})
+	case errors.Is(err, errPDFFontUnavailable):
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"error": "服务器未找到可用于 PDF 导出的中文字体，请安装中文字体后重试",
 		})
 	case errors.Is(err, errInvalidQuery):
 		c.JSON(http.StatusBadRequest, gin.H{

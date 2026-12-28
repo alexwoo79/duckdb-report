@@ -1,10 +1,46 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import {
+  downloadExportTicket,
+  type ExportTicketResponse,
+} from "./exportDownload";
+import ColumnFilterPopover from "./ColumnFilterPopover.vue";
+import ExportLayoutControls from "./ExportLayoutControls.vue";
+import ShareDisplaySettingsPanel from "./ShareDisplaySettingsPanel.vue";
+import {
+  defaultFilterOperator,
+  filterOperators,
+  filterValueRequired,
+  isCompleteFilter,
+  normalizeFilters,
+  type FilterColumn,
+  type FilterRow,
+} from "./filters";
+import { printLayout } from "./printLayout";
+import { printTable } from "./tablePrint";
+import {
+  createShareDisplaySettings,
+  customDisplaySettingCount,
+  detectCellHighlight,
+  formatSummaryValue,
+  isCellHighlightEnabled,
+  summaryDisplayUnit,
+} from "./displaySettings";
 
 interface QueryPageResult {
   queryId: string;
+  resultId: string;
   columns: string[];
+  columnMetadata: Array<{
+    name: string;
+    type: string;
+    nullable: boolean;
+  }>;
   rows: unknown[][];
+  summary: ServerColumnSummary[];
+  total: number;
+  page: number;
+  pageSize: number;
   rowCount: number;
   truncated: boolean;
   elapsedMs: number;
@@ -22,20 +58,28 @@ interface VisibleColumn {
   index: number;
 }
 
-interface FilterRow {
-  key: number;
-  column: string;
-  operator: string;
-  value: string;
-}
-
 interface SummaryStats {
   count: number;
   numericCount: number;
-  sum: number;
-  avg: number | null;
-  min: number | null;
-  max: number | null;
+  sum: unknown;
+  avg: unknown;
+  min: unknown;
+  max: unknown;
+}
+
+interface ServerColumnSummary extends SummaryStats {
+  column: string;
+}
+
+interface QueryFilterResponse {
+  datasetId: string;
+  columns: Array<{ name: string; type: string; nullable: boolean }>;
+  rows: unknown[][];
+  summary: ServerColumnSummary[];
+  total: number;
+  page: number;
+  pageSize: number;
+  elapsedMs: number;
 }
 
 interface SummaryCell {
@@ -66,15 +110,6 @@ const KEYBOARD_COLUMN_WIDTH_STEP = 16;
 const RATE_COLUMN_PATTERN = /(?:率|比例|占比|百分比|rate|ratio|percent)/i;
 const AVERAGE_COLUMN_PATTERN = /(?:平均|均值|avg|average)/i;
 const IDENTIFIER_COLUMN_PATTERN = /(?:^id$|编号|序号|代码|行号|标识)/i;
-const numberFormatter = new Intl.NumberFormat("zh-CN", {
-  minimumFractionDigits: 0,
-  maximumFractionDigits: 2,
-});
-const wanFormatter = new Intl.NumberFormat("zh-CN", {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
-
 const search = ref("");
 const sortColumn = ref("");
 const sortDirection = ref<"" | "asc" | "desc">("");
@@ -82,9 +117,20 @@ const filters = ref<FilterRow[]>([]);
 const filtersOpen = ref(false);
 const columnsOpen = ref(false);
 const freezeOpen = ref(false);
+const settingsOpen = ref(false);
 const exportOpen = ref(false);
-const exportBusy = ref<"" | "csv" | "xlsx">("");
+const exportBusy = ref<"" | "csv" | "xlsx" | "pdf">("");
 const exportError = ref("");
+const queryError = ref("");
+const filtering = ref(false);
+const tableResult = ref<QueryPageResult>({ ...props.result });
+const headerFilterColumn = ref("");
+const headerFilterAnchor = ref<{
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+} | null>(null);
 const visibleColumnNames = ref<Set<string>>(new Set());
 const frozenColumnCount = ref(0);
 const columnWidths = ref<Record<string, number>>({});
@@ -92,19 +138,26 @@ const resizingColumn = ref<string | null>(null);
 const tableElement = ref<HTMLTableElement | null>(null);
 const tableFrameRef = ref<HTMLElement | null>(null);
 const tableFrameWidth = ref(0);
-const summaryInWan = ref(false);
+const displaySettings = ref(createShareDisplaySettings());
 const page = ref(1);
 const pageSize = ref(50);
 let nextFilterKey = 1;
+let querySequence = 0;
+let searchTimer = 0;
 let activeColumnResizeCleanup: (() => void) | null = null;
 let measurementCanvas: HTMLCanvasElement | null = null;
 
 const allColumns = computed<QueryColumn[]>(() =>
-  props.result.columns.map((name, index) => ({
-    name,
-    index,
-    type: "查询字段",
-  })),
+  tableResult.value.columns.map((name, index) => {
+    const metadata = tableResult.value.columnMetadata?.find(
+      (column) => column.name === name,
+    );
+    return {
+      name,
+      index,
+      type: metadata?.type ?? "查询字段",
+    };
+  }),
 );
 
 const visibleColumns = computed<VisibleColumn[]>(() =>
@@ -170,95 +223,41 @@ const renderedColumnWidths = computed<Record<string, number>>(() => {
   );
 });
 
-const indexedRows = computed(() =>
-  props.result.rows.map((row, originalIndex) => ({ row, originalIndex })),
-);
-
 const activeFilterCount = computed(
-  () =>
-    filters.value.filter(
-      (filter) =>
-        filter.column &&
-        (filter.operator === "is_null" ||
-          filter.operator === "not_null" ||
-          filter.value.trim() !== ""),
-    ).length,
+  () => filters.value.filter(isCompleteFilter).length,
+);
+const customSettingCount = computed(() =>
+  customDisplaySettingCount(displaySettings.value),
 );
 
-const filteredRows = computed(() => {
-  const query = search.value.trim().toLocaleLowerCase();
-  return indexedRows.value.filter(({ row }) => {
-    if (
-      query &&
-      !row.some((value) =>
-        formatCell(value).toLocaleLowerCase().includes(query),
-      )
-    ) {
-      return false;
-    }
-    return filters.value.every((filter) => {
-      if (!filter.column) return true;
-      const column = allColumns.value.find(
-        (candidate) => candidate.name === filter.column,
-      );
-      if (!column) return true;
-      return matchesFilter(row[column.index], filter);
-    });
-  });
-});
-
-const sortedRows = computed(() => {
-  if (!sortColumn.value || !sortDirection.value) return filteredRows.value;
-  const column = allColumns.value.find(
-    (candidate) => candidate.name === sortColumn.value,
-  );
-  if (!column) return filteredRows.value;
-  const direction = sortDirection.value === "asc" ? 1 : -1;
-  return [...filteredRows.value].sort((left, right) => {
-    const a = left.row[column.index] ?? null;
-    const b = right.row[column.index] ?? null;
-    if (a === null && b === null) return 0;
-    if (a === null) return 1;
-    if (b === null) return -1;
-    const aNumber = numericCellValue(a);
-    const bNumber = numericCellValue(b);
-    if (aNumber !== null && bNumber !== null) {
-      return (aNumber - bNumber) * direction;
-    }
-    return (
-      formatCell(a).localeCompare(formatCell(b), "zh-CN", {
-        numeric: true,
-        sensitivity: "base",
-      }) * direction
-    );
-  });
-});
+const totalRows = computed(() => tableResult.value.total ?? 0);
+const visibleRows = computed(() => tableResult.value.rows);
 
 const totalPages = computed(() =>
-  Math.max(1, Math.ceil(sortedRows.value.length / pageSize.value)),
+  Math.max(1, Math.ceil(totalRows.value / tableResult.value.pageSize)),
 );
 
-const visibleRows = computed(() => {
-  const start = (page.value - 1) * pageSize.value;
-  return sortedRows.value.slice(start, start + pageSize.value);
-});
-
 const rangeStart = computed(() =>
-  sortedRows.value.length === 0
+  totalRows.value === 0
     ? 0
-    : (page.value - 1) * pageSize.value + 1,
+    : (tableResult.value.page - 1) * tableResult.value.pageSize + 1,
 );
 
 const rangeEnd = computed(() =>
-  sortedRows.value.length === 0
+  totalRows.value === 0
     ? 0
-    : Math.min(page.value * pageSize.value, sortedRows.value.length),
+    : Math.min(
+        tableResult.value.page * tableResult.value.pageSize,
+        totalRows.value,
+      ),
 );
 
 const tableWidth = computed(
   () =>
     `${Math.max(
-      1,
+      visibleColumns.value.length === 0
+        ? Math.max(180, tableFrameWidth.value)
+        : 1,
       Math.ceil(
         visibleColumns.value.reduce(
           (total, item) =>
@@ -271,32 +270,21 @@ const tableWidth = computed(
 
 const summaryByColumn = computed(() => {
   const result = new Map<string, SummaryStats>();
-  for (const column of allColumns.value) {
-    let count = 0;
-    const numericValues: number[] = [];
-    for (const { row } of filteredRows.value) {
-      const value = row[column.index];
-      if (value === null || value === undefined) continue;
-      count += 1;
-      const numeric = numericCellValue(value);
-      if (numeric !== null) numericValues.push(numeric);
-    }
-    const sum = numericValues.reduce((total, value) => total + value, 0);
-    result.set(column.name, {
-      count,
-      numericCount: numericValues.length,
-      sum,
-      avg:
-        numericValues.length > 0 ? sum / numericValues.length : null,
-      min: numericValues.length > 0 ? Math.min(...numericValues) : null,
-      max: numericValues.length > 0 ? Math.max(...numericValues) : null,
+  for (const summary of tableResult.value.summary ?? []) {
+    result.set(summary.column, {
+      count: summary.count,
+      numericCount: summary.numericCount,
+      sum: summary.sum,
+      avg: summary.avg,
+      min: summary.min,
+      max: summary.max,
     });
   }
   return result;
 });
 
 const summaryCells = computed<SummaryCell[]>(() => {
-  const label = `汇总 · ${filteredRows.value.length.toLocaleString()} 条`;
+  const label = `汇总 · ${totalRows.value.toLocaleString()} 条`;
   return visibleColumns.value.map((item, visibleIndex) => {
     const cellLabel = visibleIndex === 0 ? label : "";
     const summary = summaryByColumn.value.get(item.column.name);
@@ -318,18 +306,18 @@ const summaryCells = computed<SummaryCell[]>(() => {
       };
     }
     const isAverage = isAverageColumn(item.column.name);
-    const useWan = !isAverage && summaryInWan.value;
+    const unit = summaryDisplayUnit(displaySettings.value.summaryUnit);
     const rawValue = isAverage ? summary.avg : summary.sum;
-    const value = useWan
-      ? formatSummaryInWan(rawValue)
-      : formatSummaryNumber(rawValue);
-    const kind = isAverage ? "均值" : useWan ? "合计（万）" : "合计";
+    const value = isAverage
+      ? formatSummaryValue(rawValue, "raw")
+      : formatSummaryValue(rawValue, unit.id);
+    const kind = isAverage ? "均值" : unit.totalLabel;
     return {
       label: cellLabel,
       kind,
       value,
       count: `非空 ${nonNullCount}`,
-      title: `${kind} ${value} · 最小 ${formatSummaryNumber(summary.min)} · 最大 ${formatSummaryNumber(summary.max)} · 非空 ${summary.count.toLocaleString()} 条`,
+      title: `${kind} ${value} · 最小 ${formatSummaryValue(summary.min, "raw")} · 最大 ${formatSummaryValue(summary.max, "raw")} · 非空 ${summary.count.toLocaleString()} 条`,
     };
   });
 });
@@ -337,6 +325,9 @@ const summaryCells = computed<SummaryCell[]>(() => {
 watch(
   () => props.result,
   () => {
+    querySequence += 1;
+    if (searchTimer) window.clearTimeout(searchTimer);
+    searchTimer = 0;
     search.value = "";
     sortColumn.value = "";
     sortDirection.value = "";
@@ -344,23 +335,21 @@ watch(
     filtersOpen.value = false;
     columnsOpen.value = false;
     freezeOpen.value = false;
+    settingsOpen.value = false;
     exportOpen.value = false;
     exportError.value = "";
+    queryError.value = "";
+    filtering.value = false;
+    tableResult.value = { ...props.result };
+    headerFilterColumn.value = "";
+    headerFilterAnchor.value = null;
     visibleColumnNames.value = new Set(props.result.columns);
     frozenColumnCount.value = 0;
     columnWidths.value = {};
-    summaryInWan.value = false;
-    page.value = 1;
+    page.value = props.result.page ?? 1;
+    pageSize.value = props.result.pageSize ?? 50;
   },
   { immediate: true },
-);
-
-watch(
-  [search, filters, sortColumn, sortDirection, pageSize],
-  () => {
-    page.value = 1;
-  },
-  { deep: true },
 );
 
 watch(
@@ -399,36 +388,88 @@ watch(totalPages, (maximum) => {
   if (page.value > maximum) page.value = maximum;
 });
 
+async function requestTableQuery() {
+  const resultId = tableResult.value.resultId;
+  if (!resultId) {
+    queryError.value = "查询结果缺少结果标识，请重新执行查询。";
+    return;
+  }
+  const sequence = ++querySequence;
+  filtering.value = true;
+  queryError.value = "";
+  try {
+    const response = await fetch(
+      `/api/v1/shares/${encodeURIComponent(props.shareId)}/query-results/${encodeURIComponent(resultId)}/query`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          page: page.value,
+          pageSize: pageSize.value,
+          search: search.value,
+          sort:
+            sortColumn.value && sortDirection.value
+              ? [{ column: sortColumn.value, direction: sortDirection.value }]
+              : [],
+          filters: normalizeFilters(filters.value).map((filter) => ({
+            column: filter.column,
+            operator: filter.operator,
+            value: filter.value,
+          })),
+        }),
+      },
+    );
+    if (response.status === 401) {
+      let message = "分享会话已失效，请重新打开完整分享链接。";
+      try {
+        const body = (await response.json()) as { error?: string };
+        if (body.error) message = body.error;
+      } catch {
+        // Keep the default session message.
+      }
+      emit("session-error", message);
+      return;
+    }
+    if (!response.ok) {
+      let message = `筛选失败（${response.status}）`;
+      try {
+        const body = (await response.json()) as { error?: string };
+        if (body.error) message = body.error;
+      } catch {
+        // Keep the HTTP status message.
+      }
+      throw new Error(message);
+    }
+    const data = (await response.json()) as QueryFilterResponse;
+    if (sequence !== querySequence) return;
+    const names = data.columns.map((column) => column.name);
+    tableResult.value = {
+      ...tableResult.value,
+      columns: names,
+      columnMetadata: data.columns,
+      rows: data.rows,
+      summary: data.summary,
+      total: data.total,
+      page: data.page,
+      pageSize: data.pageSize,
+    };
+    page.value = data.page;
+    pageSize.value = data.pageSize;
+  } catch (caught) {
+    if (sequence !== querySequence) return;
+    queryError.value =
+      caught instanceof Error ? caught.message : "筛选失败，请稍后重试";
+  } finally {
+    if (sequence === querySequence) filtering.value = false;
+  }
+}
+
 function isAverageColumn(columnName: string): boolean {
   return (
     RATE_COLUMN_PATTERN.test(columnName) ||
     AVERAGE_COLUMN_PATTERN.test(columnName)
   );
-}
-
-function numericCellValue(value: unknown): number | null {
-  if (typeof value === "number") {
-    return Number.isFinite(value) ? value : null;
-  }
-  if (typeof value !== "string") return null;
-  const normalized = value.replace(/,/g, "").replace(/%/g, "").trim();
-  if (!normalized) return null;
-  const numericValue = Number(normalized);
-  return Number.isFinite(numericValue) ? numericValue : null;
-}
-
-function formatSummaryNumber(value: unknown): string {
-  if (value === null || value === undefined || value === "") return "—";
-  const numericValue = typeof value === "number" ? value : Number(value);
-  if (!Number.isFinite(numericValue)) return String(value);
-  return numberFormatter.format(numericValue);
-}
-
-function formatSummaryInWan(value: unknown): string {
-  if (value === null || value === undefined || value === "") return "—";
-  const numericValue = typeof value === "number" ? value : Number(value);
-  if (!Number.isFinite(numericValue)) return String(value);
-  return wanFormatter.format(numericValue / 10000);
 }
 
 function formatCell(value: unknown): string {
@@ -452,73 +493,36 @@ function formatCell(value: unknown): string {
 function cellWarning(
   columnName: string,
   value: unknown,
-): "high" | "negative" | null {
-  const numericValue = numericCellValue(value);
-  if (numericValue === null) return null;
-  if (RATE_COLUMN_PATTERN.test(columnName) && numericValue > 100) {
-    return "high";
-  }
-  if (numericValue < 0) return "negative";
-  return null;
+): "percentageAbove100" | "negative" | null {
+  return detectCellHighlight(columnName, value);
 }
 
 function cellWarningClass(columnName: string, value: unknown): string {
   const warning = cellWarning(columnName, value);
-  if (warning === "high") return "warning-high";
-  if (warning === "negative") return "warning-negative";
+  if (
+    warning === "percentageAbove100" &&
+    isCellHighlightEnabled(displaySettings.value, warning)
+  ) {
+    return "warning-high";
+  }
+  if (
+    warning === "negative" &&
+    isCellHighlightEnabled(displaySettings.value, warning)
+  ) {
+    return "warning-negative";
+  }
   return "";
 }
 
 function cellTitle(columnName: string, value: unknown): string {
   const warning = cellWarning(columnName, value);
-  if (warning === "high") {
+  if (warning === "percentageAbove100") {
     return `${columnName} 超过 100%：${formatCell(value)}`;
   }
   if (warning === "negative") {
     return `${columnName} 为负数：${formatCell(value)}`;
   }
   return formatCell(value);
-}
-
-function matchesFilter(value: unknown, filter: FilterRow): boolean {
-  if (filter.operator === "is_null") {
-    return value === null || value === undefined;
-  }
-  if (filter.operator === "not_null") {
-    return value !== null && value !== undefined;
-  }
-  if (filter.value === "") return true;
-  const actual = formatCell(value).toLocaleLowerCase();
-  const expected = filter.value.toLocaleLowerCase();
-  if (filter.operator === "contains") return actual.includes(expected);
-  const left = numericCellValue(value);
-  const right = numericCellValue(filter.value);
-  const equal =
-    left !== null && right !== null ? left === right : actual === expected;
-  switch (filter.operator) {
-    case "eq":
-      return equal;
-    case "neq":
-      return !equal;
-    case "gt":
-      return left !== null && right !== null
-        ? left > right
-        : actual.localeCompare(expected) > 0;
-    case "gte":
-      return left !== null && right !== null
-        ? left >= right
-        : actual.localeCompare(expected) >= 0;
-    case "lt":
-      return left !== null && right !== null
-        ? left < right
-        : actual.localeCompare(expected) < 0;
-    case "lte":
-      return left !== null && right !== null
-        ? left <= right
-        : actual.localeCompare(expected) <= 0;
-    default:
-      return true;
-  }
 }
 
 function sortMark(columnName: string): string {
@@ -536,41 +540,98 @@ function toggleSort(columnName: string) {
     sortColumn.value = "";
     sortDirection.value = "";
   }
+  page.value = 1;
+  void requestTableQuery();
 }
 
 function addFilter() {
+  const firstColumn = allColumns.value[0];
   filters.value.push({
     key: nextFilterKey++,
-    column: allColumns.value[0]?.name ?? "",
-    operator: "contains",
+    column: firstColumn?.name ?? "",
+    operator: defaultFilterOperator(firstColumn?.type ?? ""),
     value: "",
   });
 }
 
 function toggleFilters() {
   filtersOpen.value = !filtersOpen.value;
+  headerFilterColumn.value = "";
+  headerFilterAnchor.value = null;
   if (filtersOpen.value) {
     columnsOpen.value = false;
     freezeOpen.value = false;
+    settingsOpen.value = false;
     exportOpen.value = false;
     if (filters.value.length === 0) addFilter();
   }
 }
 
+function columnFilterCount(columnName: string): number {
+  return filters.value.filter(
+    (filter) => filter.column === columnName && isCompleteFilter(filter),
+  ).length;
+}
+
+function openColumnFilter(event: MouseEvent, columnName: string) {
+  const target = event.currentTarget;
+  if (!(target instanceof HTMLElement)) return;
+  const bounds = target.getBoundingClientRect();
+  filtersOpen.value = false;
+  columnsOpen.value = false;
+  freezeOpen.value = false;
+  settingsOpen.value = false;
+  exportOpen.value = false;
+  headerFilterColumn.value = columnName;
+  headerFilterAnchor.value = {
+    left: bounds.left,
+    top: bounds.top,
+    right: bounds.right,
+    bottom: bounds.bottom,
+  };
+}
+
+function closeColumnFilter() {
+  headerFilterColumn.value = "";
+  headerFilterAnchor.value = null;
+}
+
+function applyColumnFilters(next: FilterRow[]) {
+  filters.value = next.map((filter) => ({
+    ...filter,
+    key: nextFilterKey++,
+  }));
+  closeColumnFilter();
+  page.value = 1;
+  void requestTableQuery();
+}
+
+function applyFilters() {
+  page.value = 1;
+  void requestTableQuery();
+}
+
 function removeFilter(index: number) {
   filters.value.splice(index, 1);
-  if (filters.value.length === 0) filtersOpen.value = false;
+  if (filters.value.length === 0) {
+    filtersOpen.value = false;
+    page.value = 1;
+    void requestTableQuery();
+  }
 }
 
 function clearFilters() {
   filters.value = [];
   filtersOpen.value = false;
+  page.value = 1;
+  void requestTableQuery();
 }
 
 function toggleColumnsMenu() {
   columnsOpen.value = !columnsOpen.value;
   if (columnsOpen.value) {
     freezeOpen.value = false;
+    settingsOpen.value = false;
     exportOpen.value = false;
   }
 }
@@ -578,7 +639,6 @@ function toggleColumnsMenu() {
 function toggleColumn(name: string) {
   const next = new Set(visibleColumnNames.value);
   if (next.has(name)) {
-    if (next.size <= 1) return;
     next.delete(name);
   } else {
     next.add(name);
@@ -598,10 +658,28 @@ function showAllColumns() {
   );
 }
 
+function clearAllColumns() {
+  visibleColumnNames.value = new Set();
+  frozenColumnCount.value = 0;
+}
+
+function invertColumns() {
+  visibleColumnNames.value = new Set(
+    allColumns.value
+      .filter((column) => !visibleColumnNames.value.has(column.name))
+      .map((column) => column.name),
+  );
+  frozenColumnCount.value = Math.min(
+    frozenColumnCount.value,
+    maxFrozenColumns.value,
+  );
+}
+
 function toggleFreezeMenu() {
   freezeOpen.value = !freezeOpen.value;
   if (freezeOpen.value) {
     columnsOpen.value = false;
+    settingsOpen.value = false;
     exportOpen.value = false;
   }
 }
@@ -802,6 +880,7 @@ function closeToolbarMenus(event: PointerEvent) {
   if (target instanceof Element && target.closest(".toolbar-menu")) return;
   columnsOpen.value = false;
   freezeOpen.value = false;
+  settingsOpen.value = false;
   exportOpen.value = false;
 }
 
@@ -810,58 +889,67 @@ function toggleExportMenu() {
   if (exportOpen.value) {
     columnsOpen.value = false;
     freezeOpen.value = false;
+    settingsOpen.value = false;
   }
 }
 
-function toggleSummaryUnit() {
-  summaryInWan.value = !summaryInWan.value;
+function toggleSettingsMenu() {
+  settingsOpen.value = !settingsOpen.value;
+  if (settingsOpen.value) {
+    columnsOpen.value = false;
+    freezeOpen.value = false;
+    exportOpen.value = false;
+  }
+}
+
+function scheduleSearch() {
+  if (searchTimer) window.clearTimeout(searchTimer);
+  searchTimer = window.setTimeout(() => {
+    page.value = 1;
+    void requestTableQuery();
+  }, 320);
+}
+
+function changePageSize() {
+  page.value = 1;
+  void requestTableQuery();
 }
 
 function changePage(next: number) {
   page.value = Math.min(totalPages.value, Math.max(1, next));
+  void requestTableQuery();
 }
 
-function exportFileName(format: "csv" | "xlsx"): string {
-  const base = [props.shareName, props.label]
-    .map((value) => (value ?? "").trim())
-    .filter(Boolean)
-    .join("-")
-    .replace(/[\\/:*?"<>|\r\n\t]/g, "_")
-    .slice(0, 100);
-  const now = new Date();
-  const stamp = [
-    now.getFullYear(),
-    String(now.getMonth() + 1).padStart(2, "0"),
-    String(now.getDate()).padStart(2, "0"),
-    "-",
-    String(now.getHours()).padStart(2, "0"),
-    String(now.getMinutes()).padStart(2, "0"),
-    String(now.getSeconds()).padStart(2, "0"),
-  ].join("");
-  return `${base || "duckdb-share-export"}-${stamp}.${format}`;
-}
-
-async function exportFiltered(format: "csv" | "xlsx") {
+async function exportFiltered(format: "csv" | "xlsx" | "pdf") {
   if (exportBusy.value) return;
   exportBusy.value = format;
   exportOpen.value = false;
   exportError.value = "";
   try {
     const columns = visibleColumns.value.map((item) => item.column.name);
-    const rows = sortedRows.value.map(({ row }) =>
-      visibleColumns.value.map((item) => row[item.index] ?? null),
-    );
     const response = await fetch(
-      `/api/v1/shares/${encodeURIComponent(props.shareId)}/exports/table`,
+      `/api/v1/shares/${encodeURIComponent(props.shareId)}/query-results/${encodeURIComponent(tableResult.value.resultId)}/export`,
       {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           format,
-          label: props.label,
+          delivery: "ticket",
+          paperSize: format === "pdf" ? printLayout.paperSize : undefined,
+          orientation:
+            format === "pdf" ? printLayout.orientation : undefined,
+          search: search.value,
+          filters: normalizeFilters(filters.value).map((filter) => ({
+            column: filter.column,
+            operator: filter.operator,
+            value: filter.value,
+          })),
+          sort:
+            sortColumn.value && sortDirection.value
+              ? [{ column: sortColumn.value, direction: sortDirection.value }]
+              : [],
           columns,
-          rows,
         }),
       },
     );
@@ -886,19 +974,36 @@ async function exportFiltered(format: "csv" | "xlsx") {
       }
       throw new Error(message);
     }
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = exportFileName(format);
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const ticket = (await response.json()) as ExportTicketResponse;
+    downloadExportTicket(ticket);
   } catch (caught) {
     exportError.value = caught instanceof Error ? caught.message : "导出失败";
   } finally {
     exportBusy.value = "";
+  }
+}
+
+function printVisibleTable() {
+  exportOpen.value = false;
+  exportError.value = "";
+  try {
+    printTable({
+      title:
+        [props.shareName, props.label].filter(Boolean).join(" · ") ||
+        "查询结果",
+      subtitle: `筛选结果 ${totalRows.value.toLocaleString()} 行 · 当前打印第 ${tableResult.value.page} 页 · 显示 ${visibleColumns.value.length} 列`,
+      columns: visibleColumns.value.map((item) => item.column.name),
+      rows: tableResult.value.rows.map((row) =>
+        visibleColumns.value.map((item) => formatCell(row[item.index])),
+      ),
+      layout: {
+        paperSize: printLayout.paperSize,
+        orientation: printLayout.orientation,
+      },
+    });
+  } catch (caught) {
+    exportError.value =
+      caught instanceof Error ? caught.message : "无法打开打印预览";
   }
 }
 
@@ -907,6 +1012,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  if (searchTimer) window.clearTimeout(searchTimer);
   document.removeEventListener("pointerdown", closeToolbarMenus);
   activeColumnResizeCleanup?.();
 });
@@ -922,6 +1028,7 @@ onBeforeUnmount(() => {
           type="search"
           placeholder="搜索所有字段"
           maxlength="200"
+          @input="scheduleSearch"
         />
       </label>
       <button
@@ -953,17 +1060,13 @@ onBeforeUnmount(() => {
               <input
                 type="checkbox"
                 :checked="visibleColumnNames.has(column.name)"
-                :disabled="
-                  visibleColumnNames.has(column.name) &&
-                  visibleColumns.length <= 1
-                "
                 @change="toggleColumn(column.name)"
               />
               <span>{{ column.name }}</span>
               <small>{{ column.type }}</small>
             </label>
           </div>
-          <div class="popover-actions">
+          <div class="popover-actions column-actions">
             <button
               type="button"
               class="text-button"
@@ -971,6 +1074,22 @@ onBeforeUnmount(() => {
               @click="showAllColumns"
             >
               显示全部列
+            </button>
+            <button
+              type="button"
+              class="text-button"
+              :disabled="visibleColumns.length === 0"
+              @click="clearAllColumns"
+            >
+              取消全选
+            </button>
+            <button
+              type="button"
+              class="text-button"
+              :disabled="allColumns.length === 0"
+              @click="invertColumns"
+            >
+              反选
             </button>
           </div>
         </div>
@@ -1018,16 +1137,28 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
-      <button
-        type="button"
-        class="filter-toggle"
-        :class="{ active: summaryInWan }"
-        :aria-pressed="summaryInWan"
-        title="将汇总行中的合计值除以 10,000 显示；均值和其他数据不变"
-        @click="toggleSummaryUnit"
-      >
-        合计按万
-      </button>
+      <div class="toolbar-menu">
+        <button
+          type="button"
+          class="filter-toggle"
+          :class="{ active: settingsOpen || customSettingCount > 0 }"
+          aria-haspopup="dialog"
+          :aria-expanded="settingsOpen"
+          title="调整合计显示单位和数据颜色强调"
+          @click="toggleSettingsMenu"
+        >
+          设置
+          <span v-if="customSettingCount">{{ customSettingCount }}</span>
+        </button>
+        <div
+          v-if="settingsOpen"
+          class="toolbar-popover display-settings-popover"
+          role="dialog"
+          aria-label="显示设置"
+        >
+          <ShareDisplaySettingsPanel v-model="displaySettings" />
+        </div>
+      </div>
       <div class="toolbar-menu">
         <button
           type="button"
@@ -1042,17 +1173,20 @@ onBeforeUnmount(() => {
               ? "导出 CSV…"
               : exportBusy === "xlsx"
                 ? "导出 Excel…"
-                : "导出"
+                : exportBusy === "pdf"
+                  ? "生成 PDF…"
+                  : "导出"
           }}
         </button>
         <div v-if="exportOpen" class="toolbar-popover export-popover">
           <div class="popover-head">
             <strong>导出筛选数据</strong>
-            <span>{{ sortedRows.length.toLocaleString() }} 行</span>
+            <span>{{ totalRows.toLocaleString() }} 行</span>
           </div>
           <p class="popover-hint">
             按当前搜索、筛选和排序导出全部匹配数据，仅包含当前可见列。
           </p>
+          <ExportLayoutControls />
           <button
             type="button"
             class="export-option"
@@ -1071,11 +1205,29 @@ onBeforeUnmount(() => {
             <strong>Excel</strong>
             <small>.xlsx 工作簿，默认冻结表头</small>
           </button>
+          <button
+            type="button"
+            class="export-option"
+            :disabled="exportBusy !== ''"
+            @click="exportFiltered('pdf')"
+          >
+            <strong>PDF</strong>
+            <small>按所选纸张与方向自动分页</small>
+          </button>
+          <button
+            type="button"
+            class="export-option"
+            :disabled="busy || exportBusy !== ''"
+            @click="printVisibleTable"
+          >
+            <strong>快速打印</strong>
+            <small>按所选纸张与方向打开打印预览</small>
+          </button>
         </div>
       </div>
       <label class="page-size-control">
         每页
-        <select v-model.number="pageSize">
+        <select v-model.number="pageSize" @change="changePageSize">
           <option :value="20">20</option>
           <option :value="50">50</option>
           <option :value="100">100</option>
@@ -1093,21 +1245,19 @@ onBeforeUnmount(() => {
           </option>
         </select>
         <select v-model="filter.operator">
-          <option value="contains">包含</option>
-          <option value="eq">等于</option>
-          <option value="neq">不等于</option>
-          <option value="gt">大于</option>
-          <option value="gte">大于等于</option>
-          <option value="lt">小于</option>
-          <option value="lte">小于等于</option>
-          <option value="is_null">为空</option>
-          <option value="not_null">非空</option>
+          <option
+            v-for="operator in filterOperators"
+            :key="operator.value"
+            :value="operator.value"
+          >
+            {{ operator.label }}
+          </option>
         </select>
         <input
           v-model="filter.value"
-          :disabled="filter.operator === 'is_null' || filter.operator === 'not_null'"
+          :disabled="!filterValueRequired(filter.operator)"
           placeholder="筛选值"
-          @keydown.enter.prevent="page = 1"
+          @keydown.enter.prevent="applyFilters"
         />
         <button type="button" class="icon-button danger" @click="removeFilter(index)">×</button>
       </div>
@@ -1115,20 +1265,20 @@ onBeforeUnmount(() => {
         <button type="button" class="text-button" @click="addFilter">＋ 添加条件</button>
         <span class="filter-spacer"></span>
         <button type="button" class="text-button" @click="clearFilters">清空</button>
-        <button type="button" class="primary-button" @click="page = 1">应用</button>
+        <button type="button" class="primary-button" @click="applyFilters">应用</button>
       </div>
     </div>
 
-    <div v-if="exportError" class="query-error">
-      {{ exportError }}
+    <div v-if="exportError || queryError" class="query-error">
+      {{ exportError || queryError }}
     </div>
 
     <div
       ref="tableFrameRef"
       class="table-frame"
-      :class="{ loading: busy }"
+      :class="{ loading: busy || filtering }"
     >
-      <div v-if="busy" class="table-loading">
+      <div v-if="busy || filtering" class="table-loading">
         <div class="boot-spinner small"></div>
         正在查询…
       </div>
@@ -1153,15 +1303,39 @@ onBeforeUnmount(() => {
               }"
               :style="columnCellStyle(visibleIndex)"
             >
-              <button
-                type="button"
-                class="column-sort"
-                :title="`${item.column.name} · ${item.column.type}`"
-                @click="toggleSort(item.column.name)"
-              >
-                <strong>{{ item.column.name }}</strong>
-                <em>{{ sortMark(item.column.name) }}</em>
-              </button>
+              <div class="column-heading">
+                <button
+                  type="button"
+                  class="column-sort"
+                  :title="`${item.column.name} · ${item.column.type}`"
+                  @click="toggleSort(item.column.name)"
+                >
+                  <strong>{{ item.column.name }}</strong>
+                  <em>{{ sortMark(item.column.name) }}</em>
+                </button>
+                <button
+                  type="button"
+                  class="column-filter-trigger"
+                  :class="{
+                    active:
+                      headerFilterColumn === item.column.name ||
+                      columnFilterCount(item.column.name) > 0,
+                  }"
+                  :aria-label="`筛选列「${item.column.name}」`"
+                  :title="`筛选「${item.column.name}」`"
+                  @click.stop="openColumnFilter($event, item.column.name)"
+                >
+                  <svg viewBox="0 0 20 20" aria-hidden="true">
+                    <path
+                      d="M3 4h14l-5.4 6.2v4.3l-3.2 1.6v-5.9L3 4Z"
+                      fill="currentColor"
+                    />
+                  </svg>
+                  <span v-if="columnFilterCount(item.column.name)">
+                    {{ columnFilterCount(item.column.name) }}
+                  </span>
+                </button>
+              </div>
               <span
                 class="column-resizer"
                 :class="{ active: resizingColumn === item.column.name }"
@@ -1184,27 +1358,41 @@ onBeforeUnmount(() => {
           </tr>
         </thead>
         <tbody>
-          <tr v-for="{ row, originalIndex } in visibleRows" :key="originalIndex">
+          <template v-if="visibleColumns.length">
+            <tr v-for="(row, rowIndex) in visibleRows" :key="rowIndex">
+              <td
+                v-for="(item, visibleIndex) in visibleColumns"
+                :key="item.column.name"
+                :class="[
+                  cellWarningClass(item.column.name, row[item.index]),
+                  {
+                    null:
+                      row[item.index] === null || row[item.index] === undefined,
+                    frozen: isFrozenColumn(visibleIndex),
+                    'frozen-edge': isFrozenEdge(visibleIndex),
+                  },
+                ]"
+                :style="columnCellStyle(visibleIndex)"
+                :title="cellTitle(item.column.name, row[item.index])"
+              >
+                {{ formatCell(row[item.index]) }}
+              </td>
+            </tr>
+          </template>
+          <tr
+            v-if="visibleColumns.length === 0 || visibleRows.length === 0"
+          >
             <td
-              v-for="(item, visibleIndex) in visibleColumns"
-              :key="item.column.name"
-              :class="[
-                cellWarningClass(item.column.name, row[item.index]),
-                {
-                  null: row[item.index] === null || row[item.index] === undefined,
-                  frozen: isFrozenColumn(visibleIndex),
-                  'frozen-edge': isFrozenEdge(visibleIndex),
-                },
-              ]"
-              :style="columnCellStyle(visibleIndex)"
-              :title="cellTitle(item.column.name, row[item.index])"
+              :colspan="Math.max(1, visibleColumns.length)"
+              class="empty-cell"
             >
-              {{ formatCell(row[item.index]) }}
-            </td>
-          </tr>
-          <tr v-if="visibleRows.length === 0">
-            <td :colspan="visibleColumns.length" class="empty-cell">
-              没有符合条件的数据
+              {{
+                visibleColumns.length === 0
+                  ? "请先在“选择列”中勾选要显示的列"
+                  : tableResult.truncated
+                    ? "当前已返回结果中没有符合条件的数据"
+                    : "没有符合条件的数据"
+              }}
             </td>
           </tr>
         </tbody>
@@ -1238,25 +1426,38 @@ onBeforeUnmount(() => {
       <span class="table-range">
         <span>
           {{ rangeStart }}–{{ rangeEnd }} /
-          {{ sortedRows.length.toLocaleString() }}
+          {{ totalRows.toLocaleString() }}
         </span>
         <small class="column-resize-hint">
           拖动表头右缘调整列宽，双击自动适应
         </small>
       </span>
       <div class="pagination">
-        <button type="button" :disabled="page <= 1" @click="changePage(page - 1)">
+        <button
+          type="button"
+          :disabled="page <= 1 || filtering"
+          @click="changePage(page - 1)"
+        >
           上一页
         </button>
         <strong>{{ page }} / {{ totalPages }}</strong>
         <button
           type="button"
-          :disabled="page >= totalPages"
+          :disabled="page >= totalPages || filtering"
           @click="changePage(page + 1)"
         >
           下一页
         </button>
       </div>
     </footer>
+    <ColumnFilterPopover
+      v-if="headerFilterColumn && headerFilterAnchor"
+      :columns="allColumns"
+      :model-value="filters"
+      :active-column="headerFilterColumn"
+      :anchor="headerFilterAnchor"
+      @apply="applyColumnFilters"
+      @close="closeColumnFilter"
+    />
   </div>
 </template>

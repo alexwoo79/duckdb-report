@@ -50,6 +50,8 @@ export function ListSheets(arg1:string):Promise<Array<string>>;
 
 export function LoadDataCatalog():Promise<model.DataCatalog>;
 
+export function LoadDistinctColumnValues(arg1:string):Promise<Array<string>>;
+
 export function LoadERDiagramInfo(arg1:model.TableRef):Promise<model.ERDiagramInfo>;
 
 export function LoadSQLCompletions():Promise<model.SQLCompletionCatalog>;

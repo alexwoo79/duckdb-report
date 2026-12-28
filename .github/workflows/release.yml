@@ -34,6 +34,7 @@ jobs:
     env:
       CGO_ENABLED: 1
       GOTOOLCHAIN: go1.26.0
+      BUILD_LDFLAGS: -s -w -X github.com/alexwoo79/duckdb-report/internal/version.Channel=${{ startsWith(github.ref, 'refs/tags/v') && 'official' || 'dev' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -86,18 +87,18 @@ jobs:
         run: npm ci
       - name: Build Windows CLI
         if: runner.os == 'Windows'
-        run: go build -trimpath -ldflags="-s -w" -o build/bin/duckdb-report-cli.exe ./cmd/duckdb-report-cli
+        run: go build -trimpath -ldflags="$env:BUILD_LDFLAGS" -o build/bin/duckdb-report-cli.exe ./cmd/duckdb-report-cli
       - name: Build Linux CLI
         if: runner.os == 'Linux'
-        run: go build -trimpath -ldflags="-s -w" -o build/bin/duckdb-report-cli ./cmd/duckdb-report-cli
+        run: go build -trimpath -ldflags="$BUILD_LDFLAGS" -o build/bin/duckdb-report-cli ./cmd/duckdb-report-cli
       - name: Build macOS app
         if: runner.os == 'macOS'
         env:
           CGO_LDFLAGS: -mmacosx-version-min=13.0
-        run: wails build -platform darwin/universal -trimpath -ldflags="-s -w"
+        run: wails build -platform darwin/universal -trimpath -ldflags="$BUILD_LDFLAGS"
       - name: Build Windows app
         if: runner.os == 'Windows'
-        run: wails build -platform windows/amd64 -nsis -installscope user -webview2 download -trimpath -ldflags="-s -w"
+        run: wails build -platform windows/amd64 -nsis -installscope user -webview2 download -trimpath -ldflags="$env:BUILD_LDFLAGS"
       - name: Verify Windows installer
         if: runner.os == 'Windows'
         shell: pwsh
@@ -108,7 +109,7 @@ jobs:
           }
       - name: Build Linux app
         if: runner.os == 'Linux'
-        run: wails build -platform linux/amd64 -tags webkit2_41 -trimpath -ldflags="-s -w"
+        run: wails build -platform linux/amd64 -tags webkit2_41 -trimpath -ldflags="$BUILD_LDFLAGS"
       - name: Set package version
         shell: bash
         run: |
