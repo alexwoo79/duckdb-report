@@ -83,6 +83,43 @@ func TestBuildTablePDFValidatesRows(t *testing.T) {
 	); err == nil {
 		t.Fatal("PDF export accepted a row with the wrong column count")
 	}
+	if _, err := buildTablePDFWithLayoutAndSummary(
+		"share",
+		"label",
+		[]string{"a", "b"},
+		nil,
+		defaultPDFPageLayout(),
+		[]string{"summary"},
+	); err == nil {
+		t.Fatal("PDF export accepted a summary row with the wrong column count")
+	}
+}
+
+func TestRenderTablePDFWithFontDrawsSummaryRow(t *testing.T) {
+	t.Parallel()
+	data, err := renderTablePDFWithFont(
+		pdfTableRenderOptions{
+			shareName:    "Contract Share",
+			label:        "Contract Detail",
+			generatedAt:  time.Date(2026, 12, 28, 10, 30, 0, 0, time.UTC),
+			columns:      []string{"Customer", "Amount"},
+			rows:         [][]string{{"Alice", "125.5"}},
+			summary:      []string{"汇总 · 非空 1", "合计 125.5"},
+			pageWidth:    pdfPageWidth,
+			pageHeight:   pdfPageHeight,
+			marginX:      pdfMarginX,
+			firstTableY:  pdfFirstTableTop,
+			nextTableY:   pdfNextTableTop,
+			tableBottomY: pdfTableBottom,
+		},
+		goregular.TTF,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(data, []byte("%PDF-")) {
+		t.Fatalf("PDF header = %q", data[:min(len(data), 8)])
+	}
 }
 
 func TestNormalizePDFPageLayout(t *testing.T) {

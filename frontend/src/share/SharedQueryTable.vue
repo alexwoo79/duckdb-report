@@ -24,6 +24,7 @@ import {
   detectCellHighlight,
   formatSummaryValue,
   isCellHighlightEnabled,
+  printableSummaryRow,
   summaryDisplayUnit,
 } from "./displaySettings";
 
@@ -939,6 +940,12 @@ async function exportFiltered(format: "csv" | "xlsx" | "pdf") {
           paperSize: format === "pdf" ? printLayout.paperSize : undefined,
           orientation:
             format === "pdf" ? printLayout.orientation : undefined,
+          includeSummary:
+            format !== "csv" && displaySettings.value.exportSummaryRow,
+          summaryUnit:
+            format !== "csv" && displaySettings.value.exportSummaryRow
+              ? displaySettings.value.summaryUnit
+              : undefined,
           search: search.value,
           filters: normalizeFilters(filters.value).map((filter) => ({
             column: filter.column,
@@ -996,6 +1003,9 @@ function printVisibleTable() {
       rows: tableResult.value.rows.map((row) =>
         visibleColumns.value.map((item) => formatCell(row[item.index])),
       ),
+      summaryRow: displaySettings.value.exportSummaryRow
+        ? printableSummaryRow(summaryCells.value)
+        : undefined,
       layout: {
         paperSize: printLayout.paperSize,
         orientation: printLayout.orientation,
@@ -1144,7 +1154,7 @@ onBeforeUnmount(() => {
           :class="{ active: settingsOpen || customSettingCount > 0 }"
           aria-haspopup="dialog"
           :aria-expanded="settingsOpen"
-          title="调整合计显示单位和数据颜色强调"
+          title="调整合计显示单位、导出汇总行和数据颜色强调"
           @click="toggleSettingsMenu"
         >
           设置

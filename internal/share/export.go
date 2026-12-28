@@ -30,20 +30,23 @@ var (
 )
 
 type exportRequest struct {
-	Format      string        `json:"format"`
-	Delivery    string        `json:"delivery"`
-	Search      string        `json:"search"`
-	Sort        []querySort   `json:"sort"`
-	Filters     []queryFilter `json:"filters"`
-	Columns     []string      `json:"columns"`
-	PaperSize   string        `json:"paperSize,omitempty"`
-	Orientation string        `json:"orientation,omitempty"`
+	Format         string        `json:"format"`
+	Delivery       string        `json:"delivery"`
+	Search         string        `json:"search"`
+	Sort           []querySort   `json:"sort"`
+	Filters        []queryFilter `json:"filters"`
+	Columns        []string      `json:"columns"`
+	PaperSize      string        `json:"paperSize,omitempty"`
+	Orientation    string        `json:"orientation,omitempty"`
+	IncludeSummary bool          `json:"includeSummary,omitempty"`
+	SummaryUnit    string        `json:"summaryUnit,omitempty"`
 }
 
 type exportSelection struct {
 	shareName    string
 	datasetLabel string
 	columns      []model.ShareColumn
+	summary      *exportSummary
 }
 
 type exportStreamer func(
@@ -194,7 +197,11 @@ func (m *Manager) handleDatasetExport(c *gin.Context) {
 		func(selection exportSelection, rows *sql.Rows) error {
 			selected = selection
 			var buildErr error
-			workbook, buildErr = buildExportWorkbook(selection.columns, rows)
+			workbook, buildErr = buildExportWorkbook(
+				selection.columns,
+				rows,
+				selection.summary,
+			)
 			return buildErr
 		},
 	)
@@ -314,9 +321,35 @@ func streamPreparedDatasetExport(
 		return err
 	}
 	var total int64
-	countSQL := "SELECT COUNT(*) FROM " + scope.tableAlias + scope.where
-	if err := db.QueryRowContext(ctx, countSQL, scope.args...).Scan(&total); err != nil {
-		return fmt.Errorf("统计导出数据: %w", err)
+	var summary *exportSummary
+	if request.IncludeSummary {
+		unit, unitErr := normalizeExportSummaryUnit(request.SummaryUnit)
+		if unitErr != nil {
+			return fmt.Errorf("%w: %v", errExportInvalid, unitErr)
+		}
+		aggregateParts, summaryColumns := buildColumnSummarySelect(
+			scope.tableAlias,
+			columns,
+		)
+		aggregateSQL := "SELECT " + strings.Join(aggregateParts, ", ") +
+			" FROM " + scope.tableAlias + scope.where
+		var summaries []columnSummary
+		total, summaries, err = queryColumnSummaries(
+			ctx,
+			db,
+			aggregateSQL,
+			scope.args,
+			summaryColumns,
+		)
+		if err != nil {
+			return fmt.Errorf("统计导出汇总行: %w", err)
+		}
+		summary = buildExportSummary(total, columns, summaries, unit)
+	} else {
+		countSQL := "SELECT COUNT(*) FROM " + scope.tableAlias + scope.where
+		if err := db.QueryRowContext(ctx, countSQL, scope.args...).Scan(&total); err != nil {
+			return fmt.Errorf("统计导出数据: %w", err)
+		}
 	}
 	if total > maxExportRows {
 		return fmt.Errorf(
@@ -345,6 +378,7 @@ func streamPreparedDatasetExport(
 		shareName:    shareName,
 		datasetLabel: dataset.Label,
 		columns:      columns,
+		summary:      summary,
 	}, rows)
 }
 
@@ -379,6 +413,7 @@ func selectExportColumns(
 func buildExportWorkbook(
 	columns []model.ShareColumn,
 	rows *sql.Rows,
+	summary *exportSummary,
 ) (*excelize.File, error) {
 	file := excelize.NewFile()
 	closeOnError := func(err error) (*excelize.File, error) {
@@ -433,6 +468,32 @@ func buildExportWorkbook(
 	); err != nil {
 		return closeOnError(fmt.Errorf("写入 Excel 表头: %w", err))
 	}
+	var summaryStyle int
+	if summary != nil {
+		summaryStyle, err = file.NewStyle(&excelize.Style{
+			Font: &excelize.Font{
+				Bold:  true,
+				Color: "18242B",
+			},
+			Fill: excelize.Fill{
+				Type:    "pattern",
+				Pattern: 1,
+				Color:   []string{"#EEF3F6"},
+			},
+			Alignment: &excelize.Alignment{
+				Vertical: "center",
+				WrapText: true,
+			},
+			Border: []excelize.Border{{
+				Type:  "top",
+				Color: "8FA2AC",
+				Style: 1,
+			}},
+		})
+		if err != nil {
+			return closeOnError(fmt.Errorf("创建 Excel 汇总行样式: %w", err))
+		}
+	}
 	rawValues := make([]any, len(columns))
 	destinations := make([]any, len(columns))
 	for index := range rawValues {
@@ -458,6 +519,24 @@ func buildExportWorkbook(
 	}
 	if err := rows.Err(); err != nil {
 		return closeOnError(fmt.Errorf("遍历 Excel 导出数据: %w", err))
+	}
+	if summary != nil {
+		formatted := summary.formattedRow()
+		record := make([]any, len(formatted))
+		for index, value := range formatted {
+			record[index] = value
+		}
+		cell, err := excelize.CoordinatesToCellName(1, rowIndex)
+		if err != nil {
+			return closeOnError(err)
+		}
+		if err := stream.SetRow(
+			cell,
+			record,
+			excelize.RowOpts{StyleID: summaryStyle, Height: 32},
+		); err != nil {
+			return closeOnError(fmt.Errorf("写入 Excel 汇总行: %w", err))
+		}
 	}
 	if err := stream.Flush(); err != nil {
 		return closeOnError(fmt.Errorf("保存 Excel 数据: %w", err))

@@ -167,7 +167,11 @@ func (m *Manager) buildSharedExportArtifact(
 			func(selection exportSelection, rows *sql.Rows) error {
 				selected = selection
 				var buildErr error
-				workbook, buildErr = buildExportWorkbook(selection.columns, rows)
+				workbook, buildErr = buildExportWorkbook(
+					selection.columns,
+					rows,
+					selection.summary,
+				)
 				return buildErr
 			},
 		)

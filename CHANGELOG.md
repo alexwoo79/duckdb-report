@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Add an optional shared-page setting to append summary rows to Excel and PDF
+  exports as well as quick print output. Totals follow the selected display
+  unit and omit redundant non-empty counts.
+
 ## v3.1.1 - 2026-12-27
 
 ### Added

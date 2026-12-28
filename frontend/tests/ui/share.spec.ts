@@ -395,6 +395,9 @@ test("share display settings control summary units and cell colors", async ({
   await expect(
     settings.getByRole("switch", { name: "百分比超过 100% 颜色显示" }),
   ).toHaveAttribute("aria-checked", "true");
+  await expect(
+    settings.getByRole("switch", { name: "导出汇总行数据" }),
+  ).toHaveAttribute("aria-checked", "false");
 
   await settings
     .getByRole("radio", { name: "亿", exact: true })
@@ -433,9 +436,130 @@ test("share display settings control summary units and cell colors", async ({
   ).toHaveAttribute("aria-checked", "true");
 });
 
+test("share settings include the summary row in Excel and quick print", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    window.print = () => undefined;
+  });
+  await installDisplaySettingsShareMock(page);
+
+  const exportPayloads: Array<{
+    includeSummary?: boolean;
+    summaryUnit?: string;
+  }> = [];
+  await page.route(
+    "**/api/v1/shares/display-settings-share/datasets/metrics/export",
+    async (route) => {
+      exportPayloads.push(
+        route.request().postDataJSON() as {
+          includeSummary?: boolean;
+          summaryUnit?: string;
+        },
+      );
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          url: "/api/v1/shares/display-settings-share/exports/summary-ticket",
+          filename: "指标表.xlsx",
+        }),
+      });
+    },
+  );
+  await page.route(
+    "**/api/v1/shares/display-settings-share/exports/summary-ticket",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        headers: {
+          "Content-Type":
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "Content-Disposition": 'attachment; filename="metrics.xlsx"',
+        },
+        body: "PK",
+      });
+    },
+  );
+
+  await page.goto(
+    "http://127.0.0.1:4173/s/display-settings-share#dataset=metrics",
+  );
+  await expect(page.locator(".table-frame table")).toBeVisible();
+
+  const exportButton = page
+    .locator(".query-bar .toolbar-menu")
+    .filter({ hasText: /^导出$/ })
+    .locator(".filter-toggle");
+  const settingsButton = page
+    .locator(".query-bar .filter-toggle")
+    .filter({ hasText: "设置" });
+
+  const firstDownload = page.waitForEvent("download");
+  await exportButton.click();
+  await page
+    .locator(".export-popover")
+    .getByRole("button", { name: /Excel \.xlsx/ })
+    .click();
+  await firstDownload;
+  expect(exportPayloads.at(-1)?.includeSummary).toBe(false);
+
+  await settingsButton.click();
+  const settings = page.locator(".display-settings-popover");
+  const summarySwitch = settings.getByRole("switch", {
+    name: "导出汇总行数据",
+  });
+  await summarySwitch.click();
+  await expect(summarySwitch).toHaveAttribute("aria-checked", "true");
+  await settings.getByRole("radio", { name: "亿", exact: true }).click();
+  await expect(settingsButton).toContainText("2");
+
+  const secondDownload = page.waitForEvent("download");
+  await exportButton.click();
+  await page
+    .locator(".export-popover")
+    .getByRole("button", { name: /Excel \.xlsx/ })
+    .click();
+  await secondDownload;
+  expect(exportPayloads.at(-1)?.includeSummary).toBe(true);
+  expect(exportPayloads.at(-1)?.summaryUnit).toBe("yi");
+
+  await exportButton.click();
+  await page
+    .locator(".export-popover")
+    .getByRole("button", { name: /快速打印/ })
+    .click();
+  const printSummary = page.locator(
+    ".share-print-table tbody.share-print-summary",
+  );
+  await expect(printSummary).toHaveCount(1);
+  await expect(printSummary).toContainText("汇总 · 非空 2");
+  const printAmountSummary = printSummary.locator("td").nth(1);
+  await expect(printAmountSummary).toHaveText("合计（亿） 1.23");
+  await expect(printAmountSummary).not.toContainText("非空");
+  const printRateSummary = printSummary.locator("td").nth(2);
+  await expect(printRateSummary).toHaveText("均值 100.25");
+  await expect(printRateSummary).not.toContainText("非空");
+
+  await settingsButton.click();
+  await page
+    .locator(".display-settings-popover")
+    .getByRole("switch", { name: "导出汇总行数据" })
+    .click();
+  await exportButton.click();
+  await page
+    .locator(".export-popover")
+    .getByRole("button", { name: /快速打印/ })
+    .click();
+  await expect(printSummary).toHaveCount(0);
+});
+
 test("parameter query result table reuses display settings", async ({
   page,
 }) => {
+  await page.addInitScript(() => {
+    window.print = () => undefined;
+  });
   await installDisplaySettingsShareMock(page);
   await page.goto(
     "http://127.0.0.1:4173/s/display-settings-share#query=metrics-query",
@@ -466,6 +590,31 @@ test("parameter query result table reuses display settings", async ({
     .getByRole("switch", { name: "负数颜色显示" })
     .click();
   await expect(negativeCell).not.toHaveClass(/warning-negative/);
+
+  const summarySwitch = settings.getByRole("switch", {
+    name: "导出汇总行数据",
+  });
+  await expect(summarySwitch).toHaveAttribute("aria-checked", "false");
+  await summarySwitch.click();
+  await expect(summarySwitch).toHaveAttribute("aria-checked", "true");
+
+  const exportButton = shell
+    .locator(".toolbar-menu")
+    .last()
+    .locator(".filter-toggle");
+  await exportButton.click();
+  await shell
+    .locator(".export-popover")
+    .getByRole("button", { name: /快速打印/ })
+    .click();
+  const printSummary = page.locator(
+    ".share-print-table tbody.share-print-summary",
+  );
+  await expect(printSummary).toContainText("汇总 · 非空 2");
+  const printAmountSummary = printSummary.locator("td").nth(1);
+  await expect(printAmountSummary).toHaveText("合计（万） 12,340.68");
+  await expect(printAmountSummary).not.toContainText("非空");
+  await expect(printSummary.locator("td").nth(2)).toHaveText("均值 100.25");
 });
 
 test("share table column menu supports invert and clear all", async ({
