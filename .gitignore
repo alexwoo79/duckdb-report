@@ -9,6 +9,10 @@ frontend/test-results
 /report.html
 /dist
 /coverage.out
+/Rplots.pdf
+/example/workspace.format.json
+/skill.zip
+/skill/*.zip
 *.log
 .DS_Store
 *.duckdb
