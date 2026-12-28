@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -37,11 +38,112 @@ type queryExportFormat struct {
 	write       func(io.Writer, model.QueryResult) error
 }
 
-const maxERDiagramExportBytes = 128 << 20
+const (
+	maxERDiagramExportBytes = 128 << 20
+	maxShareQRCodeBytes     = 8 << 20
+)
+
+var pngSignature = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
 
 type erDiagramExportFormat struct {
 	extension   string
 	displayName string
+}
+
+// SaveShareQRCode decodes a base64-encoded PNG, prompts for a destination,
+// and writes the QR code there. It returns an empty path when the dialog is
+// canceled.
+func (a *App) SaveShareQRCode(filename, contentBase64 string) (string, error) {
+	if a.initErr != nil {
+		return "", a.initErr
+	}
+	defaultFilename := parseShareQRCodeFilename(filename)
+	data, err := decodeShareQRCode(contentBase64)
+	if err != nil {
+		return "", err
+	}
+	saveFileDialog := a.saveFileDialog
+	if saveFileDialog == nil {
+		saveFileDialog = runtime.SaveFileDialog
+	}
+	destination, err := saveFileDialog(a.ctx, runtime.SaveDialogOptions{
+		Title:           "保存分享二维码",
+		DefaultFilename: defaultFilename,
+		Filters: []runtime.FileFilter{
+			{DisplayName: "PNG 图片", Pattern: "*.png"},
+		},
+	})
+	if err != nil {
+		return "", fmt.Errorf("choose share QR code destination: %w", err)
+	}
+	if destination == "" {
+		return "", nil
+	}
+	if !strings.EqualFold(filepath.Ext(destination), ".png") {
+		destination += ".png"
+	}
+	if err := os.WriteFile(destination, data, 0o644); err != nil {
+		return "", fmt.Errorf("write share QR code: %w", err)
+	}
+	return destination, nil
+}
+
+func parseShareQRCodeFilename(raw string) string {
+	name := strings.TrimSpace(filepath.Base(strings.ReplaceAll(raw, "\\", "/")))
+	name = strings.Map(func(value rune) rune {
+		if value < 32 || strings.ContainsRune(`<>:"/\|?*`, value) {
+			return '_'
+		}
+		return value
+	}, name)
+	name = strings.Trim(name, ". ")
+	if name == "" {
+		name = "share-分享二维码.png"
+	}
+	extension := filepath.Ext(name)
+	if extension == "" {
+		name += ".png"
+	} else if !strings.EqualFold(extension, ".png") {
+		name = strings.TrimSuffix(name, extension) + ".png"
+	}
+	base := strings.TrimSuffix(name, filepath.Ext(name))
+	if runes := []rune(base); len(runes) > 100 {
+		base = string(runes[:100])
+	}
+	if strings.TrimSpace(base) == "" {
+		base = "share-分享二维码"
+	}
+	return base + ".png"
+}
+
+func decodeShareQRCode(contentBase64 string) ([]byte, error) {
+	payload := strings.TrimSpace(contentBase64)
+	if payload == "" {
+		return nil, errors.New("share QR code is empty")
+	}
+	if int64(len(payload)) > (maxShareQRCodeBytes*4)/3+8 {
+		return nil, fmt.Errorf(
+			"share QR code exceeds %d bytes",
+			maxShareQRCodeBytes,
+		)
+	}
+	data, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		return nil, fmt.Errorf("decode share QR code: %w", err)
+	}
+	if len(data) == 0 {
+		return nil, errors.New("share QR code is empty")
+	}
+	if len(data) > maxShareQRCodeBytes {
+		return nil, fmt.Errorf(
+			"share QR code exceeds %d bytes",
+			maxShareQRCodeBytes,
+		)
+	}
+	if !bytes.HasPrefix(data, pngSignature) {
+		return nil, errors.New("share QR code is not a PNG image")
+	}
+	return data, nil
 }
 
 // SaveERDiagram decodes a base64-encoded SVG or PNG diagram, prompts for a

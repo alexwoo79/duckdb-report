@@ -556,6 +556,7 @@ export interface Backend {
   ExportQueryCSV(result: QueryResult): Promise<string>;
   ExportQueryParquet(result: QueryResult): Promise<string>;
   SaveERDiagram(filename: string, contentBase64: string): Promise<string>;
+  SaveShareQRCode(filename: string, contentBase64: string): Promise<string>;
   OpenOutput(runId: string, format: "html" | "pdf"): Promise<void>;
   SaveOutput(runId: string, format: "html" | "pdf"): Promise<string>;
   SaveSettings(settings: AppSettings): Promise<SettingsInfo>;

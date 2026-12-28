@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from "vue";
 import qrcode from "qrcode-generator";
+import { backend, errorMessage } from "../api";
+import type { Backend } from "../types";
 
 const props = defineProps<{
   url: string;
@@ -14,6 +16,7 @@ const emit = defineEmits<{
 const canvas = ref<HTMLCanvasElement | null>(null);
 const qrImageUrl = ref("");
 const copyBusy = ref(false);
+const downloadBusy = ref(false);
 let renderSequence = 0;
 
 function safeFilename(value: string): string {
@@ -142,24 +145,51 @@ async function copyQrCode() {
 }
 
 async function downloadQrCode() {
+  if (downloadBusy.value) return;
+  downloadBusy.value = true;
   try {
     await renderQrCode();
     if (!qrImageUrl.value) throw new Error("二维码尚未生成。");
+    const filename = `${safeFilename(props.name ?? "share")}-分享二维码.png`;
+    let app: Backend | null = null;
+    try {
+      app = backend();
+    } catch {
+      app = null;
+    }
+    if (app && typeof app.SaveShareQRCode === "function") {
+      const marker = ";base64,";
+      const markerIndex = qrImageUrl.value.indexOf(marker);
+      if (markerIndex < 0) throw new Error("无法编码二维码图片。");
+      const path = await app.SaveShareQRCode(
+        filename,
+        qrImageUrl.value.slice(markerIndex + marker.length),
+      );
+      if (path) {
+        emit("notice", {
+          kind: "success",
+          text: `二维码 PNG 图片已保存到：${path}`,
+        });
+      }
+      return;
+    }
     const anchor = document.createElement("a");
     anchor.href = qrImageUrl.value;
-    anchor.download = `${safeFilename(props.name ?? "share")}-分享二维码.png`;
+    anchor.download = filename;
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
     emit("notice", {
       kind: "success",
-      text: "二维码 PNG 图片已下载。",
+      text: "二维码 PNG 图片已交给浏览器下载。",
     });
   } catch (caught) {
     emit("notice", {
       kind: "error",
-      text: caught instanceof Error ? caught.message : "下载二维码失败。",
+      text: errorMessage(caught) || "保存二维码失败。",
     });
+  } finally {
+    downloadBusy.value = false;
   }
 }
 
@@ -196,8 +226,13 @@ watch(
         >
           {{ copyBusy ? "复制中…" : "复制二维码" }}
         </button>
-        <button type="button" class="text-button" @click="downloadQrCode">
-          下载二维码
+        <button
+          type="button"
+          class="text-button"
+          :disabled="downloadBusy"
+          @click="downloadQrCode"
+        >
+          {{ downloadBusy ? "保存中…" : "下载二维码" }}
         </button>
       </div>
     </div>

@@ -222,6 +222,10 @@ export function SaveShare(arg1) {
   return window['go']['main']['App']['SaveShare'](arg1);
 }
 
+export function SaveShareQRCode(arg1, arg2) {
+  return window['go']['main']['App']['SaveShareQRCode'](arg1, arg2);
+}
+
 export function SaveText(arg1, arg2) {
   return window['go']['main']['App']['SaveText'](arg1, arg2);
 }

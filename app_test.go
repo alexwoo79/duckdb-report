@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -207,6 +208,117 @@ func TestSaveSQLAsCreatesMissingSQLDirectory(t *testing.T) {
 	}
 	if string(content) != "SELECT 1 AS value;\n" {
 		t.Fatalf("saved SQL content = %q", content)
+	}
+}
+
+func TestSaveShareQRCodeWritesPNG(t *testing.T) {
+	t.Parallel()
+
+	destination := filepath.Join(t.TempDir(), "custom-name")
+	png := append(append([]byte{}, pngSignature...), []byte("qr-image")...)
+	app := &App{ctx: context.Background()}
+	app.saveFileDialog = func(
+		_ context.Context,
+		options runtime.SaveDialogOptions,
+	) (string, error) {
+		if options.Title != "保存分享二维码" {
+			t.Fatalf("save dialog title = %q", options.Title)
+		}
+		if options.DefaultFilename != "张经理-分享二维码.png" {
+			t.Fatalf("default filename = %q", options.DefaultFilename)
+		}
+		if len(options.Filters) != 1 ||
+			options.Filters[0].DisplayName != "PNG 图片" ||
+			options.Filters[0].Pattern != "*.png" {
+			t.Fatalf("save dialog filters = %#v", options.Filters)
+		}
+		return destination, nil
+	}
+
+	saved, err := app.SaveShareQRCode(
+		"张经理-分享二维码.png",
+		base64.StdEncoding.EncodeToString(png),
+	)
+	if err != nil {
+		t.Fatalf("SaveShareQRCode() error = %v", err)
+	}
+	if saved != destination+".png" {
+		t.Fatalf("SaveShareQRCode() path = %q, want %q", saved, destination+".png")
+	}
+	content, err := os.ReadFile(saved)
+	if err != nil {
+		t.Fatalf("read saved QR code: %v", err)
+	}
+	if string(content) != string(png) {
+		t.Fatalf("saved QR code bytes = %x, want %x", content, png)
+	}
+}
+
+func TestSaveShareQRCodeCanceledDialogDoesNotWrite(t *testing.T) {
+	t.Parallel()
+
+	png := append(append([]byte{}, pngSignature...), []byte("qr-image")...)
+	app := &App{ctx: context.Background()}
+	app.saveFileDialog = func(
+		context.Context,
+		runtime.SaveDialogOptions,
+	) (string, error) {
+		return "", nil
+	}
+
+	saved, err := app.SaveShareQRCode(
+		"张经理-分享二维码.png",
+		base64.StdEncoding.EncodeToString(png),
+	)
+	if err != nil {
+		t.Fatalf("SaveShareQRCode() error = %v", err)
+	}
+	if saved != "" {
+		t.Fatalf("SaveShareQRCode() path = %q, want empty path", saved)
+	}
+}
+
+func TestSaveShareQRCodeRejectsInvalidPNGBeforeDialog(t *testing.T) {
+	t.Parallel()
+
+	app := &App{ctx: context.Background()}
+	app.saveFileDialog = func(
+		context.Context,
+		runtime.SaveDialogOptions,
+	) (string, error) {
+		t.Fatal("save dialog opened for invalid PNG data")
+		return "", nil
+	}
+
+	if _, err := app.SaveShareQRCode(
+		"share.png",
+		base64.StdEncoding.EncodeToString([]byte("not a PNG")),
+	); err == nil {
+		t.Fatal("SaveShareQRCode() error = nil, want invalid PNG error")
+	}
+}
+
+func TestParseShareQRCodeFilename(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{input: "张经理-分享二维码.png", want: "张经理-分享二维码.png"},
+		{input: `../张经理:销售.png`, want: "张经理_销售.png"},
+		{input: "张经理-分享二维码", want: "张经理-分享二维码.png"},
+		{input: "张经理-分享二维码.jpg", want: "张经理-分享二维码.png"},
+		{input: "  ", want: "share-分享二维码.png"},
+		{input: "...", want: "share-分享二维码.png"},
+	}
+	for _, test := range tests {
+		t.Run(test.input, func(t *testing.T) {
+			t.Parallel()
+			if got := parseShareQRCodeFilename(test.input); got != test.want {
+				t.Fatalf("parseShareQRCodeFilename(%q) = %q, want %q", test.input, got, test.want)
+			}
+		})
 	}
 }
 

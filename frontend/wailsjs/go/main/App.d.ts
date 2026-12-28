@@ -112,6 +112,8 @@ export function SaveSettings(arg1:model.AppSettings):Promise<model.SettingsInfo>
 
 export function SaveShare(arg1:model.SaveShareRequest):Promise<model.Share>;
 
+export function SaveShareQRCode(arg1:string,arg2:string):Promise<string>;
+
 export function SaveText(arg1:string,arg2:string):Promise<model.FileContent>;
 
 export function SaveWorkflow(arg1:model.Workflow):Promise<void>;

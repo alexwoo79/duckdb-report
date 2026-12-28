@@ -1197,15 +1197,27 @@ test.describe("workspace visual system", () => {
       ),
     ).toBe("image");
 
-    const downloadPromise = page.waitForEvent("download");
     await qrPanel
       .getByRole("button", { name: "下载二维码", exact: true })
       .click();
-    const download = await downloadPromise;
-    expect(download.suggestedFilename()).toBe("张经理-分享二维码.png");
     await expect(page.locator(".recipient-notice")).toContainText(
-      "二维码 PNG 图片已下载。",
+      "二维码 PNG 图片已保存到：exports/张经理-分享二维码.png",
     );
+    const savedQr = await page.evaluate(
+      () =>
+        (
+          window as Window & {
+            __lastShareQRCodeExport?: {
+              filename: string;
+              content: string;
+            };
+          }
+        ).__lastShareQRCodeExport,
+    );
+    expect(savedQr?.filename).toBe("张经理-分享二维码.png");
+    expect(
+      Array.from(Buffer.from(savedQr?.content ?? "", "base64").subarray(0, 8)),
+    ).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
   });
 
   test("warm paper theme keeps sharing controls easy to scan", async ({

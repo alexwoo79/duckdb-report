@@ -646,6 +646,20 @@ export async function installBackendFixture(
           };
           return `exports/${String(filename)}`;
         },
+        SaveShareQRCode: (filename: unknown, content: unknown) => {
+          (
+            window as Window & {
+              __lastShareQRCodeExport?: {
+                filename: string;
+                content: string;
+              };
+            }
+          ).__lastShareQRCodeExport = {
+            filename: String(filename),
+            content: String(content),
+          };
+          return `exports/${String(filename)}`;
+        },
         GetShareState: () => resolvedShareState,
         GetShareRecipientLink: () => recipientLink,
         InspectShareSource: () => shareSource,
