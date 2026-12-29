@@ -35,6 +35,7 @@ type exportRequest struct {
 	Search         string        `json:"search"`
 	Sort           []querySort   `json:"sort"`
 	Filters        []queryFilter `json:"filters"`
+	FilterLogic    string        `json:"filterLogic"`
 	Columns        []string      `json:"columns"`
 	PaperSize      string        `json:"paperSize,omitempty"`
 	Orientation    string        `json:"orientation,omitempty"`
@@ -305,11 +306,12 @@ func streamPreparedDatasetExport(
 	scope, err := prepareQueryScopeWithDefaultOrder(
 		dataset,
 		queryRequest{
-			Page:     1,
-			PageSize: defaultPageSize,
-			Search:   request.Search,
-			Sort:     request.Sort,
-			Filters:  request.Filters,
+			Page:        1,
+			PageSize:    defaultPageSize,
+			Search:      request.Search,
+			Sort:        request.Sort,
+			Filters:     request.Filters,
+			FilterLogic: request.FilterLogic,
 		},
 		defaultOrderColumn,
 	)

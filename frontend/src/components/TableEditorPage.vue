@@ -2,6 +2,7 @@
 import {
   computed,
   defineAsyncComponent,
+  onMounted,
   ref,
   watch,
 } from "vue";
@@ -85,10 +86,24 @@ const structurePreview = ref<TableStructurePreview | null>(null);
 const structureBusy = ref(false);
 const structureError = ref("");
 const structureConfirm = ref(false);
+const propertiesPanelRef = ref<HTMLElement | null>(null);
+const propertiesOverviewRef = ref<HTMLElement | null>(null);
+const propertiesOverviewHeight = ref<number | null>(null);
+const resizingProperties = ref(false);
+const PROPERTIES_OVERVIEW_HEIGHT_KEY =
+  "duckdb-report-table-properties-overview-height";
+const PROPERTIES_OVERVIEW_MIN_HEIGHT = 140;
+const PROPERTIES_OVERVIEW_MAX_HEIGHT = 640;
+const PROPERTIES_OVERVIEW_KEYBOARD_STEP = 24;
+const PROPERTIES_SPLITTER_HEIGHT = 9;
+const PROPERTIES_DDL_MIN_HEIGHT = 180;
 let loadVersion = 0;
 let diagramLoadVersion = 0;
 let allFieldRelationsVersion = 0;
 let loadedAllFieldRelationsSignature = "";
+let propertiesResizePointerId: number | null = null;
+let propertiesResizeStartY = 0;
+let propertiesResizeStartHeight = PROPERTIES_OVERVIEW_MIN_HEIGHT;
 
 const tabs: Array<{
   id: EditorTab;
@@ -103,62 +118,191 @@ const tabs: Array<{
 
 const dataRowLimitOptions = [50, 100, 200, 500, 1000];
 
+function clampPropertiesOverviewHeight(value: number): number {
+  return Math.min(
+    maxPropertiesOverviewHeight(),
+    Math.max(PROPERTIES_OVERVIEW_MIN_HEIGHT, Math.round(value)),
+  );
+}
+
+function maxPropertiesOverviewHeight(): number {
+  const panel = propertiesPanelRef.value;
+  if (!panel) {
+    return PROPERTIES_OVERVIEW_MAX_HEIGHT;
+  }
+  const style = window.getComputedStyle(panel);
+  const padding =
+    Number.parseFloat(style.paddingTop || "0") +
+    Number.parseFloat(style.paddingBottom || "0");
+  const available =
+    panel.clientHeight -
+    padding -
+    PROPERTIES_SPLITTER_HEIGHT -
+    PROPERTIES_DDL_MIN_HEIGHT;
+  return Math.min(
+    PROPERTIES_OVERVIEW_MAX_HEIGHT,
+    Math.max(PROPERTIES_OVERVIEW_MIN_HEIGHT, available),
+  );
+}
+
+function persistPropertiesOverviewHeight() {
+  if (propertiesOverviewHeight.value === null) return;
+  try {
+    window.localStorage.setItem(
+      PROPERTIES_OVERVIEW_HEIGHT_KEY,
+      String(propertiesOverviewHeight.value),
+    );
+  } catch {
+    // Resizing remains available when local storage is unavailable.
+  }
+}
+
+function restorePropertiesOverviewHeight() {
+  try {
+    const stored = Number(
+      window.localStorage.getItem(PROPERTIES_OVERVIEW_HEIGHT_KEY),
+    );
+    if (Number.isFinite(stored) && stored > 0) {
+      propertiesOverviewHeight.value = Math.min(
+        PROPERTIES_OVERVIEW_MAX_HEIGHT,
+        Math.max(PROPERTIES_OVERVIEW_MIN_HEIGHT, Math.round(stored)),
+      );
+    }
+  } catch {
+    propertiesOverviewHeight.value = null;
+  }
+}
+
+function beginPropertiesResize(event: PointerEvent) {
+  const handle = event.currentTarget;
+  if (event.button !== 0 || !(handle instanceof HTMLElement)) return;
+  event.preventDefault();
+  handle.setPointerCapture(event.pointerId);
+  const currentHeight =
+    propertiesOverviewRef.value?.getBoundingClientRect().height ??
+    PROPERTIES_OVERVIEW_MIN_HEIGHT;
+  propertiesResizePointerId = event.pointerId;
+  propertiesResizeStartY = event.clientY;
+  propertiesOverviewHeight.value =
+    clampPropertiesOverviewHeight(currentHeight);
+  propertiesResizeStartHeight = propertiesOverviewHeight.value;
+  resizingProperties.value = true;
+}
+
+function updatePropertiesResize(event: PointerEvent) {
+  if (propertiesResizePointerId !== event.pointerId) return;
+  propertiesOverviewHeight.value = clampPropertiesOverviewHeight(
+    propertiesResizeStartHeight + event.clientY - propertiesResizeStartY,
+  );
+}
+
+function finishPropertiesResize(event: PointerEvent) {
+  if (propertiesResizePointerId !== event.pointerId) return;
+  const handle = event.currentTarget;
+  if (
+    handle instanceof HTMLElement &&
+    handle.hasPointerCapture(event.pointerId)
+  ) {
+    handle.releasePointerCapture(event.pointerId);
+  }
+  propertiesResizePointerId = null;
+  resizingProperties.value = false;
+  persistPropertiesOverviewHeight();
+}
+
+function onPropertiesResizeKeydown(event: KeyboardEvent) {
+  let next =
+    propertiesOverviewHeight.value ??
+    propertiesOverviewRef.value?.getBoundingClientRect().height ??
+    PROPERTIES_OVERVIEW_MIN_HEIGHT;
+  switch (event.key) {
+    case "ArrowUp":
+      next -= PROPERTIES_OVERVIEW_KEYBOARD_STEP;
+      break;
+    case "ArrowDown":
+      next += PROPERTIES_OVERVIEW_KEYBOARD_STEP;
+      break;
+    case "Home":
+      next = PROPERTIES_OVERVIEW_MIN_HEIGHT;
+      break;
+    case "End":
+      next = maxPropertiesOverviewHeight();
+      break;
+    default:
+      return;
+  }
+  event.preventDefault();
+  propertiesOverviewHeight.value = clampPropertiesOverviewHeight(next);
+  persistPropertiesOverviewHeight();
+}
+
 const structureOperations: Array<{
   value: TableStructureOperation;
   label: string;
   description: string;
+  category: "字段操作" | "约束与默认值" | "表操作";
   destructive?: boolean;
 }> = [
   {
     value: "add_column",
     label: "添加字段",
     description: "向表末尾增加一个字段。",
+    category: "字段操作",
   },
   {
     value: "rename_column",
     label: "重命名字段",
     description: "修改字段名，已有数据保留。",
+    category: "字段操作",
   },
   {
     value: "alter_column_type",
     label: "修改字段类型",
     description: "将现有值转换到另一个 DuckDB 类型。",
+    category: "字段操作",
   },
   {
     value: "drop_column",
     label: "删除字段",
     description: "永久删除字段及其数据。",
+    category: "字段操作",
     destructive: true,
   },
   {
     value: "set_not_null",
     label: "设为 NOT NULL",
     description: "禁止该字段写入 NULL。",
+    category: "约束与默认值",
   },
   {
     value: "drop_not_null",
     label: "移除 NOT NULL",
     description: "允许该字段写入 NULL。",
+    category: "约束与默认值",
   },
   {
     value: "drop_default",
     label: "删除默认值",
     description: "后续新增行不再自动使用默认值。",
+    category: "约束与默认值",
   },
   {
     value: "rename_table",
     label: "重命名表",
     description: "修改表名，已有数据和字段保留。",
+    category: "表操作",
   },
   {
     value: "add_primary_key",
     label: "添加主键",
     description: "在一个或多个字段上建立 PRIMARY KEY 约束。",
+    category: "约束与默认值",
   },
   {
     value: "add_unique_key",
     label: "添加唯一键",
     description: "在一个或多个字段上建立 UNIQUE 约束。",
+    category: "约束与默认值",
   },
 ];
 
@@ -304,6 +448,56 @@ const selectedStructureOperation = computed(
     ) ?? structureOperations[0],
 );
 
+const structureOperationGroups = computed(() =>
+  (["字段操作", "约束与默认值", "表操作"] as const).map((label) => ({
+    label,
+    operations: structureOperations.filter(
+      (operation) => operation.category === label,
+    ),
+  })),
+);
+
+const structureConfigHint = computed(() => {
+  switch (structureOperation.value) {
+    case "add_column":
+      return "填写新字段名和目标类型";
+    case "rename_column":
+      return "选择原字段，再填写新字段名";
+    case "alter_column_type":
+      return "选择字段后会自动带入当前类型";
+    case "rename_table":
+      return "填写新的表名";
+    case "add_primary_key":
+    case "add_unique_key":
+      return "选择组成键的字段";
+    default:
+      return "选择要修改的字段";
+  }
+});
+
+function structureOperationDisabled(
+  operation: (typeof structureOperations)[number],
+): boolean {
+  if (!info.value) return true;
+  if (operation.value === "drop_column" && info.value.columns.length <= 1) {
+    return true;
+  }
+  return (
+    operation.value === "add_primary_key" &&
+    info.value.keys.some((key) => key.type === "PRIMARY KEY")
+  );
+}
+
+function syncStructureColumnDefaults() {
+  if (structureOperation.value !== "alter_column_type") return;
+  const column = info.value?.columns.find(
+    (candidate) => candidate.name === structureColumn.value,
+  );
+  if (column) {
+    structureType.value = column.type;
+  }
+}
+
 const structureNeedsColumn = computed(
   () =>
     structureOperation.value !== "rename_table" &&
@@ -443,9 +637,6 @@ watch(
 watch(structureOperation, () => {
   structureNewName.value = "";
   structureKeyColumns.value = [];
-  if (structureNeedsType.value) {
-    structureType.value = "VARCHAR";
-  }
   if (
     structureNeedsColumn.value &&
     !info.value?.columns.some(
@@ -453,6 +644,14 @@ watch(structureOperation, () => {
     )
   ) {
     structureColumn.value = info.value?.columns[0]?.name ?? "";
+  }
+  if (structureOperation.value === "alter_column_type") {
+    const column = info.value?.columns.find(
+      (candidate) => candidate.name === structureColumn.value,
+    );
+    structureType.value = column?.type ?? "VARCHAR";
+  } else if (structureNeedsType.value) {
+    structureType.value = "VARCHAR";
   }
 });
 
@@ -468,6 +667,7 @@ watch(info, () => {
   ) {
     structureColumn.value = info.value?.columns[0]?.name ?? "";
   }
+  syncStructureColumnDefaults();
 });
 
 function tableKey(
@@ -813,6 +1013,8 @@ function columnPosition(column: ColumnRef) {
   ) + 1;
 }
 
+onMounted(restorePropertiesOverviewHeight);
+
 </script>
 
 <template>
@@ -866,7 +1068,7 @@ function columnPosition(column: ColumnRef) {
       <header class="table-editor-identity">
         <div class="table-editor-name">
           <div class="editor-table-icon">
-            <AppIcon name="table" :size="22" />
+            <AppIcon name="table" :size="18" />
           </div>
           <div>
             <span class="eyebrow">CURRENT TABLE</span>
@@ -906,8 +1108,20 @@ function columnPosition(column: ColumnRef) {
       </div>
 
       <div v-else-if="info" class="table-editor-tab-body">
-        <div v-if="activeTab === 'properties'" class="properties-panel">
-          <div class="properties-overview">
+        <div
+          v-if="activeTab === 'properties'"
+          ref="propertiesPanelRef"
+          class="properties-panel"
+          :class="{ 'is-resizing-properties': resizingProperties }"
+          :style="
+            propertiesOverviewHeight === null
+              ? undefined
+              : {
+                  '--properties-overview-height': `${propertiesOverviewHeight}px`,
+                }
+          "
+        >
+          <div ref="propertiesOverviewRef" class="properties-overview">
             <div class="property-card-grid">
               <article class="property-card">
                 <span>Database</span>
@@ -991,6 +1205,29 @@ function columnPosition(column: ColumnRef) {
             </section>
           </div>
 
+          <div
+            class="properties-splitter"
+            :class="{ dragging: resizingProperties }"
+            role="separator"
+            aria-label="调整字段结构与表定义区域高度"
+            aria-orientation="horizontal"
+            :aria-valuemin="PROPERTIES_OVERVIEW_MIN_HEIGHT"
+            :aria-valuemax="PROPERTIES_OVERVIEW_MAX_HEIGHT"
+            :aria-valuenow="
+              propertiesOverviewHeight === null
+                ? undefined
+                : Math.round(propertiesOverviewHeight)
+            "
+            tabindex="0"
+            @pointerdown="beginPropertiesResize"
+            @pointermove="updatePropertiesResize"
+            @pointerup="finishPropertiesResize"
+            @pointercancel="finishPropertiesResize"
+            @keydown="onPropertiesResizeKeydown"
+          >
+            <span aria-hidden="true"></span>
+          </div>
+
           <section class="editor-property-section ddl-property-section">
             <div class="editor-section-title">
               <span class="eyebrow">DDL</span>
@@ -1027,210 +1264,247 @@ function columnPosition(column: ColumnRef) {
           </div>
 
           <template v-else>
-            <div class="structure-operation-card">
-              <label class="form-field structure-operation-field">
-                <span>结构操作</span>
-                <select v-model="structureOperation">
-                  <option
-                    v-for="operation in structureOperations"
-                    :key="operation.value"
-                    :value="operation.value"
-                    :disabled="operation.value === 'add_primary_key' && info.keys.some((key) => key.type === 'PRIMARY KEY')"
+            <div class="structure-workbench">
+              <div class="structure-flow">
+                <section class="structure-step">
+                  <header class="structure-step-head">
+                    <span class="structure-step-number">1</span>
+                    <div>
+                      <strong>选择操作</strong>
+                      <small>{{ selectedStructureOperation.description }}</small>
+                    </div>
+                    <span
+                      v-if="selectedStructureOperation.destructive"
+                      class="structure-risk-badge"
+                    >
+                      破坏性操作
+                    </span>
+                  </header>
+                  <label class="form-field structure-operation-field">
+                    <span>结构操作</span>
+                    <select v-model="structureOperation">
+                      <optgroup
+                        v-for="group in structureOperationGroups"
+                        :key="group.label"
+                        :label="group.label"
+                      >
+                        <option
+                          v-for="operation in group.operations"
+                          :key="operation.value"
+                          :value="operation.value"
+                          :disabled="structureOperationDisabled(operation)"
+                        >
+                          {{ operation.label }}
+                        </option>
+                      </optgroup>
+                    </select>
+                  </label>
+                </section>
+
+                <section class="structure-step">
+                  <header class="structure-step-head">
+                    <span class="structure-step-number">2</span>
+                    <div>
+                      <strong>配置参数</strong>
+                      <small>{{ structureConfigHint }}</small>
+                    </div>
+                  </header>
+                  <form
+                    class="structure-form"
+                    @submit.prevent="previewStructureChange"
                   >
-                    {{ operation.label }}
-                  </option>
-                </select>
-              </label>
-              <div
-                class="structure-operation-description"
-                :class="{ destructive: selectedStructureOperation.destructive }"
-              >
-                <strong>{{ selectedStructureOperation.label }}</strong>
-                <span>{{ selectedStructureOperation.description }}</span>
-              </div>
-            </div>
+                    <label
+                      v-if="structureOperation === 'add_column'"
+                      class="form-field"
+                    >
+                      <span>新字段名</span>
+                      <input
+                        v-model="structureColumn"
+                        type="text"
+                        placeholder="例如 customer_note"
+                        autocomplete="off"
+                      />
+                    </label>
 
-            <section class="structure-existing-keys">
-              <div class="structure-existing-keys-head">
-                <div>
-                  <span class="eyebrow">KEY CONSTRAINTS</span>
-                  <h3>现有键</h3>
-                </div>
-                <span>{{ info.keys.length }} 个</span>
-              </div>
-              <div v-if="info.keys.length" class="structure-key-list">
-                <article v-for="key in info.keys" :key="key.name">
-                  <span>{{ key.type }}</span>
-                  <strong>{{ key.columns.join(" + ") }}</strong>
-                  <code>{{ key.name }}</code>
-                </article>
-              </div>
-              <p v-else>当前表没有主键或唯一键。</p>
-              <small>当前 DuckDB 不支持通过 ALTER TABLE 删除已有主键或唯一约束，因此这里只提供新增键。</small>
-            </section>
+                    <label
+                      v-else-if="structureNeedsColumn"
+                      class="form-field"
+                    >
+                      <span>字段</span>
+                      <select
+                        v-model="structureColumn"
+                        @change="syncStructureColumnDefaults"
+                      >
+                        <option
+                          v-for="column in info.columns"
+                          :key="column.name"
+                          :value="column.name"
+                        >
+                          {{ column.name }} · {{ column.type }}
+                        </option>
+                      </select>
+                    </label>
 
-            <form class="structure-form" @submit.prevent="previewStructureChange">
-              <label
-                v-if="structureOperation === 'add_column'"
-                class="form-field"
-              >
-                <span>新字段名</span>
-                <input
-                  v-model="structureColumn"
-                  type="text"
-                  placeholder="例如 customer_note"
-                  autocomplete="off"
-                />
-              </label>
+                    <label v-if="structureNeedsNewName" class="form-field">
+                      <span>{{ structureOperation === "rename_table" ? "新表名" : "新字段名" }}</span>
+                      <input
+                        v-model="structureNewName"
+                        type="text"
+                        placeholder="输入新的名称"
+                        autocomplete="off"
+                      />
+                    </label>
 
-              <label
-                v-else-if="structureNeedsColumn"
-                class="form-field"
-              >
-                <span>字段</span>
-                <select v-model="structureColumn">
-                  <option
-                    v-for="column in info.columns"
-                    :key="column.name"
-                    :value="column.name"
-                  >
-                    {{ column.name }} · {{ column.type }}
-                  </option>
-                </select>
-              </label>
+                    <label v-if="structureNeedsType" class="form-field">
+                      <span>DuckDB 类型</span>
+                      <input
+                        v-model="structureType"
+                        type="text"
+                        placeholder="VARCHAR / BIGINT / DECIMAL(18,2)"
+                        autocomplete="off"
+                      />
+                    </label>
 
-              <label v-if="structureNeedsNewName" class="form-field">
-                <span>{{ structureOperation === "rename_table" ? "新表名" : "新字段名" }}</span>
-                <input
-                  v-model="structureNewName"
-                  type="text"
-                  placeholder="输入新的名称"
-                  autocomplete="off"
-                />
-              </label>
+                    <fieldset
+                      v-if="structureNeedsKeyColumns"
+                      class="structure-key-columns"
+                    >
+                      <legend>键字段</legend>
+                      <label
+                        v-for="column in info.columns"
+                        :key="column.name"
+                        :class="{ selected: structureKeyColumns.includes(column.name) }"
+                      >
+                        <input
+                          v-model="structureKeyColumns"
+                          type="checkbox"
+                          :value="column.name"
+                        />
+                        <span>
+                          <strong>{{ column.name }}</strong>
+                          <code>{{ column.type }}</code>
+                        </span>
+                      </label>
+                    </fieldset>
 
-              <label v-if="structureNeedsType" class="form-field">
-                <span>DuckDB 类型</span>
-                <input
-                  v-model="structureType"
-                  type="text"
-                  placeholder="VARCHAR / BIGINT / DECIMAL(18,2)"
-                  autocomplete="off"
-                />
-              </label>
+                    <div class="structure-form-actions">
+                      <p>先检查生成的 DDL，确认无误后再执行。</p>
+                      <button
+                        type="submit"
+                        class="secondary-button"
+                        :disabled="!structureReady || structureBusy"
+                      >
+                        <AppIcon name="search" :size="14" />
+                        {{ structureBusy ? "正在检查…" : "检查 DDL" }}
+                      </button>
+                    </div>
+                  </form>
+                </section>
 
-              <fieldset
-                v-if="structureNeedsKeyColumns"
-                class="structure-key-columns"
-              >
-                <legend>键字段</legend>
-                <label
-                  v-for="column in info.columns"
-                  :key="column.name"
-                  :class="{ selected: structureKeyColumns.includes(column.name) }"
+                <section
+                  v-if="structurePreview"
+                  class="structure-step structure-preview-step"
                 >
-                  <input
-                    v-model="structureKeyColumns"
-                    type="checkbox"
-                    :value="column.name"
+                  <header class="structure-step-head">
+                    <span class="structure-step-number">3</span>
+                    <div>
+                      <strong>检查并执行</strong>
+                      <small>确认 DDL 和风险提示后再写入 DuckDB</small>
+                    </div>
+                    <code class="structure-preview-operation">
+                      {{ structurePreview.operation }}
+                    </code>
+                  </header>
+                  <SqlPreview
+                    :sql="structurePreview.sql"
+                    aria-label="即将执行的结构变更 DDL"
                   />
-                  <span>
-                    <strong>{{ column.name }}</strong>
-                    <code>{{ column.type }}</code>
-                  </span>
-                </label>
-              </fieldset>
 
-              <div class="structure-form-actions">
-                <p>
-                  字段名会作为标识符转义；类型必须属于结构编辑器允许的安全类型集合。
-                </p>
-                <button
-                  type="submit"
-                  class="secondary-button"
-                  :disabled="!structureReady || structureBusy"
-                >
-                  <AppIcon name="search" :size="14" />
-                  {{ structureBusy ? "正在检查…" : "检查 DDL" }}
-                </button>
-              </div>
-            </form>
-
-            <section v-if="structurePreview" class="structure-preview-card">
-              <div class="structure-preview-head">
-                <div>
-                  <span class="eyebrow">DDL PREVIEW</span>
-                  <h3>即将执行</h3>
-                </div>
-                <span>{{ structurePreview.operation }}</span>
-              </div>
-              <SqlPreview
-                :sql="structurePreview.sql"
-                aria-label="即将执行的结构变更 DDL"
-              />
-
-              <div
-                v-if="structurePreview.warnings.length"
-                class="structure-warnings"
-              >
-                <strong>执行前注意</strong>
-                <ul>
-                  <li
-                    v-for="warning in structurePreview.warnings"
-                    :key="warning"
+                  <div
+                    v-if="structurePreview.warnings.length"
+                    class="structure-warnings"
                   >
-                    {{ warning }}
-                  </li>
-                </ul>
-              </div>
+                    <strong>执行前注意</strong>
+                    <ul>
+                      <li
+                        v-for="warning in structurePreview.warnings"
+                        :key="warning"
+                      >
+                        {{ warning }}
+                      </li>
+                    </ul>
+                  </div>
 
-              <div v-if="structureConfirm" class="structure-confirm">
-                <div>
-                  <strong>确认修改表结构？</strong>
-                  <p>该操作会立即写入 DuckDB，并刷新表元数据。</p>
-                </div>
-                <div class="modal-action-group">
-                  <button
-                    type="button"
-                    class="ghost-button"
-                    :disabled="structureBusy"
-                    @click="structureConfirm = false"
-                  >
-                    返回检查
-                  </button>
-                  <button
-                    type="button"
-                    :class="selectedStructureOperation.destructive ? 'danger-button' : 'primary-button'"
-                    :disabled="structureBusy"
-                    @click="executeStructureChange"
-                  >
-                    {{ structureBusy ? "正在执行…" : "确认执行" }}
-                  </button>
+                  <div v-if="structureConfirm" class="structure-confirm">
+                    <div>
+                      <strong>确认修改表结构？</strong>
+                      <p>该操作会立即写入 DuckDB，并刷新表元数据。</p>
+                    </div>
+                    <div class="modal-action-group">
+                      <button
+                        type="button"
+                        class="ghost-button"
+                        :disabled="structureBusy"
+                        @click="structureConfirm = false"
+                      >
+                        返回检查
+                      </button>
+                      <button
+                        type="button"
+                        :class="selectedStructureOperation.destructive ? 'danger-button' : 'primary-button'"
+                        :disabled="structureBusy"
+                        @click="executeStructureChange"
+                      >
+                        {{ structureBusy ? "正在执行…" : "确认执行" }}
+                      </button>
+                    </div>
+                  </div>
+                  <div v-else class="structure-execute-row">
+                    <span>DDL 已生成，确认后将立即执行。</span>
+                    <button
+                      type="button"
+                      :class="selectedStructureOperation.destructive ? 'danger-button' : 'primary-button'"
+                      :disabled="structureBusy"
+                      @click="requestStructureExecution"
+                    >
+                      准备执行
+                    </button>
+                  </div>
+                </section>
+
+                <div v-if="structureError" class="structure-error">
+                  {{ structureError }}
                 </div>
               </div>
-              <div v-else class="structure-execute-row">
-                <span>建议在破坏性变更前导出工作区数据库快照。</span>
-                <button
-                  type="button"
-                  :class="selectedStructureOperation.destructive ? 'danger-button' : 'primary-button'"
-                  :disabled="structureBusy"
-                  @click="requestStructureExecution"
-                >
-                  准备执行
-                </button>
-              </div>
-            </section>
 
-            <div v-if="structureError" class="structure-error">
-              {{ structureError }}
-            </div>
+              <aside class="structure-context">
+                <section class="structure-existing-keys">
+                  <div class="structure-existing-keys-head">
+                    <div>
+                      <span class="eyebrow">KEY CONSTRAINTS</span>
+                      <h3>现有键</h3>
+                    </div>
+                    <span>{{ info.keys.length }} 个</span>
+                  </div>
+                  <div v-if="info.keys.length" class="structure-key-list">
+                    <article v-for="key in info.keys" :key="key.name">
+                      <span>{{ key.type }}</span>
+                      <strong>{{ key.columns.join(" + ") }}</strong>
+                      <code>{{ key.name }}</code>
+                    </article>
+                  </div>
+                  <p v-else>当前表没有主键或唯一键。</p>
+                  <small>已有主键或唯一约束不能通过 ALTER TABLE 删除，这里只提供新增键。</small>
+                </section>
 
-            <div class="structure-snapshot-note">
-              <AppIcon name="download" :size="15" />
-              <div>
-                <strong>需要回退保障？</strong>
-                <p>先通过左侧工作区操作“导出数据库”保存快照，再执行删列或类型变更。</p>
-              </div>
+                <div class="structure-snapshot-note">
+                  <AppIcon name="download" :size="15" />
+                  <div>
+                    <strong>需要回退保障？</strong>
+                    <p>删列或改类型前，可先从左侧工作区“导出数据库”保存快照。</p>
+                  </div>
+                </div>
+              </aside>
             </div>
           </template>
         </div>
@@ -1392,10 +1666,31 @@ function columnPosition(column: ColumnRef) {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  padding-top: 12px;
+}
+
+.table-editor-view .page-head.compact-head {
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.table-editor-view .page-head.compact-head > div:first-child {
+  flex: 0 1 auto;
+}
+
+.table-editor-view .page-head.compact-head h1 {
+  font-size: calc(22px * var(--ui-font-scale));
+  line-height: 1.15;
+}
+
+.table-editor-view .page-actions {
+  flex-wrap: nowrap;
+  gap: 6px;
 }
 
 .table-editor-picker {
-  width: min(390px, 36vw);
+  width: min(300px, 30vw);
 }
 
 .table-editor-shell {
@@ -1415,8 +1710,8 @@ function columnPosition(column: ColumnRef) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
-  padding: 13px 16px;
+  gap: 12px;
+  padding: 7px 12px;
   border-bottom: 1px solid var(--border);
   background: var(--panel-2);
 }
@@ -1425,7 +1720,7 @@ function columnPosition(column: ColumnRef) {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 8px;
 }
 
 .table-editor-name > div:last-child {
@@ -1433,22 +1728,23 @@ function columnPosition(column: ColumnRef) {
 }
 
 .table-editor-name h2 {
-  margin: 2px 0 0;
+  margin: 0;
   overflow: hidden;
-  font: calc(15px * var(--ui-font-scale)) var(--mono);
+  font: calc(13px * var(--ui-font-scale)) var(--mono);
+  line-height: 1.25;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .editor-table-icon {
-  width: 40px;
-  height: 40px;
+  width: 30px;
+  height: 30px;
   display: flex;
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
   border: 1px solid color-mix(in srgb, var(--blue) 28%, var(--border));
-  border-radius: 10px;
+  border-radius: 8px;
   color: var(--blue);
   background: var(--blue-soft);
 }
@@ -1458,16 +1754,16 @@ function columnPosition(column: ColumnRef) {
   align-items: center;
   justify-content: flex-end;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px;
 }
 
 .table-editor-badges span {
-  padding: 4px 7px;
+  padding: 2px 6px;
   border: 1px solid var(--border);
   border-radius: 999px;
   color: var(--subtle);
   background: var(--panel);
-  font: calc(11px * var(--ui-font-scale)) var(--mono);
+  font: calc(10px * var(--ui-font-scale)) var(--mono);
 }
 
 .table-editor-badges .key-badge {
@@ -1490,26 +1786,26 @@ function columnPosition(column: ColumnRef) {
 
 .table-editor-tabs {
   flex: 0 0 auto;
-  height: 41px;
+  height: 34px;
   display: flex;
-  gap: 3px;
-  padding: 5px 10px 0;
+  gap: 2px;
+  padding: 3px 8px 0;
   border-bottom: 1px solid var(--border);
   background: var(--panel-2);
 }
 
 .table-editor-tabs button {
   position: relative;
-  min-width: 118px;
-  height: 35px;
+  min-width: 96px;
+  height: 31px;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  padding: 0 14px;
+  gap: 5px;
+  padding: 0 10px;
   border: 1px solid transparent;
   border-bottom: 0;
-  border-radius: 8px 8px 0 0;
+  border-radius: 7px 7px 0 0;
   color: var(--subtle);
   background: transparent;
   font-size: calc(11px * var(--ui-font-scale));
@@ -1557,8 +1853,8 @@ function columnPosition(column: ColumnRef) {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 8px 12px;
+  gap: 4px;
+  padding: 4px 10px;
   border-bottom: 1px solid var(--border);
   background: var(--panel);
 }
@@ -1566,8 +1862,8 @@ function columnPosition(column: ColumnRef) {
 .diagram-view-tabs button {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 11px;
+  gap: 5px;
+  padding: 4px 9px;
   border: 1px solid transparent;
   border-radius: 999px;
   color: var(--subtle);
@@ -1609,24 +1905,58 @@ function columnPosition(column: ColumnRef) {
 }
 
 .properties-panel {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-rows:
+    minmax(140px, var(--properties-overview-height, 42%))
+    9px
+    minmax(180px, 1fr);
   min-height: 0;
   flex: 1;
   height: 100%;
-  overflow: auto;
+  overflow: hidden;
+  padding: 14px 16px 22px;
 }
 
 .properties-overview {
   min-height: 0;
-  max-height: 42%;
-  flex: 0 1 auto;
   overflow: auto;
   padding-right: 2px;
 }
 
-.properties-panel {
-  padding: 14px 16px 22px;
+.properties-panel.is-resizing-properties {
+  cursor: row-resize;
+  user-select: none;
+}
+
+.properties-splitter {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: row-resize;
+  outline: none;
+  touch-action: none;
+}
+
+.properties-splitter > span {
+  width: 36px;
+  height: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--border) 78%, var(--muted));
+  transition:
+    width 120ms ease,
+    background 120ms ease;
+}
+
+.properties-splitter:hover > span,
+.properties-splitter.dragging > span,
+.properties-splitter:focus-visible > span {
+  width: 48px;
+  background: var(--blue);
+}
+
+.properties-splitter:focus-visible {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blue) 72%, transparent);
 }
 
 .property-card-grid {
@@ -1675,10 +2005,11 @@ function columnPosition(column: ColumnRef) {
 }
 
 .ddl-property-section {
-  min-height: 244px;
-  flex: 1 1 0;
+  min-height: 0;
+  margin-top: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .ddl-preview-frame {
@@ -1776,44 +2107,44 @@ function columnPosition(column: ColumnRef) {
 .structure-panel {
   height: 100%;
   overflow: auto;
-  padding: 15px 16px 24px;
+  padding: 10px 12px 16px;
 }
 
 .structure-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 18px;
-  margin-bottom: 13px;
+  gap: 12px;
+  margin-bottom: 8px;
 }
 
 .structure-head h3 {
-  margin: 2px 0 0;
+  margin: 1px 0 0;
   font-size: calc(13px * var(--ui-font-scale));
 }
 
 .structure-head p {
   max-width: 650px;
-  margin: 5px 0 0;
+  margin: 3px 0 0;
   color: var(--subtle);
   font-size: calc(11px * var(--ui-font-scale));
-  line-height: 1.55;
+  line-height: 1.4;
 }
 
 .structure-safety-badge {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 8px;
+  gap: 5px;
+  padding: 3px 7px;
   border: 1px solid color-mix(in srgb, var(--orange) 30%, var(--border));
   border-radius: 999px;
   color: var(--orange);
   background: var(--orange-soft);
-  font: calc(11px * var(--ui-font-scale)) var(--mono);
+  font: calc(10px * var(--ui-font-scale)) var(--mono);
 }
 
 .structure-blocked {
-  min-height: 280px;
+  min-height: 180px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1834,48 +2165,89 @@ function columnPosition(column: ColumnRef) {
   font-size: calc(11px * var(--ui-font-scale));
 }
 
-.structure-operation-card {
+.structure-workbench {
   display: grid;
-  grid-template-columns: minmax(210px, 0.8fr) minmax(260px, 1.2fr);
-  align-items: stretch;
+  grid-template-columns: minmax(0, 1fr) minmax(230px, 290px);
+  align-items: start;
   gap: 10px;
-  padding: 11px;
+}
+
+.structure-flow,
+.structure-context {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.structure-step {
+  padding: 10px 11px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 9px;
   background: var(--panel-2);
+}
+
+.structure-step-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.structure-step-number {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid color-mix(in srgb, var(--blue) 28%, var(--border));
+  border-radius: 6px;
+  color: var(--blue);
+  background: var(--blue-soft);
+  font: calc(10px * var(--ui-font-scale)) var(--mono);
+  font-weight: 700;
+}
+
+.structure-step-head > div {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.structure-step-head strong {
+  font-size: calc(12px * var(--ui-font-scale));
+}
+
+.structure-step-head small {
+  color: var(--subtle);
+  font-size: calc(11px * var(--ui-font-scale));
+  line-height: 1.35;
+}
+
+.structure-risk-badge {
+  padding: 2px 6px;
+  border: 1px solid color-mix(in srgb, var(--red) 28%, var(--border));
+  border-radius: 999px;
+  color: var(--red);
+  background: var(--red-soft);
+  font-size: calc(10px * var(--ui-font-scale));
+  font-weight: 650;
+  white-space: nowrap;
 }
 
 .structure-operation-field {
   margin: 0;
 }
 
-.structure-operation-description {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 3px;
-  padding: 7px 9px;
-  border-left: 2px solid var(--blue);
-  color: var(--muted);
-}
-
-.structure-operation-description.destructive {
-  border-left-color: var(--red);
-  background: color-mix(in srgb, var(--red-soft) 48%, transparent);
-}
-
-.structure-operation-description strong {
-  color: var(--text);
-  font-size: calc(11px * var(--ui-font-scale));
-}
-
-.structure-operation-description span {
-  font-size: calc(11px * var(--ui-font-scale));
+.structure-operation-field select {
+  width: 100%;
 }
 
 .structure-existing-keys {
-  margin-top: 10px;
-  padding: 10px 11px;
+  padding: 9px 10px;
   border: 1px solid var(--border);
   border-radius: 9px;
   background: var(--panel);
@@ -1883,34 +2255,34 @@ function columnPosition(column: ColumnRef) {
 
 .structure-existing-keys-head {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
 }
 
 .structure-existing-keys-head h3 {
-  margin: 2px 0 0;
-  font-size: calc(11px * var(--ui-font-scale));
+  margin: 1px 0 0;
+  font-size: calc(12px * var(--ui-font-scale));
 }
 
 .structure-existing-keys-head > span {
   color: var(--subtle);
-  font: calc(11px * var(--ui-font-scale)) var(--mono);
+  font: calc(10px * var(--ui-font-scale)) var(--mono);
 }
 
 .structure-key-list {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
+  gap: 5px;
+  margin-top: 6px;
 }
 
 .structure-key-list article {
-  min-width: 180px;
+  min-width: 160px;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  gap: 2px 7px;
-  padding: 7px 8px;
+  gap: 1px 6px;
+  padding: 6px 7px;
   border: 1px solid color-mix(in srgb, var(--teal) 25%, var(--border));
   border-radius: 7px;
   background: var(--teal-soft);
@@ -1940,7 +2312,7 @@ function columnPosition(column: ColumnRef) {
 .structure-existing-keys > p,
 .structure-existing-keys > small {
   display: block;
-  margin: 7px 0 0;
+  margin: 6px 0 0;
   color: var(--subtle);
   font-size: calc(11px * var(--ui-font-scale));
   line-height: 1.5;
@@ -1952,24 +2324,29 @@ function columnPosition(column: ColumnRef) {
 
 .structure-form {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 9px 11px;
-  margin-top: 10px;
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 8px 10px;
+  margin-top: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
 }
 
 .structure-form .form-field {
   margin: 0;
 }
 
+.structure-panel .form-field input,
+.structure-panel .form-field select {
+  height: 32px;
+}
+
 .structure-key-columns {
   grid-column: 1 / -1;
   margin: 0;
-  padding: 8px;
+  padding: 6px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 7px;
 }
 
 .structure-key-columns legend {
@@ -1981,16 +2358,16 @@ function columnPosition(column: ColumnRef) {
 
 .structure-key-columns {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 5px;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 4px;
 }
 
 .structure-key-columns label {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 7px;
+  gap: 6px;
+  padding: 5px 6px;
   border: 1px solid var(--border);
   border-radius: 6px;
   color: var(--muted);
@@ -2035,23 +2412,30 @@ function columnPosition(column: ColumnRef) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  padding-top: 3px;
+  gap: 10px;
+  padding-top: 7px;
+  border-top: 1px solid var(--border);
 }
 
 .structure-form-actions p {
   margin: 0;
   color: var(--subtle);
-  font-size: calc(11px * var(--ui-font-scale));
-  line-height: 1.5;
+  font-size: calc(10px * var(--ui-font-scale));
+  line-height: 1.4;
 }
 
 .structure-preview-card {
-  margin-top: 11px;
-  padding: 12px;
-  border: 1px solid color-mix(in srgb, var(--orange) 28%, var(--border));
-  border-radius: 10px;
+  margin-top: 0;
+}
+
+.structure-preview-step {
+  border-color: color-mix(in srgb, var(--orange) 28%, var(--border));
   background: var(--panel);
+}
+
+.structure-preview-operation {
+  color: var(--subtle);
+  font: calc(10px * var(--ui-font-scale)) var(--mono);
 }
 
 .structure-preview-head {
@@ -2073,8 +2457,8 @@ function columnPosition(column: ColumnRef) {
 }
 
 .structure-warnings {
-  margin-top: 9px;
-  padding: 9px 10px;
+  margin-top: 7px;
+  padding: 7px 9px;
   border-radius: 8px;
   color: var(--muted);
   background: var(--orange-soft);
@@ -2096,9 +2480,9 @@ function columnPosition(column: ColumnRef) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  margin-top: 9px;
-  padding-top: 9px;
+  gap: 10px;
+  margin-top: 7px;
+  padding-top: 7px;
   border-top: 1px solid var(--border);
 }
 
@@ -2119,7 +2503,7 @@ function columnPosition(column: ColumnRef) {
 }
 
 .structure-error {
-  margin-top: 10px;
+  margin-top: 0;
   padding: 9px 10px;
   border: 1px solid color-mix(in srgb, var(--red) 35%, var(--border));
   border-radius: 8px;
@@ -2131,9 +2515,9 @@ function columnPosition(column: ColumnRef) {
 .structure-snapshot-note {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  margin-top: 11px;
-  padding: 9px 10px;
+  gap: 7px;
+  margin-top: 0;
+  padding: 8px 9px;
   border: 1px solid var(--border);
   border-radius: 8px;
   color: var(--muted);
@@ -2201,11 +2585,11 @@ function columnPosition(column: ColumnRef) {
 
 .data-row-limit select {
   height: 22px;
-  padding: 0 18px 0 4px;
+  padding: 0 26px 0 4px;
   border: 0;
   outline: none;
   color: var(--text);
-  background: var(--panel-2);
+  background-color: var(--panel-2);
   font: calc(11px * var(--ui-font-scale)) var(--mono);
 }
 
@@ -2302,7 +2686,26 @@ function columnPosition(column: ColumnRef) {
   font-size: calc(11px * var(--ui-font-scale));
 }
 
+@media (max-width: 1080px) {
+  .structure-workbench {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .structure-context {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  }
+}
+
 @media (max-width: 900px) {
+  .table-editor-view .page-actions {
+    flex-wrap: wrap;
+  }
+
+  .table-editor-picker {
+    width: min(300px, 60vw);
+  }
+
   .property-card-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -2323,8 +2726,11 @@ function columnPosition(column: ColumnRef) {
     grid-column: auto;
   }
 
-  .structure-operation-card,
   .structure-form {
+    grid-template-columns: 1fr;
+  }
+
+  .structure-context {
     grid-template-columns: 1fr;
   }
 

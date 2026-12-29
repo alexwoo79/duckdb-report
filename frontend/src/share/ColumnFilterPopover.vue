@@ -38,6 +38,7 @@ function addDraft(columnName: string) {
     column: columnName || props.columns[0]?.name || "",
     operator: defaultFilterOperator(column?.type ?? ""),
     value: "",
+    logic: "and",
   });
 }
 
@@ -139,7 +140,7 @@ onBeforeUnmount(() => {
       <header class="column-filter-head">
         <div>
           <strong>筛选 · {{ activeColumnLabel }}</strong>
-          <small>以下条件同时满足（AND）</small>
+          <small>逐条设置 且 / 或</small>
         </div>
         <button type="button" aria-label="关闭筛选" @click="emit('close')">×</button>
       </header>
@@ -150,8 +151,16 @@ onBeforeUnmount(() => {
           :key="filter.key"
           class="column-filter-row"
         >
-          <span v-if="index === 0" class="column-filter-logic">且</span>
-          <span v-else class="column-filter-logic continuation">且</span>
+          <span v-if="index === 0" class="column-filter-logic">首条</span>
+          <select
+            v-else
+            v-model="filter.logic"
+            class="column-filter-connector"
+            aria-label="与上一条件的关系"
+          >
+            <option value="and">且</option>
+            <option value="or">或</option>
+          </select>
           <select
             v-model="filter.column"
             aria-label="筛选列"
@@ -258,7 +267,7 @@ onBeforeUnmount(() => {
 
 .column-filter-head > div {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 7px;
   min-width: 0;
 }
@@ -314,7 +323,7 @@ onBeforeUnmount(() => {
 
 .column-filter-row {
   display: grid;
-  grid-template-columns: 22px minmax(100px, 1fr) minmax(82px, 0.72fr) minmax(120px, 1.35fr) 24px;
+  grid-template-columns: 48px minmax(100px, 1fr) minmax(82px, 0.72fr) minmax(120px, 1.35fr) 24px;
   align-items: center;
   gap: 6px;
 }
@@ -325,11 +334,21 @@ onBeforeUnmount(() => {
   height: 29px;
   border: 1px solid var(--border, #d5dfe6);
   border-radius: 6px;
-  background: var(--panel, #fff);
+  background-color: var(--panel, #fff);
   color: inherit;
   font: inherit;
   font-size: 11px;
   padding: 0 7px;
+}
+
+.column-filter-row select {
+  padding-right: 24px;
+}
+
+.column-filter-row .column-filter-connector {
+  padding-left: 5px;
+  font-weight: 700;
+  text-align: center;
 }
 
 .column-filter-row input:disabled {
@@ -342,10 +361,6 @@ onBeforeUnmount(() => {
   font-size: 10px;
   font-weight: 800;
   text-align: center;
-}
-
-.column-filter-logic.continuation {
-  color: var(--muted, #8796a2);
 }
 
 .column-filter-empty {
@@ -398,7 +413,7 @@ onBeforeUnmount(() => {
   }
 
   .column-filter-row {
-    grid-template-columns: 20px minmax(0, 1fr) minmax(78px, 0.7fr) 24px;
+    grid-template-columns: 46px minmax(0, 1fr) minmax(78px, 0.7fr) 24px;
     gap: 5px;
   }
 

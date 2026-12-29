@@ -6,6 +6,7 @@ import AppIcon from "./AppIcon.vue";
 import ColumnFilterPopover from "../share/ColumnFilterPopover.vue";
 import {
   isCompleteFilter,
+  matchesFilterGroup,
   normalizeFilters,
   type FilterColumn,
   type FilterRow,
@@ -153,13 +154,14 @@ const filteredRows = computed(() => {
     ) {
       return false;
     }
-    return completeFilters.every((filter) => {
+    const matches = (filter: FilterRow) => {
       const columnIndex = columnIndexes.get(filter.column);
       return (
         columnIndex === undefined ||
         matchesFilter(row[columnIndex], filter)
       );
-    });
+    };
+    return matchesFilterGroup(completeFilters, matches);
   });
 });
 

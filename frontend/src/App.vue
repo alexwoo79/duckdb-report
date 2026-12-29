@@ -2798,17 +2798,98 @@ onBeforeUnmount(() => {
                 </div>
               </section>
 
-              <section class="settings-card settings-about">
-                <span class="eyebrow">ABOUT</span>
-                <h2>{{ state?.settings.displayName }}</h2>
-                <p>本地 DuckDB + SQL + Quarto 分析工作台。数据与报告默认不会上传到外部服务。</p>
-                <code>
-                  duckdb_report {{ state?.settings.version }}
-                  <template v-if="state?.settings.build">
-                    · build {{ state.settings.build }}
-                  </template>
-                  · Go + Vue 3 + Wails
-                </code>
+              <section class="settings-card">
+                <div class="settings-card-head">
+                  <div class="settings-card-icon"><AppIcon name="sun" :size="19" /></div>
+                  <div>
+                    <span class="eyebrow">APPEARANCE</span>
+                    <h2>界面主题</h2>
+                  </div>
+                </div>
+                <div class="theme-options" role="group" aria-label="界面主题">
+                  <button
+                    v-for="option in themeOptions"
+                    :key="option.id"
+                    type="button"
+                    :class="{ active: theme === option.id }"
+                    :aria-pressed="theme === option.id"
+                    @click="setTheme(option.id)"
+                  >
+                    <span class="theme-preview" :class="option.id"></span>
+                    <strong>{{ option.label }}</strong>
+                    <small>{{ option.description }}</small>
+                  </button>
+                </div>
+                <div class="ui-font-size-setting">
+                  <div class="ui-font-size-head">
+                    <div>
+                      <strong>界面字体大小</strong>
+                      <small>影响菜单、表格、按钮和设置页面文字</small>
+                    </div>
+                    <span>{{ settingsDraft.uiFontSize }} px</span>
+                  </div>
+                  <input
+                    v-model.number="settingsDraft.uiFontSize"
+                    type="range"
+                    min="11"
+                    max="17"
+                    step="1"
+                    aria-label="界面字体大小"
+                  />
+                  <div class="ui-font-size-presets">
+                    <button
+                      v-for="option in uiFontSizeOptions"
+                      :key="option.value"
+                      type="button"
+                      :class="{ active: settingsDraft.uiFontSize === option.value }"
+                      @click="settingsDraft.uiFontSize = option.value"
+                    >
+                      <strong>{{ option.label }}</strong>
+                      <small>{{ option.value }} px</small>
+                    </button>
+                  </div>
+                  <p>编辑器文字大小可在 SQL/QMD 编辑栏使用快捷键单独调整。</p>
+                </div>
+              </section>
+
+            </div>
+
+            <div class="settings-column">
+              <section class="settings-card">
+                <div class="settings-card-head">
+                  <div class="settings-card-icon"><AppIcon name="terminal" :size="19" /></div>
+                  <div>
+                    <span class="eyebrow">RUNTIME</span>
+                    <h2>报告运行时</h2>
+                  </div>
+                </div>
+                <div class="runtime-checks">
+                  <div class="runtime-check">
+                    <span class="env-dot ready"></span>
+                    <div><strong>DuckDB</strong><small>{{ state?.environment.duckdbVersion }}</small></div>
+                    <span class="runtime-check-status">可用</span>
+                  </div>
+                  <div class="runtime-check">
+                    <span class="env-dot" :class="{ ready: state?.environment.quartoPath }"></span>
+                    <div><strong>Quarto</strong><small>{{ state?.environment.quartoVersion || "未找到" }}</small></div>
+                    <span class="runtime-check-status">{{ state?.environment.quartoPath ? "可用" : "缺失" }}</span>
+                  </div>
+                  <div class="runtime-check">
+                    <span class="env-dot" :class="{ ready: state?.environment.rPath }"></span>
+                    <div><strong>R / Rscript</strong><small>{{ state?.environment.rVersion || "未安装" }}</small></div>
+                    <span class="runtime-check-status">{{ state?.environment.rPath ? "可用" : "可选" }}</span>
+                  </div>
+                  <div class="runtime-check">
+                    <span class="env-dot" :class="{ ready: state?.environment.pythonPath }"></span>
+                    <div><strong>Python / Jupyter</strong><small>{{ state?.environment.pythonVersion || "未安装" }}</small></div>
+                    <span class="runtime-check-status">{{ state?.environment.jupyterAvailable ? "可用" : "可选" }}</span>
+                  </div>
+                  <div class="runtime-check">
+                    <span class="env-dot" :class="{ ready: state?.environment.pdfAvailable }"></span>
+                    <div><strong>PDF / Typst</strong><small>Quarto 报告导出能力</small></div>
+                    <span class="runtime-check-status">{{ state?.environment.pdfAvailable ? "可用" : "缺失" }}</span>
+                  </div>
+                </div>
               </section>
 
               <section class="settings-card settings-update-card">
@@ -2970,98 +3051,20 @@ onBeforeUnmount(() => {
                   </p>
                 </div>
               </section>
-            </div>
 
-            <div class="settings-column">
-              <section class="settings-card">
-                <div class="settings-card-head">
-                  <div class="settings-card-icon"><AppIcon name="sun" :size="19" /></div>
-                  <div>
-                    <span class="eyebrow">APPEARANCE</span>
-                    <h2>界面主题</h2>
-                  </div>
-                </div>
-                <div class="theme-options" role="group" aria-label="界面主题">
-                  <button
-                    v-for="option in themeOptions"
-                    :key="option.id"
-                    type="button"
-                    :class="{ active: theme === option.id }"
-                    :aria-pressed="theme === option.id"
-                    @click="setTheme(option.id)"
-                  >
-                    <span class="theme-preview" :class="option.id"></span>
-                    <strong>{{ option.label }}</strong>
-                    <small>{{ option.description }}</small>
-                  </button>
-                </div>
-                <div class="ui-font-size-setting">
-                  <div class="ui-font-size-head">
-                    <div>
-                      <strong>界面字体大小</strong>
-                      <small>影响菜单、表格、按钮和设置页面文字</small>
-                    </div>
-                    <span>{{ settingsDraft.uiFontSize }} px</span>
-                  </div>
-                  <input
-                    v-model.number="settingsDraft.uiFontSize"
-                    type="range"
-                    min="11"
-                    max="17"
-                    step="1"
-                    aria-label="界面字体大小"
-                  />
-                  <div class="ui-font-size-presets">
-                    <button
-                      v-for="option in uiFontSizeOptions"
-                      :key="option.value"
-                      type="button"
-                      :class="{ active: settingsDraft.uiFontSize === option.value }"
-                      @click="settingsDraft.uiFontSize = option.value"
-                    >
-                      <strong>{{ option.label }}</strong>
-                      <small>{{ option.value }} px</small>
-                    </button>
-                  </div>
-                  <p>编辑器文字大小可在 SQL/QMD 编辑栏使用快捷键单独调整。</p>
-                </div>
-              </section>
-
-              <section class="settings-card">
-                <div class="settings-card-head">
-                  <div class="settings-card-icon"><AppIcon name="terminal" :size="19" /></div>
-                  <div>
-                    <span class="eyebrow">RUNTIME</span>
-                    <h2>报告运行时</h2>
-                  </div>
-                </div>
-                <div class="runtime-checks">
-                  <div class="runtime-check">
-                    <span class="env-dot ready"></span>
-                    <div><strong>DuckDB</strong><small>{{ state?.environment.duckdbVersion }}</small></div>
-                    <span class="runtime-check-status">可用</span>
-                  </div>
-                  <div class="runtime-check">
-                    <span class="env-dot" :class="{ ready: state?.environment.quartoPath }"></span>
-                    <div><strong>Quarto</strong><small>{{ state?.environment.quartoVersion || "未找到" }}</small></div>
-                    <span class="runtime-check-status">{{ state?.environment.quartoPath ? "可用" : "缺失" }}</span>
-                  </div>
-                  <div class="runtime-check">
-                    <span class="env-dot" :class="{ ready: state?.environment.rPath }"></span>
-                    <div><strong>R / Rscript</strong><small>{{ state?.environment.rVersion || "未安装" }}</small></div>
-                    <span class="runtime-check-status">{{ state?.environment.rPath ? "可用" : "可选" }}</span>
-                  </div>
-                  <div class="runtime-check">
-                    <span class="env-dot" :class="{ ready: state?.environment.pythonPath }"></span>
-                    <div><strong>Python / Jupyter</strong><small>{{ state?.environment.pythonVersion || "未安装" }}</small></div>
-                    <span class="runtime-check-status">{{ state?.environment.jupyterAvailable ? "可用" : "可选" }}</span>
-                  </div>
-                  <div class="runtime-check">
-                    <span class="env-dot" :class="{ ready: state?.environment.pdfAvailable }"></span>
-                    <div><strong>PDF / Typst</strong><small>Quarto 报告导出能力</small></div>
-                    <span class="runtime-check-status">{{ state?.environment.pdfAvailable ? "可用" : "缺失" }}</span>
-                  </div>
-                </div>
+              <section class="settings-card settings-about">
+                <span class="eyebrow">ABOUT</span>
+                <h2>{{ state?.settings.displayName }}</h2>
+                <p>本地 DuckDB + SQL + Quarto 分析工作台。数据与报告默认不会上传到外部服务。</p>
+                <code class="settings-about-meta">
+                  <span>
+                    duckdb_report {{ state?.settings.version }}
+                    <template v-if="state?.settings.build">
+                      · build {{ state.settings.build }}
+                    </template>
+                  </span>
+                  <span>Go + Vue 3 + Wails</span>
+                </code>
               </section>
             </div>
 

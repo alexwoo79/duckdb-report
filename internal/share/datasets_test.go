@@ -10,6 +10,56 @@ import (
 	"github.com/alexwoo79/duckdb-report/internal/model"
 )
 
+func TestShareSourceSnapshotSupportsSelfReferencingForeignKeys(t *testing.T) {
+	fixture := newShareFixture(t)
+	if _, err := fixture.database.Query(context.Background(), `
+		CREATE TABLE employee_refs (
+			employee_id INTEGER PRIMARY KEY,
+			manager_employee_id INTEGER REFERENCES employee_refs(employee_id)
+		);
+		INSERT INTO employee_refs VALUES (1, NULL);
+		INSERT INTO employee_refs VALUES (2, 1);
+	`, 100); err != nil {
+		t.Fatal(err)
+	}
+	info, err := fixture.manager.InspectWorkspaceShareSource(context.Background())
+	if err != nil {
+		t.Fatalf("InspectWorkspaceShareSource() with foreign keys: %v", err)
+	}
+	found := false
+	for _, dataset := range info.Datasets {
+		if dataset.Name == "employee_refs" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("employee_refs was not offered for sharing: %#v", info.Datasets)
+	}
+	saved, err := fixture.manager.SaveShare(context.Background(), model.SaveShareRequest{
+		Name: "外键分享",
+		Datasets: []model.ShareDatasetSelection{{
+			Schema: "main",
+			Name:   "employee_refs",
+		}},
+	})
+	if err != nil {
+		t.Fatalf("SaveShare() with foreign keys: %v", err)
+	}
+	result, err := fixture.manager.queryDataset(
+		context.Background(),
+		saved.ID,
+		saved.Datasets[0].ID,
+		queryRequest{Page: 1, PageSize: 50},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Total != 2 {
+		t.Fatalf("shared foreign key table total = %d, want 2", result.Total)
+	}
+}
+
 func attachExternalOrders(t *testing.T, fixture shareFixture) string {
 	t.Helper()
 	externalPath := filepath.Join(t.TempDir(), "external.duckdb")

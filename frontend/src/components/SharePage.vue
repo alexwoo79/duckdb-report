@@ -1464,7 +1464,7 @@ onBeforeUnmount(() => {
 
 .share-page-body {
   display: grid;
-  grid-template-columns: minmax(300px, 0.95fr) minmax(0, 1.05fr);
+  grid-template-columns: minmax(270px, 300px) minmax(0, 1fr);
   align-items: start;
   gap: 12px;
 }
@@ -1474,7 +1474,7 @@ onBeforeUnmount(() => {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 .share-page .share-card {
@@ -1651,6 +1651,10 @@ onBeforeUnmount(() => {
   grid-template-columns: minmax(0, 1.6fr) minmax(120px, 0.8fr);
 }
 
+.share-grid.share-content-meta {
+  grid-template-columns: minmax(0, 0.82fr) minmax(160px, 1.18fr);
+}
+
 .share-grid label,
 .share-field {
   display: flex;
@@ -1740,7 +1744,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border);
   border-radius: 8px;
   color: var(--text);
-  background: var(--panel-2);
+  background-color: var(--panel-2);
   font: inherit;
   font-size: calc(11px * var(--ui-font-scale));
   font-weight: 500;
@@ -1752,6 +1756,11 @@ onBeforeUnmount(() => {
 .share-field select {
   height: 36px;
   padding: 0 10px;
+}
+
+.share-grid select,
+.share-field select {
+  padding-right: 26px;
 }
 
 .share-field textarea,
@@ -1876,7 +1885,7 @@ onBeforeUnmount(() => {
 
 .share-dataset-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
   gap: 8px;
   max-height: 320px;
   margin-top: 7px;
@@ -2070,7 +2079,7 @@ onBeforeUnmount(() => {
   background: var(--teal-soft);
 }
 
-@media (max-width: 980px) {
+@media (max-width: 1180px) {
   .share-page-body {
     grid-template-columns: minmax(0, 1fr);
   }

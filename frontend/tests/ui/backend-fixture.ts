@@ -29,6 +29,11 @@ WHERE order_date >= DATE '2026-01-01'
 GROUP BY 1, 2
 ORDER BY 月份 DESC, 销售额 DESC;`;
 
+const regionDetailSQL = `SELECT region, sum(revenue) AS revenue
+FROM sales.main.orders
+WHERE region = $region
+GROUP BY 1;`;
+
 const report = `---
 title: "月度销售分析"
 subtitle: "经营数据周报"
@@ -99,7 +104,7 @@ const bootstrap = {
       name: "地区销售明细",
       description: "按地区和时间范围查看订单表现。",
       sqlFile: "sql/region_detail.sql",
-      sql: "SELECT region, sum(revenue) AS revenue FROM orders WHERE region = {{ region }} GROUP BY 1",
+      sql: regionDetailSQL,
       parameters: [
         {
           key: "region",
@@ -266,6 +271,7 @@ export async function installBackendFixture(
     ({
       bootstrap,
       sql,
+      regionDetailSQL,
       report,
       queryResult,
       tableResult,
@@ -585,10 +591,17 @@ export async function installBackendFixture(
         }),
         SQLParserCompletions: () => [],
         ListSQLCompletionFiles: () => [],
-        ReadText: (path: unknown) => ({
-          path,
-          content: String(path).endsWith(".qmd") ? report : sql,
-        }),
+        ReadText: (path: unknown) => {
+          const filePath = String(path);
+          return {
+            path,
+            content: filePath.endsWith(".qmd")
+              ? report
+              : filePath.endsWith("region_detail.sql")
+                ? regionDetailSQL
+                : sql,
+          };
+        },
         SaveText: (path: unknown, content: unknown) => ({ path, content }),
         SaveSQLAs: (_content: unknown) => ({
           path: "sql/untitled.sql",
@@ -709,6 +722,7 @@ export async function installBackendFixture(
     {
       bootstrap,
       sql,
+      regionDetailSQL,
       report,
       queryResult,
       tableResult,

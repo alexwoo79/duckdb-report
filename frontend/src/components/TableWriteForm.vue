@@ -135,6 +135,15 @@ watch(
 
 watch([mode, selectedTableKey], resetEditors, { immediate: true });
 
+watch(
+  [fields, filters],
+  () => {
+    confirmUpdate.value = false;
+    if (!busy.value) errorNote.value = "";
+  },
+  { deep: true },
+);
+
 function tableKey(table: Pick<SQLCompletionTable, "catalog" | "schema" | "name">) {
   return `${table.catalog}\u0000${table.schema}\u0000${table.name}`;
 }
@@ -433,31 +442,30 @@ function close() {
             <span class="eyebrow">TABLE ROW EDITOR</span>
             <h2>新增与更新数据</h2>
           </div>
+          <div class="write-mode-switch" role="tablist" aria-label="写入模式">
+            <button
+              type="button"
+              :class="{ active: mode === 'insert' }"
+              :aria-selected="mode === 'insert'"
+              role="tab"
+              @click="mode = 'insert'"
+            >
+              <AppIcon name="plus" :size="13" />
+              新增记录
+            </button>
+            <button
+              type="button"
+              :class="{ active: mode === 'update' }"
+              :aria-selected="mode === 'update'"
+              role="tab"
+              @click="mode = 'update'"
+            >
+              <AppIcon name="refresh" :size="13" />
+              更新记录
+            </button>
+          </div>
           <button type="button" class="text-button" :disabled="busy" @click="close">
             关闭
-          </button>
-        </div>
-
-        <div class="write-mode-switch" role="tablist" aria-label="写入模式">
-          <button
-            type="button"
-            :class="{ active: mode === 'insert' }"
-            :aria-selected="mode === 'insert'"
-            role="tab"
-            @click="mode = 'insert'"
-          >
-            <AppIcon name="plus" :size="14" />
-            新增记录
-          </button>
-          <button
-            type="button"
-            :class="{ active: mode === 'update' }"
-            :aria-selected="mode === 'update'"
-            role="tab"
-            @click="mode = 'update'"
-          >
-            <AppIcon name="refresh" :size="14" />
-            更新记录
           </button>
         </div>
 
@@ -490,9 +498,9 @@ function close() {
           <div class="write-form-scroll">
             <section class="write-section">
               <div class="write-section-head">
-                <div>
-                  <span class="eyebrow">COLUMN VALUES</span>
+                <div class="write-section-title">
                   <h3>{{ mode === "insert" ? "字段值" : "要修改的字段" }}</h3>
+                  <span>{{ previewValues.length }} 个字段</span>
                 </div>
                 <p v-if="mode === 'insert'">
                   可为字段指定值、NULL，或省略并使用数据库默认值。
@@ -626,9 +634,9 @@ function close() {
 
             <section v-if="mode === 'update'" class="write-section">
               <div class="write-section-head">
-                <div>
-                  <span class="eyebrow">MATCH ROWS</span>
+                <div class="write-section-title">
                   <h3>更新条件</h3>
+                  <span>{{ filters.length }} 个条件</span>
                 </div>
                 <button type="button" class="text-button" @click="addFilter">
                   <AppIcon name="plus" :size="13" /> 添加条件
@@ -682,8 +690,7 @@ function close() {
 
             <section class="write-section">
               <div class="write-section-head">
-                <div>
-                  <span class="eyebrow">PARAMETERIZED SQL</span>
+                <div class="write-section-title">
                   <h3>执行预览</h3>
                 </div>
                 <span class="write-parameter-count">
@@ -694,7 +701,7 @@ function close() {
               <SqlPreview
                 :sql="previewSQL"
                 aria-label="参数化执行 SQL 预览"
-                :max-height="128"
+                :max-height="112"
               />
             </section>
 
@@ -749,12 +756,12 @@ function close() {
 <style scoped>
 .table-write-backdrop {
   z-index: 95;
-  padding: 24px;
+  padding: 14px;
 }
 
 .table-write-card {
-  width: min(860px, 100%);
-  max-height: calc(100vh - 48px);
+  width: min(1080px, 100%);
+  max-height: calc(100vh - 28px);
   display: flex;
   flex-direction: column;
   padding: 0;
@@ -764,8 +771,19 @@ function close() {
 .table-write-head {
   flex: 0 0 auto;
   margin: 0;
-  padding: 18px 20px 14px;
+  gap: 9px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--border);
+}
+
+.table-write-head .modal-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+}
+
+.table-write-head h2 {
+  font-size: calc(15px * var(--ui-font-scale));
 }
 
 .table-write-head > div:nth-child(2) {
@@ -774,28 +792,29 @@ function close() {
 }
 
 .write-mode-switch {
-  flex: 0 0 auto;
+  width: 232px;
+  flex: 0 0 232px;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px;
-  margin: 12px 20px 0;
-  padding: 4px;
+  gap: 2px;
+  margin: 0;
+  padding: 2px;
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: 7px;
   background: var(--panel-2);
 }
 
 .write-mode-switch button {
-  height: 34px;
+  height: 28px;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 5px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 5px;
   color: var(--muted);
   background: transparent;
-  font-size: calc(11px * var(--ui-font-scale));
+  font-size: calc(10px * var(--ui-font-scale));
   font-weight: 580;
   cursor: pointer;
 }
@@ -832,27 +851,35 @@ function close() {
   flex: 0 0 auto;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  align-items: end;
-  gap: 12px;
-  padding: 12px 20px;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
   border-bottom: 1px solid var(--border);
 }
 
 .write-table-picker .form-field {
   margin: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.write-table-picker .form-field > span {
+  white-space: nowrap;
 }
 
 .write-table-meta {
-  height: 37px;
+  height: 31px;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 5px;
   color: var(--subtle);
-  font: calc(11px * var(--ui-font-scale)) var(--mono);
+  font: calc(10px * var(--ui-font-scale)) var(--mono);
 }
 
 .write-table-meta span {
-  padding: 4px 7px;
+  padding: 2px 6px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--panel-2);
@@ -862,67 +889,74 @@ function close() {
   min-height: 0;
   flex: 1 1 auto;
   overflow: auto;
-  padding: 14px 20px 18px;
+  padding: 8px 14px 12px;
 }
 
 .write-section + .write-section {
-  margin-top: 14px;
+  margin-top: 10px;
 }
 
 .write-section-head {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  gap: 18px;
-  margin-bottom: 8px;
+  gap: 12px;
+  margin-bottom: 6px;
 }
 
 .write-section-head h3 {
-  margin: 2px 0 0;
-  font-size: calc(12px * var(--ui-font-scale));
+  margin: 0;
+  font-size: calc(11px * var(--ui-font-scale));
+}
+
+.write-section-title {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+}
+
+.write-section-title > span {
+  color: var(--subtle);
+  font: calc(10px * var(--ui-font-scale)) var(--mono);
 }
 
 .write-section-head p {
   max-width: 470px;
   margin: 0;
   color: var(--subtle);
-  font-size: calc(11px * var(--ui-font-scale));
-  line-height: 1.5;
+  font-size: calc(10px * var(--ui-font-scale));
+  line-height: 1.35;
   text-align: right;
 }
 
 .write-fields {
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 9px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 6px;
 }
 
 .write-field-row {
-  display: grid;
-  grid-template-columns: minmax(170px, 0.8fr) minmax(260px, 1.4fr);
-  align-items: center;
-  gap: 14px;
-  min-height: 48px;
-  padding: 7px 10px;
-  border-bottom: 1px solid var(--border);
-  background: color-mix(in srgb, var(--panel) 88%, var(--panel-2));
-}
-
-.write-field-row:last-child {
-  border-bottom: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel-2);
 }
 
 .write-field-row.inactive {
-  opacity: 0.62;
+  opacity: 0.68;
 }
 
 .write-field-meta {
   min-width: 0;
-  display: grid;
-  grid-template-columns: minmax(0, auto) auto;
-  justify-content: start;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 3px 8px;
+  gap: 3px 6px;
 }
 
 .write-field-meta strong {
@@ -933,33 +967,24 @@ function close() {
 }
 
 .write-field-meta code {
-  padding: 2px 5px;
+  padding: 1px 4px;
   border-radius: 4px;
   color: var(--blue);
   background: var(--blue-soft);
-  font-size: calc(11px * var(--ui-font-scale));
+  font-size: calc(10px * var(--ui-font-scale));
 }
 
 .write-field-meta span {
-  grid-column: 1 / -1;
   color: var(--subtle);
-  font-size: calc(11px * var(--ui-font-scale));
+  font-size: calc(10px * var(--ui-font-scale));
 }
 
 .write-field-control {
   min-width: 0;
-  display: grid;
-  grid-template-columns: auto minmax(120px, 1fr);
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-}
-
-.write-field-control.update-control {
-  grid-template-columns: auto auto minmax(120px, 1fr);
-}
-
-.write-field-control.update-control.current-only {
-  grid-template-columns: auto minmax(0, 1fr);
+  gap: 5px;
 }
 
 .write-field-control input,
@@ -967,14 +992,25 @@ function close() {
 .write-filter-row input,
 .write-filter-row select {
   min-width: 0;
-  height: 31px;
-  padding: 0 8px;
+  height: 28px;
+  padding: 0 7px;
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: 6px;
   outline: none;
   color: var(--text);
-  background: var(--panel-2);
-  font-size: calc(11px * var(--ui-font-scale));
+  background-color: var(--panel-2);
+  font-size: calc(10px * var(--ui-font-scale));
+}
+
+.write-field-control select,
+.write-filter-row select {
+  padding-right: 26px;
+}
+
+.write-field-control > input:not([type="checkbox"]),
+.write-field-control > select {
+  flex: 1 1 110px;
+  width: auto;
 }
 
 .write-field-control input:focus,
@@ -986,21 +1022,22 @@ function close() {
 
 .write-value-mode {
   display: inline-flex;
-  padding: 2px;
+  flex: 0 0 auto;
+  padding: 1px;
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: 6px;
   background: var(--panel-2);
 }
 
 .write-value-mode button {
-  height: 24px;
-  min-width: 34px;
-  padding: 0 6px;
+  height: 22px;
+  min-width: 30px;
+  padding: 0 5px;
   border: 0;
-  border-radius: 5px;
+  border-radius: 4px;
   color: var(--subtle);
   background: transparent;
-  font-size: calc(11px * var(--ui-font-scale));
+  font-size: calc(10px * var(--ui-font-scale));
   cursor: pointer;
 }
 
@@ -1011,18 +1048,19 @@ function close() {
 }
 
 .write-static-value {
-  height: 31px;
+  height: 28px;
   display: flex;
   align-items: center;
   color: var(--subtle);
-  font: calc(11px * var(--ui-font-scale)) var(--mono);
+  font: calc(10px * var(--ui-font-scale)) var(--mono);
 }
 
 .write-current-value {
   min-width: 0;
+  flex: 1;
   overflow: hidden;
   color: var(--muted);
-  font: calc(11px * var(--ui-font-scale)) var(--mono);
+  font: calc(10px * var(--ui-font-scale)) var(--mono);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1030,9 +1068,10 @@ function close() {
 .write-include {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  flex: 0 0 auto;
+  gap: 4px;
   color: var(--muted);
-  font-size: calc(11px * var(--ui-font-scale));
+  font-size: calc(10px * var(--ui-font-scale));
   white-space: nowrap;
 }
 
@@ -1046,56 +1085,62 @@ function close() {
 .write-filter-list {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 5px;
 }
 
 .write-filter-row {
   display: grid;
   grid-template-columns: minmax(120px, 1fr) 105px minmax(130px, 1.2fr) auto;
   align-items: center;
-  gap: 7px;
-  padding: 7px;
+  gap: 5px;
+  padding: 4px 5px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 6px;
   background: var(--panel-2);
 }
 
 .write-no-value {
-  height: 31px;
+  height: 28px;
   display: flex;
   align-items: center;
   color: var(--subtle);
-  font-size: calc(11px * var(--ui-font-scale));
+  font-size: calc(10px * var(--ui-font-scale));
 }
 
 .write-safety-note {
-  margin: 7px 0 0;
+  margin: 5px 0 0;
   color: var(--subtle);
-  font-size: calc(11px * var(--ui-font-scale));
+  font-size: calc(10px * var(--ui-font-scale));
 }
 
 .write-parameter-count {
   color: var(--subtle);
-  font: calc(11px * var(--ui-font-scale)) var(--mono);
+  font: calc(10px * var(--ui-font-scale)) var(--mono);
+}
+
+.write-section-head .text-button {
+  height: 26px;
+  padding: 0 5px;
+  font-size: calc(10px * var(--ui-font-scale));
 }
 
 .write-error {
-  margin-top: 12px;
-  padding: 9px 10px;
+  margin-top: 8px;
+  padding: 7px 9px;
   border: 1px solid color-mix(in srgb, var(--red) 36%, var(--border));
   border-radius: 8px;
   color: var(--red);
   background: var(--red-soft);
-  font-size: calc(11px * var(--ui-font-scale));
+  font-size: calc(10px * var(--ui-font-scale));
 }
 
 .write-confirm {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  margin-top: 12px;
-  padding: 11px 12px;
+  gap: 10px;
+  margin-top: 8px;
+  padding: 8px 9px;
   border: 1px solid color-mix(in srgb, var(--orange) 36%, var(--border));
   border-radius: 9px;
   background: var(--orange-soft);
@@ -1109,14 +1154,14 @@ function close() {
 .write-confirm p {
   margin: 3px 0 0;
   color: var(--muted);
-  font-size: calc(11px * var(--ui-font-scale));
+  font-size: calc(10px * var(--ui-font-scale));
 }
 
 .write-actions {
   flex: 0 0 auto;
   align-items: center;
   margin: 0;
-  padding: 12px 20px;
+  padding: 8px 14px;
   border-top: 1px solid var(--border);
   background: var(--panel);
 }
@@ -1124,36 +1169,50 @@ function close() {
 .write-actions > span {
   margin-right: auto;
   color: var(--subtle);
-  font-size: calc(11px * var(--ui-font-scale));
+  font-size: calc(10px * var(--ui-font-scale));
+}
+
+.write-actions .modal-action-group > button {
+  height: 31px;
+  padding: 0 10px;
 }
 
 @media (max-width: 760px) {
   .table-write-backdrop {
-    padding: 10px;
+    padding: 8px;
   }
 
   .table-write-card {
-    max-height: calc(100vh - 20px);
+    max-height: calc(100vh - 16px);
+  }
+
+  .table-write-head {
+    flex-wrap: wrap;
+    padding: 8px 10px;
+  }
+
+  .write-mode-switch {
+    order: 5;
+    width: 100%;
+    flex-basis: 100%;
   }
 
   .write-table-picker,
-  .write-field-row,
   .write-filter-row {
     grid-template-columns: 1fr;
+  }
+
+  .write-table-picker .form-field {
+    grid-template-columns: 1fr;
+    gap: 3px;
   }
 
   .write-table-meta {
     height: auto;
   }
 
-  .write-field-control,
-  .write-field-control.update-control {
-    grid-template-columns: auto minmax(0, 1fr);
-  }
-
-  .write-field-control.update-control .write-value-mode {
-    grid-column: 1 / -1;
-    justify-self: start;
+  .write-fields {
+    grid-template-columns: 1fr;
   }
 
   .write-section-head p {

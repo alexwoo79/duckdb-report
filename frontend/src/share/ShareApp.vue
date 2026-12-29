@@ -926,6 +926,7 @@ function currentFilterPayload() {
       column: filter.column,
       operator: filter.operator,
       value: filter.value,
+      connector: filter.logic,
     }));
 }
 
@@ -1104,6 +1105,7 @@ function addFilter() {
     column: definition?.name ?? "",
     operator: defaultFilterOperator(definition?.type ?? ""),
     value: "",
+    logic: "and",
   });
 }
 
@@ -1747,6 +1749,16 @@ function handleVisibilityChange() {
 
             <div v-if="filtersOpen" class="filter-panel">
               <div v-for="(filter, index) in filters" :key="filter.key" class="filter-row">
+                <span v-if="index === 0" class="filter-connector-label">条件</span>
+                <select
+                  v-else
+                  v-model="filter.logic"
+                  class="filter-connector"
+                  aria-label="与上一条件的关系"
+                >
+                  <option value="and">且</option>
+                  <option value="or">或</option>
+                </select>
                 <select v-model="filter.column">
                   <option
                     v-for="column in activeDataset?.columns ?? []"

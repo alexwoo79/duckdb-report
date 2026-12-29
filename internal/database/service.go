@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -47,6 +48,12 @@ type DatabaseSnapshot struct {
 type ReadOnlyAttachment struct {
 	Name string
 	Path string
+}
+
+type snapshotDatabaseFile struct {
+	Name     string
+	Path     string
+	ReadOnly bool
 }
 
 var erDiagramRequiredColumns = []string{
@@ -188,10 +195,10 @@ func (s *Service) Version(ctx context.Context) (string, error) {
 }
 
 // Snapshot copies the active database to a new DuckDB file at destination.
-// It checkpoints the source before attaching the destination and fails if the
-// destination is empty or already exists. Relative destinations are resolved
-// against the service base directory when configured. An incomplete destination
-// is removed when the copy fails or is canceled.
+// File-backed databases are checkpointed and copied directly so foreign keys
+// are not revalidated by COPY FROM DATABASE. In-memory databases use the legacy
+// database-copy path. An incomplete destination is removed on failure or when
+// canceled.
 func (s *Service) Snapshot(ctx context.Context, destination string) error {
 	if strings.TrimSpace(destination) == "" {
 		return errors.New("snapshot destination is empty")
@@ -217,21 +224,32 @@ func (s *Service) Snapshot(ctx context.Context, destination string) error {
 	if err := s.db.QueryRowContext(ctx, "SELECT current_database()").Scan(&databaseName); err != nil {
 		return fmt.Errorf("read current database name: %w", err)
 	}
-	if _, err := s.db.ExecContext(ctx, "CHECKPOINT"); err != nil {
-		return fmt.Errorf("checkpoint before snapshot: %w", err)
+	sourcePath, err := s.snapshotSourcePath(s.path)
+	if err != nil {
+		return err
 	}
-	return s.copyDatabaseLocked(ctx, databaseName, destination)
+	if sourcePath == "" {
+		return s.copyDatabaseLocked(ctx, databaseName, destination)
+	}
+	if err := s.checkpointSnapshotDatabaseLocked(ctx, databaseName); err != nil {
+		return err
+	}
+	if err := copySnapshotFileSet(ctx, sourcePath, destination); err != nil {
+		return fmt.Errorf("copy report snapshot: %w", err)
+	}
+	return nil
 }
 
 // SnapshotAll copies the current database and every attached user database
 // into destinationDir. The current snapshot keeps its catalog name in the file
 // name so reopening it preserves qualified references to that catalog. The
 // destination directory must already exist and must not contain the generated
-// snapshot files.
+// snapshot files. Writable file-backed catalogs are checkpointed and copied
+// directly to avoid COPY FROM DATABASE foreign-key ordering failures.
 func (s *Service) SnapshotAll(
 	ctx context.Context,
 	destinationDir string,
-) (DatabaseSnapshot, error) {
+) (result DatabaseSnapshot, returnErr error) {
 	if strings.TrimSpace(destinationDir) == "" {
 		return DatabaseSnapshot{}, errors.New("snapshot directory is empty")
 	}
@@ -253,63 +271,285 @@ func (s *Service) SnapshotAll(
 	if err := ctx.Err(); err != nil {
 		return DatabaseSnapshot{}, err
 	}
-	var currentDatabase string
-	if err := s.db.QueryRowContext(ctx, "SELECT current_database()").Scan(&currentDatabase); err != nil {
-		return DatabaseSnapshot{}, fmt.Errorf("read current database name: %w", err)
-	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT database_name
-		FROM duckdb_databases()
-		WHERE database_name NOT IN ('system', 'temp')
-		ORDER BY database_name
-	`)
+
+	databases, err := s.snapshotDatabasesLocked(ctx)
 	if err != nil {
-		return DatabaseSnapshot{}, fmt.Errorf("list databases for snapshot: %w", err)
+		return DatabaseSnapshot{}, err
 	}
-	var databaseNames []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			_ = rows.Close()
-			return DatabaseSnapshot{}, fmt.Errorf("scan database for snapshot: %w", err)
+	for _, database := range databases {
+		if database.Path == "" || database.ReadOnly {
+			continue
 		}
-		if name != currentDatabase {
-			databaseNames = append(databaseNames, name)
+		if err := s.checkpointSnapshotDatabaseLocked(ctx, database.Name); err != nil {
+			return DatabaseSnapshot{}, err
 		}
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return DatabaseSnapshot{}, fmt.Errorf("iterate databases for snapshot: %w", err)
-	}
-	if err := rows.Close(); err != nil {
-		return DatabaseSnapshot{}, fmt.Errorf("close database list for snapshot: %w", err)
-	}
-	if _, err := s.db.ExecContext(ctx, "CHECKPOINT"); err != nil {
-		return DatabaseSnapshot{}, fmt.Errorf("checkpoint before snapshot: %w", err)
 	}
 
-	result := DatabaseSnapshot{
+	currentDatabase := databases[0].Name
+	result = DatabaseSnapshot{
 		CurrentCatalog: currentDatabase,
 		CurrentPath: filepath.Join(
 			absoluteDir,
 			sanitizeSnapshotFilename(currentDatabase)+".duckdb",
 		),
-		Catalogs: make([]CatalogSnapshot, 0, len(databaseNames)),
+		Catalogs: make([]CatalogSnapshot, 0, len(databases)-1),
 	}
-	if err := s.copyDatabaseLocked(ctx, currentDatabase, result.CurrentPath); err != nil {
-		return DatabaseSnapshot{}, err
-	}
-	for index, name := range databaseNames {
-		path := filepath.Join(absoluteDir, fmt.Sprintf("catalog-%03d.duckdb", index))
-		if err := s.copyDatabaseLocked(ctx, name, path); err != nil {
+
+	created := make([]string, 0, len(databases))
+	defer func() {
+		if returnErr == nil {
+			return
+		}
+		returnErr = errors.Join(
+			returnErr,
+			removeSnapshotFiles(created...),
+		)
+	}()
+
+	for index, database := range databases {
+		destination := result.CurrentPath
+		if index > 0 {
+			destination = filepath.Join(
+				absoluteDir,
+				fmt.Sprintf("catalog-%03d.duckdb", index-1),
+			)
+		}
+		if err := s.copySnapshotDatabaseLocked(
+			ctx,
+			database,
+			destination,
+		); err != nil {
 			return DatabaseSnapshot{}, err
 		}
+		created = append(created, destination)
+		if index == 0 {
+			continue
+		}
 		result.Catalogs = append(result.Catalogs, CatalogSnapshot{
-			Name: name,
-			Path: path,
+			Name: database.Name,
+			Path: destination,
 		})
 	}
 	return result, nil
+}
+
+func (s *Service) snapshotDatabasesLocked(
+	ctx context.Context,
+) ([]snapshotDatabaseFile, error) {
+	var currentDatabase string
+	if err := s.db.QueryRowContext(
+		ctx,
+		"SELECT current_database()",
+	).Scan(&currentDatabase); err != nil {
+		return nil, fmt.Errorf("read current database name: %w", err)
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT database_name, path, readonly
+		FROM duckdb_databases()
+		WHERE database_name NOT IN ('system', 'temp')
+		ORDER BY database_name
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list databases for snapshot: %w", err)
+	}
+	attached := make([]snapshotDatabaseFile, 0)
+	for rows.Next() {
+		var (
+			name     string
+			path     sql.NullString
+			readOnly bool
+		)
+		if err := rows.Scan(&name, &path, &readOnly); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("scan database for snapshot: %w", err)
+		}
+		if name == currentDatabase {
+			continue
+		}
+		resolved, err := s.snapshotSourcePath(path.String)
+		if err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		attached = append(attached, snapshotDatabaseFile{
+			Name:     name,
+			Path:     resolved,
+			ReadOnly: readOnly,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, fmt.Errorf("iterate databases for snapshot: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close database list for snapshot: %w", err)
+	}
+	currentPath, err := s.snapshotSourcePath(s.path)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]snapshotDatabaseFile, 0, len(attached)+1)
+	result = append(result, snapshotDatabaseFile{
+		Name: currentDatabase,
+		Path: currentPath,
+	})
+	result = append(result, attached...)
+	return result, nil
+}
+
+func (s *Service) snapshotSourcePath(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" ||
+		strings.EqualFold(value, ":memory:") ||
+		hasURIScheme(value) {
+		return "", nil
+	}
+	if s.baseDir != "" && !filepath.IsAbs(value) {
+		value = filepath.Join(s.baseDir, filepath.FromSlash(value))
+	}
+	absolute, err := filepath.Abs(value)
+	if err != nil {
+		return "", fmt.Errorf("resolve snapshot source path: %w", err)
+	}
+	return absolute, nil
+}
+
+func (s *Service) checkpointSnapshotDatabaseLocked(
+	ctx context.Context,
+	databaseName string,
+) error {
+	query := "CHECKPOINT " + quoteIdentifier(databaseName)
+	if _, err := s.db.ExecContext(ctx, query); err != nil {
+		return fmt.Errorf(
+			"checkpoint database %q before snapshot: %w",
+			databaseName,
+			err,
+		)
+	}
+	return nil
+}
+
+func (s *Service) copySnapshotDatabaseLocked(
+	ctx context.Context,
+	database snapshotDatabaseFile,
+	destination string,
+) error {
+	if database.Path == "" {
+		return s.copyDatabaseLocked(ctx, database.Name, destination)
+	}
+	if err := copySnapshotFileSet(
+		ctx,
+		database.Path,
+		destination,
+	); err != nil {
+		return fmt.Errorf(
+			"copy report snapshot for database %q: %w",
+			database.Name,
+			err,
+		)
+	}
+	return nil
+}
+
+func copySnapshotFileSet(
+	ctx context.Context,
+	source string,
+	destination string,
+) error {
+	// Read-only databases cannot be checkpointed, so retain a non-empty WAL with
+	// the copied database file when one is present.
+	if err := copySnapshotFile(ctx, source, destination); err != nil {
+		return err
+	}
+	walSource := source + ".wal"
+	info, err := os.Stat(walSource)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && info.Size() == 0) {
+		return nil
+	}
+	if err != nil {
+		return errors.Join(
+			fmt.Errorf("inspect snapshot WAL: %w", err),
+			removeSnapshotFiles(destination),
+		)
+	}
+	if err := copySnapshotFile(ctx, walSource, destination+".wal"); err != nil {
+		return errors.Join(
+			err,
+			removeSnapshotFiles(destination),
+		)
+	}
+	return nil
+}
+
+func copySnapshotFile(
+	ctx context.Context,
+	source string,
+	destination string,
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	info, err := os.Stat(source)
+	if err != nil {
+		return fmt.Errorf("inspect snapshot source %q: %w", source, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("snapshot source %q is not a regular file", source)
+	}
+	input, err := os.Open(source)
+	if err != nil {
+		return fmt.Errorf("open snapshot source %q: %w", source, err)
+	}
+	output, err := os.OpenFile(
+		destination,
+		os.O_WRONLY|os.O_CREATE|os.O_EXCL,
+		0o600,
+	)
+	if err != nil {
+		_ = input.Close()
+		return fmt.Errorf("create snapshot destination %q: %w", destination, err)
+	}
+	_, copyErr := io.Copy(output, snapshotContextReader{ctx: ctx, reader: input})
+	syncErr := output.Sync()
+	closeOutputErr := output.Close()
+	closeInputErr := input.Close()
+	if err := errors.Join(
+		copyErr,
+		syncErr,
+		closeOutputErr,
+		closeInputErr,
+	); err != nil {
+		return errors.Join(
+			fmt.Errorf("copy snapshot file: %w", err),
+			removeSnapshotFiles(destination),
+		)
+	}
+	return nil
+}
+
+type snapshotContextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r snapshotContextReader) Read(buffer []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(buffer)
+}
+
+func removeSnapshotFiles(paths ...string) error {
+	var result error
+	for _, path := range paths {
+		for _, candidate := range []string{path, path + ".wal"} {
+			if err := os.Remove(candidate); err != nil &&
+				!errors.Is(err, os.ErrNotExist) {
+				result = errors.Join(result, err)
+			}
+		}
+	}
+	return result
 }
 
 func (s *Service) copyDatabaseLocked(

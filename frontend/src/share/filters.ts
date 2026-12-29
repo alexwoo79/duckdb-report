@@ -8,7 +8,10 @@ export interface FilterRow {
   column: string;
   operator: string;
   value: string;
+  logic: FilterLogic;
 }
+
+export type FilterLogic = "and" | "or";
 
 export const filterOperators = [
   { value: "contains", label: "包含" },
@@ -44,10 +47,35 @@ export function isCompleteFilter(filter: FilterRow): boolean {
 export function normalizeFilters(filters: FilterRow[]): FilterRow[] {
   return filters
     .filter(isCompleteFilter)
-    .map((filter) => ({
+    .map((filter, index) => ({
       key: filter.key,
       column: filter.column,
       operator: filter.operator,
       value: filter.value.trim(),
+      logic:
+        index > 0 && filter.logic === "or"
+          ? "or"
+          : "and",
     }));
+}
+
+export function matchesFilterGroup(
+  filters: FilterRow[],
+  matches: (filter: FilterRow) => boolean,
+): boolean {
+  if (filters.length === 0) return true;
+  let result = false;
+  let group = false;
+  for (let index = 0; index < filters.length; index += 1) {
+    const matched = matches(filters[index]);
+    if (index === 0) {
+      group = matched;
+    } else if (filters[index].logic === "or") {
+      result = result || group;
+      group = matched;
+    } else {
+      group = group && matched;
+    }
+  }
+  return result || group;
 }

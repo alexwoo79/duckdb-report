@@ -1403,6 +1403,71 @@ func TestServiceSnapshot(t *testing.T) {
 	}
 }
 
+func TestServiceSnapshotPreservesForeignKeyData(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	sourcePath := filepath.Join(root, "source.duckdb")
+	snapshotPath := filepath.Join(root, "snapshot.duckdb")
+	source, err := Open(context.Background(), sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := source.Close(); closeErr != nil {
+			t.Errorf("source Close() error = %v", closeErr)
+		}
+	})
+	if _, err := source.Query(context.Background(), `
+		CREATE TABLE departments (
+			department_id INTEGER PRIMARY KEY
+		);
+		CREATE TABLE employees (
+			employee_id INTEGER PRIMARY KEY,
+			department_id INTEGER NOT NULL REFERENCES departments(department_id),
+			manager_employee_id INTEGER REFERENCES employees(employee_id)
+		);
+		CREATE TABLE projects (
+			project_id INTEGER PRIMARY KEY,
+			owner_employee_id INTEGER NOT NULL REFERENCES employees(employee_id)
+		);
+		INSERT INTO departments VALUES (1);
+		INSERT INTO employees VALUES (1, 1, NULL);
+		INSERT INTO employees VALUES (2, 1, 1);
+		INSERT INTO projects VALUES (10, 2);
+	`, 100); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.Snapshot(context.Background(), snapshotPath); err != nil {
+		t.Fatalf("Snapshot() with foreign keys: %v", err)
+	}
+
+	snapshot, err := Open(context.Background(), snapshotPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := snapshot.Close(); closeErr != nil {
+			t.Errorf("snapshot Close() error = %v", closeErr)
+		}
+	})
+	result, err := snapshot.Query(
+		context.Background(),
+		`
+			SELECT count(*)
+			FROM projects p
+			JOIN employees e ON e.employee_id = p.owner_employee_id
+			JOIN employees m ON m.employee_id = e.manager_employee_id
+		`,
+		10,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RowCount != 1 || fmt.Sprint(result.Rows[0][0]) != "1" {
+		t.Fatalf("snapshot foreign key query = %#v", result.Rows)
+	}
+}
+
 func TestServiceSnapshotRecoversAfterCancellation(t *testing.T) {
 	root := t.TempDir()
 	source, err := Open(context.Background(), filepath.Join(root, "source.duckdb"))
@@ -1544,6 +1609,69 @@ func TestServiceSnapshotAllWithAttachedCatalog(t *testing.T) {
 	}
 	if result.RowCount != 1 || fmt.Sprint(result.Rows[0][0]) != "1" {
 		t.Fatalf("attached snapshot query = %#v", result.Rows)
+	}
+}
+
+func TestServiceSnapshotAllPreservesForeignKeys(t *testing.T) {
+	root := t.TempDir()
+	sourcePath := filepath.Join(root, "current.duckdb")
+	service, err := Open(context.Background(), sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.Close() })
+	externalPath := filepath.Join(root, "external.duckdb")
+	if _, err := service.Query(context.Background(), fmt.Sprintf(`
+		CREATE TABLE employees (
+			employee_id INTEGER PRIMARY KEY,
+			manager_employee_id INTEGER REFERENCES employees(employee_id)
+		);
+		INSERT INTO employees VALUES (1, NULL);
+		INSERT INTO employees VALUES (2, 1);
+		ATTACH %s AS external_source;
+		CREATE TABLE external_source.main.external_parent (
+			parent_id INTEGER PRIMARY KEY
+		);
+		CREATE TABLE external_source.main.external_child (
+			child_id INTEGER PRIMARY KEY,
+			parent_id INTEGER NOT NULL REFERENCES external_source.main.external_parent(parent_id)
+		);
+		INSERT INTO external_source.main.external_parent VALUES (1);
+		INSERT INTO external_source.main.external_child VALUES (10, 1);
+	`, quoteLiteral(externalPath)), 100); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshotDir := filepath.Join(root, "snapshot")
+	if err := os.MkdirAll(snapshotDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := service.SnapshotAll(context.Background(), snapshotDir)
+	if err != nil {
+		t.Fatalf("SnapshotAll() with foreign keys: %v", err)
+	}
+	result, err := QueryReadOnlyFileWithAttachments(
+		context.Background(),
+		snapshot.CurrentPath,
+		`
+			SELECT
+				(SELECT count(*) FROM current.main.employees),
+				(SELECT count(*) FROM external_source.main.external_child)
+		`,
+		10,
+		nil,
+		[]ReadOnlyAttachment{{
+			Name: snapshot.Catalogs[0].Name,
+			Path: snapshot.Catalogs[0].Path,
+		}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RowCount != 1 ||
+		fmt.Sprint(result.Rows[0][0]) != "2" ||
+		fmt.Sprint(result.Rows[0][1]) != "1" {
+		t.Fatalf("multi-catalog foreign key snapshot = %#v", result.Rows)
 	}
 }
 

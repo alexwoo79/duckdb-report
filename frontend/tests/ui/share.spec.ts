@@ -848,7 +848,12 @@ test("column header filter sends the condition to the server query", async ({
   await installShareMock(page);
   const filterRequests: Array<{
     page?: number;
-    filters?: Array<{ column: string; operator: string; value: string }>;
+    filters?: Array<{
+      column: string;
+      operator: string;
+      value: string;
+      connector?: string;
+    }>;
   }> = [];
   page.on("request", (request) => {
     if (
@@ -892,14 +897,31 @@ test("column header filter sends the condition to the server query", async ({
   ).toBeLessThanOrEqual(393);
 
   await popover.getByPlaceholder("输入筛选值").fill("正常推进");
+  await popover.getByRole("button", { name: /添加条件/ }).click();
+  const secondRow = popover.locator(".column-filter-row").nth(1);
+  await secondRow
+    .getByLabel("与上一条件的关系")
+    .selectOption("or");
+  await secondRow.getByPlaceholder("输入筛选值").fill("已回款");
   await popover.getByRole("button", { name: "确定" }).click();
   await expect.poll(() => filterRequests.length).toBeGreaterThanOrEqual(1);
   expect(filterRequests.at(-1)?.filters).toEqual([
-    { column: "合同状态", operator: "contains", value: "正常推进" },
+    {
+      column: "合同状态",
+      operator: "contains",
+      value: "正常推进",
+      connector: "and",
+    },
+    {
+      column: "合同状态",
+      operator: "contains",
+      value: "已回款",
+      connector: "or",
+    },
   ]);
   await expect(
     page.locator(".column-filter-trigger.active"),
-  ).toContainText("1");
+  ).toContainText("2");
 });
 
 test("mobile share without a report does not probe or download one", async ({

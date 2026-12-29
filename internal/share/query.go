@@ -22,11 +22,12 @@ const (
 )
 
 type queryRequest struct {
-	Page     int           `json:"page"`
-	PageSize int           `json:"pageSize"`
-	Search   string        `json:"search"`
-	Sort     []querySort   `json:"sort"`
-	Filters  []queryFilter `json:"filters"`
+	Page        int           `json:"page"`
+	PageSize    int           `json:"pageSize"`
+	Search      string        `json:"search"`
+	Sort        []querySort   `json:"sort"`
+	Filters     []queryFilter `json:"filters"`
+	FilterLogic string        `json:"filterLogic"`
 }
 
 type querySort struct {
@@ -35,9 +36,10 @@ type querySort struct {
 }
 
 type queryFilter struct {
-	Column   string `json:"column"`
-	Operator string `json:"operator"`
-	Value    string `json:"value"`
+	Column    string `json:"column"`
+	Operator  string `json:"operator"`
+	Value     string `json:"value"`
+	Connector string `json:"connector"`
 }
 
 type queryResponse struct {
@@ -368,11 +370,12 @@ func prepareQueryScopeWithDefaultOrder(
 	defaultOrderColumn string,
 ) (queryScope, error) {
 	normalized := queryRequest{
-		Page:     request.Page,
-		PageSize: request.PageSize,
-		Search:   strings.TrimSpace(request.Search),
-		Sort:     append([]querySort{}, request.Sort...),
-		Filters:  append([]queryFilter{}, request.Filters...),
+		Page:        request.Page,
+		PageSize:    request.PageSize,
+		Search:      strings.TrimSpace(request.Search),
+		Sort:        append([]querySort{}, request.Sort...),
+		Filters:     append([]queryFilter{}, request.Filters...),
+		FilterLogic: strings.ToLower(strings.TrimSpace(request.FilterLogic)),
 	}
 	if normalized.Page < 1 {
 		normalized.Page = 1
@@ -392,6 +395,12 @@ func prepareQueryScopeWithDefaultOrder(
 	if len(normalized.Sort) > maxSorts {
 		return queryScope{}, fmt.Errorf("排序字段不能超过 %d 个", maxSorts)
 	}
+	if normalized.FilterLogic == "" {
+		normalized.FilterLogic = "and"
+	}
+	if normalized.FilterLogic != "and" && normalized.FilterLogic != "or" {
+		return queryScope{}, fmt.Errorf("不支持的筛选关系 %q", request.FilterLogic)
+	}
 
 	columns := make(map[string]model.ShareColumn, len(dataset.Columns))
 	tableAlias := quoteIdentifier(dataset.ID)
@@ -402,7 +411,7 @@ func prepareQueryScopeWithDefaultOrder(
 		return queryScope{}, errors.New("分享数据表没有可查询字段")
 	}
 
-	conditions := make([]string, 0, len(normalized.Filters)+1)
+	conditions := make([]string, 0, 2)
 	args := make([]any, 0, len(normalized.Filters)*2)
 	if normalized.Search != "" {
 		pattern := "%" + escapeLike(normalized.Search) + "%"
@@ -413,7 +422,24 @@ func prepareQueryScopeWithDefaultOrder(
 		}
 		conditions = append(conditions, "("+strings.Join(searchParts, " OR ")+")")
 	}
-	for _, filter := range normalized.Filters {
+	filterConditions := make([]string, 0, len(normalized.Filters))
+	filterConnectors := make([]string, 0, len(normalized.Filters))
+	for index, filter := range normalized.Filters {
+		connector := "and"
+		if index > 0 {
+			connector = normalized.FilterLogic
+			if raw := strings.ToLower(strings.TrimSpace(filter.Connector)); raw != "" {
+				connector = raw
+			}
+			if connector != "and" && connector != "or" {
+				return queryScope{}, fmt.Errorf(
+					"不支持的筛选关系 %q",
+					filter.Connector,
+				)
+			}
+		}
+		filterConnectors = append(filterConnectors, connector)
+
 		column, ok := columns[filter.Column]
 		if !ok {
 			return queryScope{}, fmt.Errorf("未知筛选字段 %q", filter.Column)
@@ -425,14 +451,14 @@ func prepareQueryScopeWithDefaultOrder(
 			cast := "CAST(" + expression + " AS VARCHAR)"
 			switch operator {
 			case "eq":
-				conditions = append(conditions, cast+" = ?")
+				filterConditions = append(filterConditions, cast+" = ?")
 			case "neq":
-				conditions = append(conditions, cast+" <> ?")
+				filterConditions = append(filterConditions, cast+" <> ?")
 			case "contains":
-				conditions = append(conditions, cast+" ILIKE ? ESCAPE '!'")
+				filterConditions = append(filterConditions, cast+" ILIKE ? ESCAPE '!'")
 				filter.Value = "%" + escapeLike(filter.Value) + "%"
 			case "starts_with":
-				conditions = append(conditions, cast+" ILIKE ? ESCAPE '!'")
+				filterConditions = append(filterConditions, cast+" ILIKE ? ESCAPE '!'")
 				filter.Value = escapeLike(filter.Value) + "%"
 			}
 			args = append(args, filter.Value)
@@ -443,19 +469,47 @@ func prepareQueryScopeWithDefaultOrder(
 				if err != nil || math.IsNaN(number) || math.IsInf(number, 0) {
 					return queryScope{}, fmt.Errorf("字段 %s 需要数字筛选值", column.Name)
 				}
-				conditions = append(conditions, expression+" "+symbol+" ?")
+				filterConditions = append(filterConditions, expression+" "+symbol+" ?")
 				args = append(args, number)
 			} else {
-				conditions = append(conditions, "CAST("+expression+" AS VARCHAR) "+symbol+" ?")
+				filterConditions = append(filterConditions, "CAST("+expression+" AS VARCHAR) "+symbol+" ?")
 				args = append(args, filter.Value)
 			}
 		case "is_null":
-			conditions = append(conditions, expression+" IS NULL")
+			filterConditions = append(filterConditions, expression+" IS NULL")
 		case "not_null":
-			conditions = append(conditions, expression+" IS NOT NULL")
+			filterConditions = append(filterConditions, expression+" IS NOT NULL")
 		default:
 			return queryScope{}, fmt.Errorf("不支持的筛选操作符 %q", filter.Operator)
 		}
+	}
+
+	if len(filterConditions) > 0 {
+		groups := make([][]string, 0, len(filterConditions))
+		current := []string{filterConditions[0]}
+		for index := 1; index < len(filterConditions); index++ {
+			if filterConnectors[index] == "or" {
+				groups = append(groups, current)
+				current = []string{filterConditions[index]}
+				continue
+			}
+			current = append(current, filterConditions[index])
+		}
+		groups = append(groups, current)
+
+		parts := make([]string, 0, len(groups))
+		for _, group := range groups {
+			if len(group) == 1 {
+				parts = append(parts, group[0])
+				continue
+			}
+			parts = append(parts, "("+strings.Join(group, " AND ")+")")
+		}
+		expression := strings.Join(parts, " OR ")
+		if len(groups) > 1 {
+			expression = "(" + expression + ")"
+		}
+		conditions = append(conditions, expression)
 	}
 
 	where := ""

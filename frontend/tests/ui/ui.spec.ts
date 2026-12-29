@@ -42,6 +42,32 @@ test.describe("workspace visual system", () => {
     });
   });
 
+  test("QMD editor status stays pinned to the bottom while typing", async ({
+    page,
+  }) => {
+    await openApp(page, { theme: "light" });
+    await openPrimaryView(page, "报告");
+
+    const editor = page.locator(".report-editor");
+    const status = page.locator(".qmd-editor-status");
+    await expect(status).toBeVisible();
+    const editorBox = await editor.boundingBox();
+    const statusBox = await status.boundingBox();
+    expect(editorBox).not.toBeNull();
+    expect(statusBox).not.toBeNull();
+    expect(
+      Math.abs(
+        statusBox!.y + statusBox!.height - (editorBox!.y + editorBox!.height),
+      ),
+    ).toBeLessThanOrEqual(2);
+
+    await page.locator(".qmd-code-mirror .cm-content").click();
+    await page.keyboard.press("Enter");
+    const afterStatus = await status.boundingBox();
+    expect(afterStatus).not.toBeNull();
+    expect(Math.abs(afterStatus!.y - statusBox!.y)).toBeLessThanOrEqual(1);
+  });
+
   test("settings page keeps clear hierarchy and spacing", async ({ page }) => {
     await openApp(page, { theme: "light" });
     await openPrimaryView(page, "设置");
@@ -50,9 +76,36 @@ test.describe("workspace visual system", () => {
     await expect(page.locator(".version-build-badge").first()).toHaveText(
       "build a1b2c3d-dirty",
     );
+    const columns = page.locator(".settings-layout > .settings-column");
+    await expect(columns).toHaveCount(2);
+    const leftColumn = await columns.nth(0).boundingBox();
+    const rightColumn = await columns.nth(1).boundingBox();
+    expect(leftColumn).not.toBeNull();
+    expect(rightColumn).not.toBeNull();
+    expect(Math.abs(leftColumn!.width - rightColumn!.width)).toBeLessThanOrEqual(
+      2,
+    );
+    expect(Math.abs(leftColumn!.y - rightColumn!.y)).toBeLessThanOrEqual(1);
+    expect(rightColumn!.x).toBeGreaterThan(
+      leftColumn!.x + leftColumn!.width,
+    );
     await expect(page).toHaveScreenshot("settings-light.png", {
       animations: "disabled",
     });
+
+    await page.setViewportSize({ width: 1100, height: 900 });
+    const stackedLeft = await columns.nth(0).boundingBox();
+    const stackedRight = await columns.nth(1).boundingBox();
+    expect(stackedLeft).not.toBeNull();
+    expect(stackedRight).not.toBeNull();
+    expect(stackedRight!.y).toBeGreaterThanOrEqual(
+      stackedLeft!.y + stackedLeft!.height - 1,
+    );
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth,
+      ),
+    ).toBe(false);
   });
 
   test("data editor exposes a calm, scan-friendly table workspace", async ({
@@ -115,6 +168,132 @@ test.describe("workspace visual system", () => {
       Math.abs(restored.editor - expanded.editor),
     ).toBeLessThanOrEqual(2);
     expect(withLogs.preview).toBeLessThan(expanded.preview);
+  });
+
+  test("properties overview and DDL can be resized from the divider", async ({
+    page,
+  }) => {
+    await openApp(page, { theme: "light" });
+    await openPrimaryView(page, "数据");
+    await page.getByRole("tab", { name: "Properties" }).click();
+
+    const overview = page.locator(".properties-overview");
+    const preview = page.locator(".ddl-preview-frame .sql-preview");
+    const splitter = page.getByRole("separator", {
+      name: "调整字段结构与表定义区域高度",
+    });
+    await expect(splitter).toBeVisible();
+    const beforeOverview = await overview.boundingBox();
+    const beforePreview = await preview.boundingBox();
+    const handle = await splitter.boundingBox();
+    expect(beforeOverview).not.toBeNull();
+    expect(beforePreview).not.toBeNull();
+    expect(handle).not.toBeNull();
+
+    await page.mouse.move(
+      handle!.x + handle!.width / 2,
+      handle!.y + handle!.height / 2,
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      handle!.x + handle!.width / 2,
+      handle!.y + handle!.height / 2 - 44,
+      { steps: 4 },
+    );
+    await page.mouse.up();
+    const afterOverview = await overview.boundingBox();
+    const afterPreview = await preview.boundingBox();
+    expect(afterOverview).not.toBeNull();
+    expect(afterPreview).not.toBeNull();
+    expect(afterOverview!.height).toBeLessThan(beforeOverview!.height - 35);
+    expect(afterPreview!.height).toBeGreaterThan(beforePreview!.height + 35);
+
+    await splitter.focus();
+    await page.keyboard.press("ArrowDown");
+    const afterKeyboardOverview = await overview.boundingBox();
+    const afterKeyboardPreview = await preview.boundingBox();
+    expect(afterKeyboardOverview).not.toBeNull();
+    expect(afterKeyboardPreview).not.toBeNull();
+    expect(afterKeyboardOverview!.height).toBeGreaterThan(
+      afterOverview!.height + 15,
+    );
+    expect(afterKeyboardPreview!.height).toBeLessThan(
+      afterPreview!.height - 15,
+    );
+  });
+
+  test("structure editor follows a grouped three-step workflow", async ({
+    page,
+  }) => {
+    await openApp(page, { theme: "light" });
+    await openPrimaryView(page, "数据");
+    await page.getByRole("tab", { name: "Structure" }).click();
+
+    await expect(
+      page.getByRole("heading", { name: "编辑表结构" }),
+    ).toBeVisible();
+    await expect(page.locator(".structure-step")).toHaveCount(2);
+    await expect(
+      page.locator(".structure-operation-field select optgroup"),
+    ).toHaveCount(3);
+    const columns = await page
+      .locator(".structure-workbench")
+      .evaluate((element) =>
+        getComputedStyle(element).gridTemplateColumns.split(" ").length,
+      );
+    expect(columns).toBe(2);
+
+    const operation = page.locator(".structure-operation-field select");
+    await operation.selectOption("alter_column_type");
+    const typeInput = page.getByPlaceholder(
+      "VARCHAR / BIGINT / DECIMAL(18,2)",
+    );
+    await expect(typeInput).toHaveValue("BIGINT");
+
+    await page
+      .locator(".structure-form .form-field select")
+      .selectOption("order_date");
+    await expect(typeInput).toHaveValue("DATE");
+
+    await operation.selectOption("drop_column");
+    await expect(page.getByText("破坏性操作", { exact: true })).toBeVisible();
+    await expect(
+      operation.locator('option[value="add_primary_key"]'),
+    ).toHaveAttribute("disabled", "");
+  });
+
+  test("row editor stays compact and resets confirmation after edits", async ({
+    page,
+  }) => {
+    await openApp(page, { theme: "light" });
+    await openPrimaryView(page, "数据");
+    await page.getByRole("button", { name: "更新此行" }).first().click();
+
+    const card = page.locator(".table-write-card");
+    await expect(card).toBeVisible();
+    await expect(page.locator(".write-mode-switch")).toBeVisible();
+    const fieldGrid = page.locator(".write-fields");
+    const columnCount = await fieldGrid.evaluate(
+      (element) =>
+        getComputedStyle(element).gridTemplateColumns.split(" ").length,
+    );
+    expect(columnCount).toBeGreaterThanOrEqual(2);
+
+    await page.locator(".write-include input").first().check();
+    await page.getByRole("button", { name: "检查并更新" }).click();
+    await expect(page.locator(".write-confirm")).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "确认执行更新" }),
+    ).toBeVisible();
+
+    await page
+      .locator('.write-field-control.update-control input:not([type="checkbox"])')
+      .first()
+      .fill("999");
+    await expect(page.locator(".write-confirm")).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "检查并更新" }),
+    ).toBeVisible();
   });
 
   test("ER diagram presents a navigable table graph", async ({ page }) => {
@@ -1134,6 +1313,161 @@ test.describe("workspace visual system", () => {
     });
   });
 
+  test("parameter controls use an aligned list and the SQL divider resizes the editor", async ({
+    page,
+  }) => {
+    await openApp(page, { theme: "light" });
+    await page.evaluate(() => {
+      const app = (window as unknown as {
+        go: { main: { App: Record<string, unknown> } };
+      }).go.main.App;
+      app.ReadText = (path: string) => ({
+        path,
+        content:
+          "SELECT * FROM orders " +
+          "WHERE region = $region AND status = $status " +
+          "AND min_amount = $min_amount AND order_date >= $start_date;",
+      });
+    });
+    await openPrimaryView(page, "查询");
+    await page
+      .getByRole("button", { name: "内联 SQL", exact: true })
+      .click();
+    await expect(page.locator(".query-parameter-item")).toHaveCount(4);
+    await expect(
+      page.locator(".query-parameter-field select").first(),
+    ).toHaveCSS("appearance", "none");
+    await expect(page.locator(".query-parameter-options-panel")).toHaveCSS(
+      "background-color",
+      "rgba(0, 0, 0, 0)",
+    );
+    await expect(page.locator(".query-parameter-item").nth(1)).toHaveCSS(
+      "border-top-width",
+      "2px",
+    );
+    const firstParameter = page.locator(".query-parameter-item").first();
+    const controlTypeBox = await firstParameter
+      .locator(".query-parameter-grid > .query-parameter-field")
+      .nth(1)
+      .boundingBox();
+    const defaultValueBox = await firstParameter
+      .locator(".query-parameter-grid > .query-parameter-field")
+      .nth(2)
+      .boundingBox();
+    const optionSourceBox = await firstParameter
+      .locator(".query-parameter-options-grid > :first-child")
+      .boundingBox();
+    const optionListBox = await firstParameter
+      .locator(".query-parameter-options-grid > :last-child")
+      .boundingBox();
+    expect(controlTypeBox).not.toBeNull();
+    expect(defaultValueBox).not.toBeNull();
+    expect(optionSourceBox).not.toBeNull();
+    expect(optionListBox).not.toBeNull();
+    expect(Math.abs(controlTypeBox!.x - optionSourceBox!.x)).toBeLessThanOrEqual(
+      1,
+    );
+    expect(Math.abs(defaultValueBox!.x - optionListBox!.x)).toBeLessThanOrEqual(
+      1,
+    );
+    await firstParameter
+      .locator(".query-parameter-options-grid > :first-child select")
+      .selectOption("distinct");
+    const distinctSourceSelect = firstParameter.locator(
+      ".query-parameter-options-grid > :first-child select",
+    );
+    const distinctColumnInput = firstParameter.locator(
+      ".query-option-column-field input",
+    );
+    await expect(distinctColumnInput).toBeVisible();
+    const distinctSourceBox = await distinctSourceSelect.boundingBox();
+    const distinctColumnBox = await distinctColumnInput.boundingBox();
+    expect(distinctSourceBox).not.toBeNull();
+    expect(distinctColumnBox).not.toBeNull();
+    expect(
+      Math.abs(distinctSourceBox!.y - distinctColumnBox!.y),
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(distinctSourceBox!.height - distinctColumnBox!.height),
+    ).toBeLessThanOrEqual(1);
+
+    const firstBox = await page
+      .locator(".query-parameter-item")
+      .nth(0)
+      .boundingBox();
+    const secondBox = await page
+      .locator(".query-parameter-item")
+      .nth(1)
+      .boundingBox();
+    expect(firstBox).not.toBeNull();
+    expect(secondBox).not.toBeNull();
+    expect(Math.abs(firstBox!.x - secondBox!.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(firstBox!.width - secondBox!.width)).toBeLessThanOrEqual(1);
+    expect(secondBox!.y).toBeGreaterThanOrEqual(
+      firstBox!.y + firstBox!.height - 1,
+    );
+    await expect(page.locator(".query-parameter-grid").first()).toHaveCSS(
+      "grid-template-columns",
+      /px .*px .*px .*px/,
+    );
+
+    const splitter = page.getByRole("separator", {
+      name: "调整 SQL 编辑器高度",
+    });
+    await expect(splitter).toBeVisible();
+    const editor = page.locator(".query-sql-editor");
+    const before = await editor.boundingBox();
+    const handle = await splitter.boundingBox();
+    expect(before).not.toBeNull();
+    expect(handle).not.toBeNull();
+    await page.mouse.move(
+      handle!.x + handle!.width / 2,
+      handle!.y + handle!.height / 2,
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      handle!.x + handle!.width / 2,
+      handle!.y + handle!.height / 2 + 48,
+      { steps: 4 },
+    );
+    await page.mouse.up();
+    const after = await editor.boundingBox();
+    expect(after).not.toBeNull();
+    expect(after!.height).toBeGreaterThan(before!.height + 35);
+
+    await splitter.focus();
+    await page.keyboard.press("ArrowUp");
+    const afterKeyboard = await editor.boundingBox();
+    expect(afterKeyboard).not.toBeNull();
+    expect(afterKeyboard!.height).toBeLessThan(after!.height - 15);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth,
+      ),
+    ).toBe(false);
+  });
+
+  test("select controls keep the same flat appearance across workspaces", async ({
+    page,
+  }) => {
+    await openApp(page);
+
+    await openPrimaryView(page, "查询");
+    const querySelect = page.locator(".query-pages-page select").first();
+    await expect(querySelect).toHaveCSS("appearance", "none");
+    await expect(querySelect).toHaveCSS("background-image", /gradient/);
+
+    await openPrimaryView(page, "分享");
+    const shareSelect = page.locator(".share-page select").first();
+    await expect(shareSelect).toHaveCSS("appearance", "none");
+    await expect(shareSelect).toHaveCSS("background-image", /gradient/);
+
+    await openPrimaryView(page, "数据");
+    const dataSelect = page.locator(".table-editor-picker").first();
+    await expect(dataSelect).toHaveCSS("appearance", "none");
+    await expect(dataSelect).toHaveCSS("background-image", /gradient/);
+  });
+
   test("distinct select source loads column values into the run form", async ({
     page,
   }) => {
@@ -1157,6 +1491,12 @@ test.describe("workspace visual system", () => {
     await openApp(page, { theme: "light" });
     await openPrimaryView(page, "分享");
     await expect(page.getByRole("heading", { name: "局域网分享" })).toBeVisible();
+    const side = await page.locator(".share-side-column").boundingBox();
+    const main = await page.locator(".share-main-column").boundingBox();
+    expect(side).not.toBeNull();
+    expect(main).not.toBeNull();
+    expect(side!.width).toBeLessThanOrEqual(301);
+    expect(main!.width).toBeGreaterThan(side!.width + 80);
     await expect(page).toHaveScreenshot("share-light.png", {
       animations: "disabled",
     });

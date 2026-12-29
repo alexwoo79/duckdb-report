@@ -47,6 +47,16 @@ const optionTimers = new Map<string, number>();
 const optionRequests = new Map<string, number>();
 let optionRequestSequence = 0;
 let sqlSyncTimer: number | undefined;
+const QUERY_EDITOR_HEIGHT_KEY = "duckdb-report-query-editor-height";
+const QUERY_EDITOR_DEFAULT_HEIGHT = 260;
+const QUERY_EDITOR_MIN_HEIGHT = 160;
+const QUERY_EDITOR_MAX_HEIGHT = 560;
+const QUERY_EDITOR_KEYBOARD_STEP = 24;
+const sqlEditorHeight = ref(QUERY_EDITOR_DEFAULT_HEIGHT);
+const resizingSQLEditor = ref(false);
+let editorResizePointerId: number | null = null;
+let editorResizeStartY = 0;
+let editorResizeStartHeight = QUERY_EDITOR_DEFAULT_HEIGHT;
 
 function emptyPage(): QueryPage {
   return {
@@ -63,6 +73,92 @@ function emptyPage(): QueryPage {
 }
 
 const form = reactive<QueryPage>(emptyPage());
+
+function clampSQLEditorHeight(value: number): number {
+  return Math.min(
+    QUERY_EDITOR_MAX_HEIGHT,
+    Math.max(QUERY_EDITOR_MIN_HEIGHT, Math.round(value)),
+  );
+}
+
+function restoreSQLEditorHeight() {
+  try {
+    const stored = Number(window.localStorage.getItem(QUERY_EDITOR_HEIGHT_KEY));
+    if (Number.isFinite(stored) && stored > 0) {
+      sqlEditorHeight.value = clampSQLEditorHeight(stored);
+    }
+  } catch {
+    sqlEditorHeight.value = QUERY_EDITOR_DEFAULT_HEIGHT;
+  }
+}
+
+function persistSQLEditorHeight() {
+  try {
+    window.localStorage.setItem(
+      QUERY_EDITOR_HEIGHT_KEY,
+      String(sqlEditorHeight.value),
+    );
+  } catch {
+    // Layout remains usable when local storage is unavailable.
+  }
+}
+
+function beginSQLEditorResize(event: PointerEvent) {
+  const handle = event.currentTarget;
+  if (event.button !== 0 || !(handle instanceof HTMLElement)) {
+    return;
+  }
+  event.preventDefault();
+  handle.setPointerCapture(event.pointerId);
+  editorResizePointerId = event.pointerId;
+  editorResizeStartY = event.clientY;
+  editorResizeStartHeight = sqlEditorHeight.value;
+  resizingSQLEditor.value = true;
+}
+
+function updateSQLEditorResize(event: PointerEvent) {
+  if (editorResizePointerId !== event.pointerId) return;
+  sqlEditorHeight.value = clampSQLEditorHeight(
+    editorResizeStartHeight + event.clientY - editorResizeStartY,
+  );
+}
+
+function finishSQLEditorResize(event: PointerEvent) {
+  if (editorResizePointerId !== event.pointerId) return;
+  const handle = event.currentTarget;
+  if (
+    handle instanceof HTMLElement &&
+    handle.hasPointerCapture(event.pointerId)
+  ) {
+    handle.releasePointerCapture(event.pointerId);
+  }
+  editorResizePointerId = null;
+  resizingSQLEditor.value = false;
+  persistSQLEditorHeight();
+}
+
+function onSQLEditorResizeKeydown(event: KeyboardEvent) {
+  let next = sqlEditorHeight.value;
+  switch (event.key) {
+    case "ArrowUp":
+      next -= QUERY_EDITOR_KEYBOARD_STEP;
+      break;
+    case "ArrowDown":
+      next += QUERY_EDITOR_KEYBOARD_STEP;
+      break;
+    case "Home":
+      next = QUERY_EDITOR_MIN_HEIGHT;
+      break;
+    case "End":
+      next = QUERY_EDITOR_MAX_HEIGHT;
+      break;
+    default:
+      return;
+  }
+  event.preventDefault();
+  sqlEditorHeight.value = clampSQLEditorHeight(next);
+  persistSQLEditorHeight();
+}
 
 function quoteSQLPathPart(value: string): string {
   if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)) return value;
@@ -552,6 +648,7 @@ watch(
 );
 
 onMounted(() => {
+  restoreSQLEditorHeight();
   if (props.queryPages.length > 0) {
     void selectSavedPage(props.queryPages[0].id);
   } else {
@@ -567,8 +664,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="query-pages-page view-panel">
-    <header class="page-head compact-head">
+  <div
+    class="query-pages-page view-panel"
+    :class="{ 'is-resizing-sql': resizingSQLEditor }"
+    :style="{ '--query-sql-editor-height': `${sqlEditorHeight}px` }"
+  >
+    <header class="page-head compact-head query-pages-head">
       <div>
         <span class="eyebrow">PARAMETERIZED QUERY</span>
         <h1>参数化查询</h1>
@@ -617,49 +718,51 @@ onBeforeUnmount(() => {
               <span class="eyebrow">DEFINITION</span>
               <strong>页面与 SQL 配置</strong>
             </div>
-            <button
-              v-if="form.id"
-              type="button"
-              class="text-button danger-text"
-              @click="deletePage"
-            >
-              <AppIcon name="trash" :size="13" /> 删除
-            </button>
+            <div class="query-config-actions">
+              <div class="query-source-switch">
+                <button
+                  type="button"
+                  :class="{ active: sourceMode === 'inline' }"
+                  @click="setSourceMode('inline')"
+                >
+                  内联 SQL
+                </button>
+                <button
+                  type="button"
+                  :class="{ active: sourceMode === 'file' }"
+                  @click="setSourceMode('file')"
+                >
+                  引用 SQL 文件
+                </button>
+              </div>
+              <button
+                v-if="form.id"
+                type="button"
+                class="text-button danger-text"
+                @click="deletePage"
+              >
+                <AppIcon name="trash" :size="13" /> 删除
+              </button>
+            </div>
           </div>
           <div class="query-form-grid">
-            <label>
+            <label class="query-name-field">
               <span>页面名称</span>
               <input v-model="form.name" maxlength="80" placeholder="例如：合同来源穿透" />
             </label>
-            <label>
+            <label class="query-rows-field">
               <span>最大返回行数</span>
               <input v-model.number="form.maxRows" type="number" min="1" max="5000" />
             </label>
           </div>
-          <label class="query-full-field">
+          <label class="query-full-field query-description-field">
             <span>页面说明</span>
             <textarea
               v-model="form.description"
-              rows="2"
+              rows="1"
               placeholder="说明这个查询页面用于核查什么"
             ></textarea>
           </label>
-          <div class="query-source-switch">
-            <button
-              type="button"
-              :class="{ active: sourceMode === 'inline' }"
-              @click="setSourceMode('inline')"
-            >
-              内联 SQL
-            </button>
-            <button
-              type="button"
-              :class="{ active: sourceMode === 'file' }"
-              @click="setSourceMode('file')"
-            >
-              引用 SQL 文件
-            </button>
-          </div>
           <template v-if="sourceMode === 'file'">
             <label class="query-full-field">
               <span>SQL 文件（工作区内可选）</span>
@@ -698,6 +801,27 @@ onBeforeUnmount(() => {
           </p>
         </section>
 
+        <div
+          v-if="sourceMode === 'inline' && form.parameters.length"
+          class="query-sql-splitter"
+          :class="{ dragging: resizingSQLEditor }"
+          role="separator"
+          aria-label="调整 SQL 编辑器高度"
+          aria-orientation="horizontal"
+          :aria-valuemin="QUERY_EDITOR_MIN_HEIGHT"
+          :aria-valuemax="QUERY_EDITOR_MAX_HEIGHT"
+          :aria-valuenow="Math.round(sqlEditorHeight)"
+          :aria-valuetext="`${Math.round(sqlEditorHeight)} 像素`"
+          tabindex="0"
+          @pointerdown="beginSQLEditorResize"
+          @pointermove="updateSQLEditorResize"
+          @pointerup="finishSQLEditorResize"
+          @pointercancel="finishSQLEditorResize"
+          @keydown="onSQLEditorResizeKeydown"
+        >
+          <span aria-hidden="true"></span>
+        </div>
+
         <section v-if="form.parameters.length" class="card query-parameter-card">
           <div class="query-panel-head">
             <div>
@@ -706,12 +830,13 @@ onBeforeUnmount(() => {
             </div>
             <small>每个参数独立配置 · 名称来自 SQL 中的 $参数</small>
           </div>
-          <div class="query-parameter-rows">
+          <div class="query-parameter-rows" role="list">
             <article
               v-for="(parameter, index) in form.parameters"
               :key="parameter.key"
               class="query-parameter-item"
               :class="{ 'is-select': parameter.type === 'select' }"
+              role="listitem"
             >
               <header class="query-parameter-item-head">
                 <div class="query-parameter-item-title">
@@ -772,7 +897,7 @@ onBeforeUnmount(() => {
               >
                 <div class="query-parameter-section-head">
                   <strong>下拉选项</strong>
-                  <small>手动维护，或按数据列自动读取 DISTINCT 值</small>
+                  <small>手动维护或读取去重值</small>
                 </div>
                 <div class="query-parameter-options-grid">
                   <label class="query-parameter-field">
@@ -782,7 +907,7 @@ onBeforeUnmount(() => {
                       @change="onOptionSourceChange(parameter, $event)"
                     >
                       <option value="manual">手动输入</option>
-                      <option value="distinct">数据列去重（DISTINCT）</option>
+                      <option value="distinct">数据列去重</option>
                     </select>
                   </label>
                   <label
@@ -911,51 +1036,69 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .query-pages-page {
-  --query-control-height: 36px;
+  --query-control-height: 32px;
+  --query-card-padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
   height: 100%;
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
 }
 
+.query-pages-page.is-resizing-sql {
+  cursor: row-resize;
+  user-select: none;
+}
+
+.query-pages-head {
+  margin-bottom: 0;
+}
+
+.query-pages-head p {
+  margin-top: 3px;
+  line-height: 1.45;
+}
+
 .query-pages-layout {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
+  display: grid;
+  grid-template-columns: 216px minmax(0, 1fr);
+  align-items: stretch;
   flex: 0 0 auto;
-  overflow: visible;
+  overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: 12px;
   background: var(--panel);
 }
 
 .query-pages-main {
   display: flex;
   flex-direction: column;
-  gap: 0;
   min-width: 0;
 }
 
 .query-pages-layout > .query-page-list,
 .query-pages-main > .card {
   min-width: 0;
-  padding: 16px;
+  padding: var(--query-card-padding);
   border: 0;
   border-radius: 0;
   background: transparent;
 }
 
 .query-pages-layout > .query-page-list {
-  border-radius: 13px 13px 0 0;
-  border-bottom: 1px solid var(--border);
-  background: color-mix(in srgb, var(--panel-2) 62%, var(--panel));
+  border-right: 1px solid var(--border);
+  border-radius: 11px 0 0 11px;
+  background: color-mix(in srgb, var(--panel-2) 56%, var(--panel));
+}
+
+.query-pages-main > .card:first-child {
+  border-radius: 0 11px 0 0;
 }
 
 .query-pages-main > .card:last-child {
-  border-radius: 0 0 13px 13px;
+  border-radius: 0 0 11px 0;
 }
 
 .query-pages-main > .card + .card {
@@ -966,18 +1109,18 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
+  gap: 8px;
+  margin-bottom: 8px;
 }
 
-.query-panel-head > div {
+.query-panel-head > div:first-child {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 1px;
 }
 
 .query-panel-head strong {
-  font-size: calc(13px * var(--ui-font-scale));
+  font-size: calc(12px * var(--ui-font-scale));
 }
 
 .query-panel-head small,
@@ -986,29 +1129,51 @@ onBeforeUnmount(() => {
   font-size: calc(11px * var(--ui-font-scale));
 }
 
+.query-panel-head small {
+  line-height: 1.35;
+  text-align: right;
+}
+
+.query-page-list > .query-panel-head > span {
+  min-width: 22px;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+  text-align: center;
+}
+
 .query-page-list-items {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 560px;
+  padding-right: 2px;
+  overflow-y: auto;
 }
 
 .query-page-list-item {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  max-width: 420px;
-  padding: 10px 11px;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 9px;
   border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--panel-2);
+  border-radius: 8px;
+  background: transparent;
   text-align: left;
   cursor: pointer;
+}
+
+.query-page-list-item:hover {
+  border-color: color-mix(in srgb, var(--blue) 28%, var(--border));
+  background: color-mix(in srgb, var(--panel) 72%, transparent);
 }
 
 .query-page-list-item.active {
   border-color: color-mix(in srgb, var(--blue) 55%, var(--border));
   background: color-mix(in srgb, var(--blue) 9%, var(--panel-2));
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 18%, transparent);
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--blue) 78%, transparent);
 }
 
 .query-page-list-item strong,
@@ -1026,8 +1191,15 @@ onBeforeUnmount(() => {
 .query-form-grid,
 .query-run-inputs {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 10px 12px;
+  gap: 8px;
+}
+
+.query-form-grid {
+  grid-template-columns: minmax(0, 1fr) 112px;
+}
+
+.query-run-inputs {
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
 }
 
 .query-form-grid label,
@@ -1035,47 +1207,57 @@ onBeforeUnmount(() => {
 .query-run-inputs label {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 3px;
   color: var(--muted);
   font-size: calc(11px * var(--ui-font-scale));
 }
 
 .query-full-field {
-  margin-top: 10px;
+  margin-top: 8px;
+}
+
+.query-description-field textarea {
+  height: 32px;
+  min-height: 32px;
 }
 
 input,
 select {
   height: var(--query-control-height);
   min-width: 0;
-  padding: 0 10px;
+  padding: 0 8px;
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--panel-2);
+  border-radius: 7px;
+  background-color: var(--panel-2);
   color: var(--text);
   font: inherit;
   font-size: calc(11px * var(--ui-font-scale));
 }
 
+select {
+  padding-right: 26px;
+}
+
 textarea {
   min-width: 0;
-  padding: 8px 10px;
+  min-height: 32px;
+  padding: 6px 8px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 7px;
   background: var(--panel-2);
   color: var(--text);
   font: inherit;
   font-size: calc(11px * var(--ui-font-scale));
   resize: vertical;
-  line-height: 1.45;
+  line-height: 1.4;
 }
 
 .query-sql-editor {
-  height: 390px;
-  min-height: 260px;
+  height: var(--query-sql-editor-height, 260px);
+  min-height: 160px;
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 8px;
   background: color-mix(in srgb, var(--bg-deep) 72%, var(--panel));
 }
 
@@ -1085,20 +1267,21 @@ textarea {
 
 .query-source-switch {
   display: inline-flex;
-  gap: 3px;
-  margin-top: 12px;
-  padding: 3px;
+  gap: 2px;
+  padding: 2px;
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--panel-2);
 }
 
 .query-source-switch button {
-  padding: 6px 10px;
+  padding: 4px 8px;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--muted);
+  font-size: calc(10px * var(--ui-font-scale));
+  line-height: 1.2;
   cursor: pointer;
 }
 
@@ -1108,78 +1291,96 @@ textarea {
   box-shadow: 0 1px 4px color-mix(in srgb, var(--shadow) 25%, transparent);
 }
 
+.query-config-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.query-sql-splitter {
+  position: relative;
+  display: flex;
+  flex: 0 0 9px;
+  align-items: center;
+  justify-content: center;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+  cursor: row-resize;
+  outline: none;
+  touch-action: none;
+}
+
+.query-sql-splitter > span {
+  width: 36px;
+  height: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--border) 82%, var(--muted));
+  transition:
+    width 120ms ease,
+    background 120ms ease;
+}
+
+.query-sql-splitter:hover > span,
+.query-sql-splitter.dragging > span,
+.query-sql-splitter:focus-visible > span {
+  width: 48px;
+  background: var(--blue);
+}
+
+.query-sql-splitter:focus-visible {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blue) 72%, transparent);
+}
+
 .query-note,
 .query-sql-preview {
-  margin: 9px 0 0;
+  margin: 6px 0 0;
   color: var(--subtle);
   font-size: calc(11px * var(--ui-font-scale));
+  line-height: 1.35;
 }
 
 .query-parameter-rows {
-  display: grid;
-  grid-template-columns: repeat(
-    auto-fit,
-    minmax(min(100%, 420px), 1fr)
-  );
-  gap: 14px;
-  align-items: start;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel-2);
 }
 
 .query-parameter-item {
-  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 7px;
+  width: 100%;
   min-width: 0;
-  padding: 14px;
-  overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--blue) 16%, var(--border));
-  border-radius: 14px;
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--panel) 88%, var(--panel-2)),
-    var(--panel-2)
-  );
-  box-shadow:
-    0 1px 2px color-mix(in srgb, var(--shadow) 14%, transparent),
-    0 8px 22px color-mix(in srgb, var(--shadow) 8%, transparent);
+  padding: 9px 10px 10px;
+  border: 0;
+  background: transparent;
 }
 
-.query-parameter-item::before {
-  position: absolute;
-  inset: 0 0 auto;
-  height: 2px;
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--blue) 48%, transparent),
-    transparent 72%
-  );
-  content: "";
-  pointer-events: none;
-}
-
-.query-parameter-item.is-select::before {
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--teal) 52%, transparent),
-    transparent 72%
-  );
+.query-parameter-item + .query-parameter-item {
+  border-top: 2px solid var(--border-strong);
 }
 
 .query-parameter-item-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   flex-wrap: wrap;
-  padding-bottom: 12px;
+  padding-bottom: 6px;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 76%, transparent);
 }
 
 .query-parameter-item-title {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 7px;
   min-width: 0;
 }
 
@@ -1188,10 +1389,10 @@ textarea {
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 24px;
+  height: 24px;
   border: 1px solid color-mix(in srgb, var(--blue) 28%, var(--border));
-  border-radius: 9px;
+  border-radius: 7px;
   background: color-mix(in srgb, var(--blue) 9%, var(--panel));
   color: var(--blue);
   font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
@@ -1201,23 +1402,25 @@ textarea {
 
 .query-parameter-item-title > div {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 6px;
   min-width: 0;
 }
 
 .query-parameter-item-title > div > span {
   color: var(--subtle);
   font-size: calc(10px * var(--ui-font-scale));
-  font-weight: 800;
-  letter-spacing: 0.08em;
+  font-weight: 700;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
+  white-space: nowrap;
 }
 
 .query-parameter-item-title code {
   overflow: hidden;
   color: var(--blue);
-  font-size: calc(13px * var(--ui-font-scale));
+  font-size: calc(12px * var(--ui-font-scale));
   font-weight: 700;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1227,105 +1430,122 @@ textarea {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
-  gap: 7px;
+  gap: 5px;
   flex-wrap: wrap;
   justify-content: flex-end;
 }
 
 .query-parameter-type-pill {
-  padding: 4px 8px;
+  padding: 2px 6px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: color-mix(in srgb, var(--panel) 78%, transparent);
   color: var(--muted);
   font-size: calc(10px * var(--ui-font-scale));
-  font-weight: 700;
+  font-weight: 600;
   white-space: nowrap;
 }
 
-.query-parameter-grid,
-.query-parameter-options-grid {
+.query-parameter-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 12px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
   align-items: start;
+}
+
+.query-parameter-options-grid {
+  display: contents;
 }
 
 .query-parameter-field {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 3px;
 }
 
 .query-parameter-field > span {
+  min-height: 16px;
   color: var(--subtle);
-  font-size: calc(11px * var(--ui-font-scale));
-  font-weight: 700;
+  font-size: calc(10px * var(--ui-font-scale));
+  font-weight: 600;
+  line-height: 16px;
 }
 
 .query-parameter-item input,
 .query-parameter-item select {
-  background: color-mix(in srgb, var(--panel) 90%, var(--bg-deep));
+  background-color: color-mix(in srgb, var(--panel) 90%, var(--bg-deep));
 }
 
 .query-parameter-options-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px;
-  border: 1px solid color-mix(in srgb, var(--teal) 22%, var(--border));
-  border-radius: 11px;
-  background: color-mix(in srgb, var(--teal) 4%, var(--panel-2));
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: start;
+  gap: 8px;
+  padding: 7px 0 0;
+  border-top: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+  background: transparent;
 }
 
 .query-parameter-section-head {
+  grid-column: 1;
+  align-self: start;
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.query-parameter-options-grid > :first-child {
+  grid-column: 2 / 3;
+}
+
+.query-parameter-options-grid > :last-child {
+  grid-column: 3 / 5;
 }
 
 .query-parameter-section-head strong {
-  color: var(--text);
-  font-size: calc(11px * var(--ui-font-scale));
+  color: var(--subtle);
+  font-size: calc(10px * var(--ui-font-scale));
+  font-weight: 600;
 }
 
 .query-parameter-section-head small {
   color: var(--subtle);
   font-size: calc(10px * var(--ui-font-scale));
-}
-
-.query-parameter-options-grid {
-  grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.58fr);
+  line-height: 1.3;
 }
 
 .query-option-column-field {
-  gap: 6px;
+  gap: 3px;
 }
 
 .query-parameter-field-head {
+  min-height: 16px;
+  height: 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
 }
 
 .query-parameter-field-head label {
   color: var(--subtle);
-  font-size: calc(11px * var(--ui-font-scale));
-  font-weight: 700;
+  font-size: calc(10px * var(--ui-font-scale));
+  font-weight: 600;
+  line-height: 16px;
 }
 
 .query-option-refresh {
-  padding: 2px 7px;
+  height: 16px;
+  padding: 0 5px;
   border: 1px solid color-mix(in srgb, var(--blue) 28%, var(--border));
   border-radius: 6px;
   background: color-mix(in srgb, var(--blue) 7%, var(--panel));
   color: var(--blue);
   font: inherit;
   font-size: calc(10px * var(--ui-font-scale));
+  line-height: 14px;
   cursor: pointer;
 }
 
@@ -1337,7 +1557,7 @@ textarea {
 .query-option-hint {
   color: var(--subtle);
   font-size: calc(10px * var(--ui-font-scale));
-  line-height: 1.35;
+  line-height: 1.3;
 }
 
 .query-option-hint.error {
@@ -1352,11 +1572,11 @@ textarea {
 }
 
 .query-required-toggle {
-  height: 30px;
+  height: 26px;
   display: flex;
   align-items: center;
-  gap: 5px;
-  padding: 0 9px;
+  gap: 4px;
+  padding: 0 7px;
   border: 1px solid var(--border);
   border-radius: 999px;
   color: var(--muted);
@@ -1365,8 +1585,8 @@ textarea {
 }
 
 .query-required-toggle input {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
   padding: 0;
   margin: 0;
   border: 0;
@@ -1375,9 +1595,9 @@ textarea {
 }
 
 .query-message {
-  margin-top: 10px;
-  padding: 9px 11px;
-  border-radius: 8px;
+  margin-top: 7px;
+  padding: 7px 9px;
+  border-radius: 7px;
   font-size: calc(11px * var(--ui-font-scale));
 }
 
@@ -1394,28 +1614,98 @@ textarea {
 }
 
 .query-result-wrap {
-  margin-top: 12px;
+  margin-top: 8px;
   overflow: auto;
 }
 
 .query-empty {
-  padding: 20px 12px;
+  padding: 12px 10px;
   color: var(--subtle);
   text-align: center;
   font-size: calc(11px * var(--ui-font-scale));
 }
 
 .query-result-empty {
-  margin-top: 10px;
+  margin-top: 7px;
   border: 1px dashed var(--border);
-  border-radius: 10px;
+  border-radius: 8px;
+}
+
+@media (max-width: 1180px) {
+  .query-pages-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .query-pages-layout > .query-page-list {
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+    border-radius: 11px 11px 0 0;
+  }
+
+  .query-page-list-items {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    max-height: none;
+    padding-right: 0;
+    overflow: visible;
+  }
+
+  .query-pages-main > .card:first-child {
+    border-radius: 0;
+  }
+
+  .query-pages-main > .card:last-child {
+    border-radius: 0 0 11px 11px;
+  }
+}
+
+@media (max-width: 900px) {
+  .query-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .query-parameter-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .query-parameter-options-panel {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .query-parameter-section-head {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    align-items: baseline;
+    gap: 6px;
+  }
+
+  .query-parameter-options-grid > :first-child {
+    grid-column: 1 / 2;
+  }
+
+  .query-parameter-options-grid > :last-child {
+    grid-column: 2 / 3;
+  }
 }
 
 @media (max-width: 720px) {
-  .query-parameter-rows,
-  .query-parameter-grid,
-  .query-parameter-options-grid {
+  .query-form-grid,
+  .query-run-inputs,
+  .query-parameter-grid {
     grid-template-columns: 1fr;
+  }
+
+  .query-parameter-options-panel {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .query-parameter-options-grid > :first-child,
+  .query-parameter-options-grid > :last-child {
+    grid-column: 1 / -1;
+  }
+
+  .query-config-actions {
+    align-items: flex-end;
   }
 }
 </style>
