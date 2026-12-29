@@ -470,6 +470,10 @@ export interface ShareInterface {
 
 export interface ShareState {
   running: boolean;
+  desiredRunning: boolean;
+  keepAwake: boolean;
+  sleepPrevented: boolean;
+  powerError: string;
   bindIp: string;
   port: number;
   baseUrl: string;
@@ -571,6 +575,7 @@ export interface Backend {
     port: number;
   }): Promise<ShareState>;
   StopShareService(): Promise<ShareState>;
+  SetShareKeepAwake(enabled: boolean): Promise<ShareState>;
   InspectShareSource(runId: string): Promise<ShareSourceInfo>;
   InspectWorkspaceShareSource(): Promise<ShareSourceInfo>;
   SaveShare(request: {

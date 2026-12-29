@@ -238,6 +238,10 @@ export function SetShareEnabled(arg1, arg2) {
   return window['go']['main']['App']['SetShareEnabled'](arg1, arg2);
 }
 
+export function SetShareKeepAwake(arg1) {
+  return window['go']['main']['App']['SetShareKeepAwake'](arg1);
+}
+
 export function StartShareService(arg1) {
   return window['go']['main']['App']['StartShareService'](arg1);
 }

@@ -38,6 +38,8 @@ const error = ref("");
 const feedback = ref("");
 const interfaceAddress = ref("");
 const port = ref(41735);
+const keepAwake = ref(true);
+const powerBusy = ref(false);
 
 const editingId = ref("");
 const shareName = ref("");
@@ -91,6 +93,14 @@ const inactiveRecipientCount = computed(
     ).length ?? 0,
 );
 const running = computed(() => Boolean(state.value?.running));
+const waitingForNetwork = computed(
+  () => Boolean(state.value?.desiredRunning) && !running.value,
+);
+const serviceStatusLabel = computed(() => {
+  if (running.value) return "服务运行中";
+  if (waitingForNetwork.value) return "等待网络恢复";
+  return "服务未启动";
+});
 const serviceBusy = computed(() => busy.value === "service");
 const recipientExpiryMin = computed(() => {
   const date = new Date(Date.now() + 10 * 60 * 1000);
@@ -108,6 +118,7 @@ function datasetKey(dataset: {
 
 function applyState(next: ShareState) {
   state.value = next;
+  keepAwake.value = next.keepAwake;
   const hasSelected = next.interfaces.some(
     (candidate) => candidate.address === interfaceAddress.value,
   );
@@ -119,6 +130,21 @@ function applyState(next: ShareState) {
     port.value = next.port;
   } else if (!port.value) {
     port.value = next.port || 41735;
+  }
+}
+
+async function onKeepAwakeChange(event: Event) {
+  const target = event.target as HTMLInputElement | null;
+  if (!target || powerBusy.value) return;
+  powerBusy.value = true;
+  error.value = "";
+  try {
+    applyState(await backend().SetShareKeepAwake(target.checked));
+  } catch (caught) {
+    keepAwake.value = state.value?.keepAwake ?? !target.checked;
+    error.value = errorMessage(caught);
+  } finally {
+    powerBusy.value = false;
   }
 }
 
@@ -830,8 +856,11 @@ onBeforeUnmount(() => {
         <p>集中管理监听服务、分享内容和接收人访问链接。</p>
       </div>
       <div class="page-actions">
-        <span class="share-status" :class="{ running }">
-          {{ running ? "服务运行中" : "服务未启动" }}
+        <span
+          class="share-status"
+          :class="{ running, waiting: waitingForNetwork }"
+        >
+          {{ serviceStatusLabel }}
         </span>
         <button
           type="button"
@@ -854,8 +883,11 @@ onBeforeUnmount(() => {
                 <span class="share-section-kicker">01 · 服务</span>
                 <strong>局域网监听</strong>
               </div>
-              <span class="share-status" :class="{ running }">
-                {{ running ? "运行中" : "未启动" }}
+              <span
+                class="share-status"
+                :class="{ running, waiting: waitingForNetwork }"
+              >
+                {{ running ? "运行中" : waitingForNetwork ? "等待网络" : "未启动" }}
               </span>
             </div>
 
@@ -889,9 +921,21 @@ onBeforeUnmount(() => {
               <span>局域网地址</span>
               <code>{{ state?.baseUrl }}</code>
             </div>
+            <div v-if="running" class="share-power-status">
+              <span>防休眠状态</span>
+              <strong :class="{ active: state?.sleepPrevented }">
+                {{
+                  state?.sleepPrevented
+                    ? "已阻止系统自动休眠"
+                    : state?.powerError
+                      ? "未能阻止自动休眠"
+                      : "未启用"
+                }}
+              </strong>
+            </div>
             <p v-if="state?.lastError" class="share-inline-warning">{{ state.lastError }}</p>
             <p class="share-hint">
-              服务只绑定所选局域网 IP，不提供公网发布。接收设备需处于同一局域网，并允许系统防火墙放行该端口。
+              服务只绑定所选局域网 IP，不提供公网发布。唤醒或网络恢复后会自动重连；手动睡眠、合盖或退出应用仍会中断访问。
             </p>
             <div class="share-actions-row">
               <button
@@ -902,7 +946,13 @@ onBeforeUnmount(() => {
                 @click="startService"
               >
                 <AppIcon name="play" :size="14" />
-                {{ serviceBusy ? "正在启动…" : "启动分享服务" }}
+                {{
+                  serviceBusy
+                    ? "正在启动…"
+                    : waitingForNetwork
+                      ? "立即重新连接"
+                      : "启动分享服务"
+                }}
               </button>
               <button
                 v-else
@@ -913,6 +963,28 @@ onBeforeUnmount(() => {
               >
                 {{ serviceBusy ? "正在停止…" : "停止分享服务" }}
               </button>
+            </div>
+            <div
+              class="share-password-panel share-power-panel"
+              :class="{ enabled: keepAwake && running }"
+            >
+              <label class="share-password-toggle">
+                <input
+                  :checked="keepAwake"
+                  type="checkbox"
+                  :disabled="powerBusy"
+                  @change="onKeepAwakeChange"
+                />
+                <span>
+                  <strong>分享期间保持电脑唤醒</strong>
+                  <small>
+                    阻止系统空闲休眠，适合持续等待接收人访问。接电源时可保持开启，使用电池时请按需关闭。
+                  </small>
+                </span>
+              </label>
+              <p v-if="state?.powerError" class="share-inline-warning">
+                {{ state.powerError }}
+              </p>
             </div>
             <div class="share-password-panel" :class="{ enabled: passwordEnabled }">
               <label class="share-password-toggle">
@@ -1564,6 +1636,11 @@ onBeforeUnmount(() => {
   background: var(--teal-soft);
 }
 
+.share-status.waiting {
+  color: var(--orange);
+  background: var(--orange-soft);
+}
+
 .share-grid {
   display: grid;
   gap: 10px;
@@ -1706,6 +1783,29 @@ onBeforeUnmount(() => {
   font-size: calc(11px * var(--ui-font-scale));
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.share-power-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
+  padding: 8px 11px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  color: var(--muted);
+  background: var(--panel-2);
+  font-size: calc(11px * var(--ui-font-scale));
+}
+
+.share-power-status strong {
+  color: var(--muted);
+  font-weight: 650;
+}
+
+.share-power-status strong.active {
+  color: var(--teal);
 }
 
 .share-hint,

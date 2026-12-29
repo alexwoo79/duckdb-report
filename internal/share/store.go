@@ -15,7 +15,7 @@ import (
 	"github.com/alexwoo79/duckdb-report/internal/model"
 )
 
-const stateVersion = 1
+const stateVersion = 2
 
 type persistedState struct {
 	Version  int               `json:"version"`
@@ -25,7 +25,10 @@ type persistedState struct {
 
 type serviceSettings struct {
 	InterfaceAddress string `json:"interfaceAddress"`
+	InterfaceName    string `json:"interfaceName,omitempty"`
 	Port             int    `json:"port"`
+	DesiredRunning   bool   `json:"desiredRunning,omitempty"`
+	KeepAwake        bool   `json:"keepAwake"`
 }
 
 type persistedShare struct {
@@ -79,7 +82,7 @@ func tokenHash(token string) string {
 func (m *Manager) loadStateLocked() error {
 	m.statePath = filepath.Join(m.shareRoot, "shares.json")
 	m.dataRoot = filepath.Join(m.shareRoot, "data")
-	m.settings = serviceSettings{Port: defaultPort}
+	m.settings = serviceSettings{Port: defaultPort, KeepAwake: true}
 	data, err := os.ReadFile(m.statePath)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -93,6 +96,9 @@ func (m *Manager) loadStateLocked() error {
 	}
 	if state.Version > stateVersion {
 		return fmt.Errorf("share settings version %d is newer than supported version %d", state.Version, stateVersion)
+	}
+	if state.Version < 2 {
+		state.Settings.KeepAwake = true
 	}
 	if state.Settings.Port == 0 {
 		state.Settings.Port = defaultPort

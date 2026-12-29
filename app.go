@@ -17,6 +17,7 @@ import (
 	"github.com/alexwoo79/duckdb-report/internal/database"
 	"github.com/alexwoo79/duckdb-report/internal/executil"
 	"github.com/alexwoo79/duckdb-report/internal/model"
+	"github.com/alexwoo79/duckdb-report/internal/power"
 	"github.com/alexwoo79/duckdb-report/internal/preview"
 	"github.com/alexwoo79/duckdb-report/internal/report"
 	"github.com/alexwoo79/duckdb-report/internal/runner"
@@ -119,6 +120,7 @@ func NewApp(exampleFS fs.FS) *App {
 	quarto, _ := exec.LookPath("quarto")
 	renderer := report.NewRenderer(quarto, store, db)
 	shares := share.New(store, db)
+	shares.SetPowerAssertion(power.New())
 	app.store = store
 	app.database = db
 	app.renderer = renderer
@@ -158,6 +160,7 @@ func (a *App) startup(ctx context.Context) {
 		}
 	}
 	a.bindShareEvents()
+	a.shares.StartAutoResume(ctx)
 	a.startWorkspaceFileWatcher()
 }
 

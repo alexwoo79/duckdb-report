@@ -1220,6 +1220,28 @@ test.describe("workspace visual system", () => {
     ).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
   });
 
+  test("LAN sharing exposes a persistent keep-awake control", async ({
+    page,
+  }) => {
+    await openApp(page, { theme: "light", shareLink: true });
+    await openPrimaryView(page, "分享");
+
+    const keepAwake = page.locator(".share-power-panel input");
+    await expect(keepAwake).toBeChecked();
+    await expect(page.locator(".share-power-status")).toContainText(
+      "已阻止系统自动休眠",
+    );
+
+    await keepAwake.uncheck();
+    await expect(keepAwake).not.toBeChecked();
+    await expect(page.locator(".share-power-status")).toContainText("未启用");
+
+    await keepAwake.check();
+    await expect(page.locator(".share-power-status")).toContainText(
+      "已阻止系统自动休眠",
+    );
+  });
+
   test("warm paper theme keeps sharing controls easy to scan", async ({
     page,
   }) => {

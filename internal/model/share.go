@@ -99,6 +99,10 @@ type ShareInterface struct {
 // interfaces, recent error, and configured shares.
 type ShareState struct {
 	Running          bool             `json:"running"`
+	DesiredRunning   bool             `json:"desiredRunning"`
+	KeepAwake        bool             `json:"keepAwake"`
+	SleepPrevented   bool             `json:"sleepPrevented"`
+	PowerError       string           `json:"powerError"`
 	BindIP           string           `json:"bindIp"`
 	Port             int              `json:"port"`
 	BaseURL          string           `json:"baseUrl"`

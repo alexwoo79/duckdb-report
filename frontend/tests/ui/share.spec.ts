@@ -780,6 +780,51 @@ test("mobile share without a report does not probe or download one", async ({
   expect(downloads).toEqual([]);
 });
 
+test("shared page explains a host interruption and reconnects automatically", async ({
+  page,
+}) => {
+  let hostOnline = false;
+  await page.route("**/s/reconnect-demo", async (route) => {
+    await route.fulfill({
+      path: resolve(process.cwd(), "share.html"),
+      contentType: "text/html; charset=utf-8",
+    });
+  });
+  await page.route("**/api/v1/shares/reconnect-demo/meta", async (route) => {
+    if (!hostOnline) {
+      await route.abort("connectionrefused");
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        name: "休眠恢复测试",
+        reportFile: "",
+        dataUpdatedAt: "",
+        datasets: [],
+        queries: [],
+      }),
+    });
+  });
+
+  await page.goto("http://127.0.0.1:4173/s/reconnect-demo");
+  await expect(page.locator(".share-connection-banner")).toContainText(
+    "分享连接暂时中断",
+  );
+  await expect(page.locator(".share-connection-banner")).toContainText(
+    "每 5 秒自动重试",
+  );
+
+  hostOnline = true;
+  await expect(page.locator(".share-connection-banner")).toHaveCount(0, {
+    timeout: 8_000,
+  });
+  await expect(
+    page.getByRole("heading", { name: "休眠恢复测试" }),
+  ).toBeVisible();
+});
+
 test.describe("desktop parameter share toolbar", () => {
   test.use({
     viewport: { width: 1440, height: 900 },

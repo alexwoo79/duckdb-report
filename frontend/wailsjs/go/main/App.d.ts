@@ -120,6 +120,8 @@ export function SaveWorkflow(arg1:model.Workflow):Promise<void>;
 
 export function SetShareEnabled(arg1:string,arg2:boolean):Promise<void>;
 
+export function SetShareKeepAwake(arg1:boolean):Promise<model.ShareState>;
+
 export function StartShareService(arg1:model.ShareServiceStartRequest):Promise<model.ShareState>;
 
 export function StopShareService():Promise<model.ShareState>;

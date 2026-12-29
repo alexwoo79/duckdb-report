@@ -55,6 +55,15 @@ func (a *App) StopShareService() (model.ShareState, error) {
 	return a.shares.State(), nil
 }
 
+// SetShareKeepAwake persists whether the active LAN share should prevent
+// automatic idle system sleep.
+func (a *App) SetShareKeepAwake(enabled bool) (model.ShareState, error) {
+	if a.shares == nil {
+		return model.ShareState{}, a.shareInitializationError()
+	}
+	return a.shares.SetKeepAwake(enabled)
+}
+
 // InspectShareSource examines a completed report run and returns the datasets
 // and query pages that can be selected for sharing. Inspection has a
 // 30-second timeout.

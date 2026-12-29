@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/alexwoo79/duckdb-report/internal/database"
 	"github.com/alexwoo79/duckdb-report/internal/model"
+	"github.com/alexwoo79/duckdb-report/internal/power"
 	"github.com/alexwoo79/duckdb-report/internal/workspace"
 )
 
@@ -50,37 +52,47 @@ func safeIDPattern(value string) bool {
 // for concurrent use. If workspace or state initialization fails, the error is
 // retained and returned by methods that require the manager to be ready.
 type Manager struct {
-	mu              sync.Mutex
-	snapshotMu      sync.Mutex
-	dataMu          sync.RWMutex
-	exportTicketMu  sync.Mutex
-	queryResultMu   sync.Mutex
-	store           *workspace.Store
-	database        *database.Service
-	shareRoot       string
-	statePath       string
-	dataRoot        string
-	settings        serviceSettings
-	shares          map[string]*persistedShare
-	initErr         error
-	running         bool
-	bindIP          string
-	port            int
-	startedAt       string
-	lastError       string
-	secret          []byte
-	tokenKey        []byte
-	server          *http.Server
-	listener        net.Listener
-	serveDone       chan struct{}
-	stopCh          chan struct{}
-	querySlots      chan struct{}
-	limiter         *rateLimiter
-	passwordLimiter *rateLimiter
-	exportTickets   map[string]exportTicket
-	queryResults    map[string]*sharedQueryResult
-	interfacesFn    func() []model.ShareInterface
-	stateListener   func(model.ShareState)
+	mu                    sync.Mutex
+	snapshotMu            sync.Mutex
+	dataMu                sync.RWMutex
+	exportTicketMu        sync.Mutex
+	queryResultMu         sync.Mutex
+	powerMu               sync.Mutex
+	store                 *workspace.Store
+	database              *database.Service
+	shareRoot             string
+	statePath             string
+	dataRoot              string
+	settings              serviceSettings
+	shares                map[string]*persistedShare
+	initErr               error
+	running               bool
+	bindIP                string
+	port                  int
+	startedAt             string
+	lastError             string
+	secret                []byte
+	tokenKey              []byte
+	server                *http.Server
+	listener              net.Listener
+	serveDone             chan struct{}
+	stopCh                chan struct{}
+	querySlots            chan struct{}
+	limiter               *rateLimiter
+	passwordLimiter       *rateLimiter
+	exportTickets         map[string]exportTicket
+	queryResults          map[string]*sharedQueryResult
+	interfacesFn          func() []model.ShareInterface
+	stateListener         func(model.ShareState)
+	powerAssertion        power.Assertion
+	powerActive           bool
+	powerError            string
+	autoResumeWake        chan struct{}
+	autoResumeCancel      context.CancelFunc
+	autoResumeDone        chan struct{}
+	autoResumeStarted     bool
+	interfacePollInterval time.Duration
+	autoResumeInterval    time.Duration
 }
 
 // New creates a share Manager backed by store and database and loads persisted
@@ -89,16 +101,19 @@ type Manager struct {
 // instead of panicking.
 func New(store *workspace.Store, database *database.Service) *Manager {
 	manager := &Manager{
-		store:           store,
-		database:        database,
-		shares:          make(map[string]*persistedShare),
-		exportTickets:   make(map[string]exportTicket),
-		queryResults:    make(map[string]*sharedQueryResult),
-		settings:        serviceSettings{Port: defaultPort},
-		querySlots:      make(chan struct{}, maxConcurrentSQL),
-		limiter:         newRateLimiter(),
-		passwordLimiter: newRateLimiterWithLimit(passwordRateLimit),
-		interfacesFn:    discoverLANInterfaces,
+		store:                 store,
+		database:              database,
+		shares:                make(map[string]*persistedShare),
+		exportTickets:         make(map[string]exportTicket),
+		queryResults:          make(map[string]*sharedQueryResult),
+		settings:              serviceSettings{Port: defaultPort, KeepAwake: true},
+		querySlots:            make(chan struct{}, maxConcurrentSQL),
+		limiter:               newRateLimiter(),
+		passwordLimiter:       newRateLimiterWithLimit(passwordRateLimit),
+		interfacesFn:          discoverLANInterfaces,
+		autoResumeWake:        make(chan struct{}, 1),
+		interfacePollInterval: 5 * time.Second,
+		autoResumeInterval:    2 * time.Second,
 	}
 	if store == nil {
 		manager.initErr = errors.New("工作区尚未就绪")
@@ -151,6 +166,10 @@ func (m *Manager) stateLocked() model.ShareState {
 	})
 	state := model.ShareState{
 		Running:          m.running,
+		DesiredRunning:   m.settings.DesiredRunning,
+		KeepAwake:        m.settings.KeepAwake,
+		SleepPrevented:   m.powerActive,
+		PowerError:       m.powerError,
 		BindIP:           m.bindIP,
 		Port:             m.settings.Port,
 		InterfaceAddress: m.settings.InterfaceAddress,
@@ -230,9 +249,11 @@ func (m *Manager) Start(ctx context.Context, request model.ShareServiceStartRequ
 	}
 	address := strings.TrimSpace(request.InterfaceAddress)
 	interfaces := m.interfacesFn()
+	var selectedInterface model.ShareInterface
 	validAddress := false
 	for _, candidate := range interfaces {
 		if candidate.Address == address {
+			selectedInterface = candidate
 			validAddress = true
 			break
 		}
@@ -281,7 +302,13 @@ func (m *Manager) Start(ctx context.Context, request model.ShareServiceStartRequ
 	m.listener = listener
 	m.serveDone = serveDone
 	m.stopCh = stopCh
-	m.settings = serviceSettings{InterfaceAddress: address, Port: actualPort}
+	m.settings = serviceSettings{
+		InterfaceAddress: address,
+		InterfaceName:    selectedInterface.Name,
+		Port:             actualPort,
+		DesiredRunning:   true,
+		KeepAwake:        previousSettings.KeepAwake,
+	}
 	if err := m.persistLocked(); err != nil {
 		m.running = false
 		m.settings = previousSettings
@@ -301,21 +328,20 @@ func (m *Manager) Start(ctx context.Context, request model.ShareServiceStartRequ
 		err := server.Serve(listener)
 		close(serveDone)
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			m.mu.Lock()
-			if m.server == server {
-				m.running = false
-				m.lastError = fmt.Sprintf("分享服务异常停止：%v", err)
-				m.server = nil
-				m.listener = nil
-				m.secret = nil
-				m.stopCh = nil
-				close(stopCh)
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			reason := fmt.Sprintf("分享服务异常停止：%v", err)
+			if stopErr := m.stop(ctx, reason, false); stopErr != nil {
+				m.mu.Lock()
+				m.lastError = fmt.Sprintf("%s；清理失败：%v", reason, stopErr)
+				m.mu.Unlock()
+				m.emitState()
 			}
-			m.mu.Unlock()
-			m.emitState()
+			m.signalAutoResume()
 		}
 	}()
 	go m.monitorInterface(address, stopCh)
+	m.syncPowerAssertion()
 	m.emitState()
 	return m.State(), nil
 }
@@ -324,20 +350,43 @@ func (m *Manager) Start(ctx context.Context, request model.ShareServiceStartRequ
 // until ctx is done. It is a no-op when the service is already stopped and
 // returns the shutdown error if the listener does not stop cleanly.
 func (m *Manager) Stop(ctx context.Context) error {
-	return m.stop(ctx, "")
+	err := m.stop(ctx, "", true)
+	m.signalAutoResume()
+	return err
 }
 
 // Close stops the sharing server using a background shutdown timeout of three
-// seconds and discards the shutdown error. It is intended for application
-// cleanup paths such as deferred calls.
+// seconds, releases any sleep assertion, and stops automatic recovery while
+// preserving the desired running state for the next application launch.
 func (m *Manager) Close() {
+	m.mu.Lock()
+	cancel := m.autoResumeCancel
+	done := m.autoResumeDone
+	m.autoResumeCancel = nil
+	m.autoResumeDone = nil
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_ = m.Stop(ctx)
+	if err := m.stop(ctx, "", false); err != nil {
+		slog.Error("close share service", "error", err)
+	}
 }
 
-func (m *Manager) stop(ctx context.Context, reason string) error {
+func (m *Manager) stop(ctx context.Context, reason string, clearDesired bool) error {
 	m.mu.Lock()
+	var persistErr error
+	if clearDesired && m.settings.DesiredRunning {
+		m.settings.DesiredRunning = false
+		if err := m.persistLocked(); err != nil {
+			persistErr = fmt.Errorf("clear desired share service state: %w", err)
+		}
+	}
 	server := m.server
 	stopCh := m.stopCh
 	serveDone := m.serveDone
@@ -346,8 +395,9 @@ func (m *Manager) stop(ctx context.Context, reason string) error {
 			m.lastError = reason
 		}
 		m.mu.Unlock()
+		m.syncPowerAssertion()
 		m.emitState()
-		return nil
+		return persistErr
 	}
 	m.running = false
 	m.bindIP = ""
@@ -368,7 +418,9 @@ func (m *Manager) stop(ctx context.Context, reason string) error {
 	if server != nil {
 		shutdownErr = server.Shutdown(ctx)
 		if shutdownErr != nil {
-			_ = server.Close()
+			if closeErr := server.Close(); closeErr != nil {
+				shutdownErr = errors.Join(shutdownErr, closeErr)
+			}
 		}
 	}
 	if serveDone != nil {
@@ -377,12 +429,17 @@ func (m *Manager) stop(ctx context.Context, reason string) error {
 		case <-ctx.Done():
 		}
 	}
+	m.syncPowerAssertion()
 	m.emitState()
-	return shutdownErr
+	return errors.Join(persistErr, shutdownErr)
 }
 
 func (m *Manager) monitorInterface(address string, stopCh <-chan struct{}) {
-	ticker := time.NewTicker(5 * time.Second)
+	interval := m.interfacePollInterval
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -404,8 +461,15 @@ func (m *Manager) monitorInterface(address string, stopCh <-chan struct{}) {
 					return
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				_ = m.stop(ctx, "局域网连接已断开或 IP 已变化，请重新选择网络后启动分享")
+				stopErr := m.stop(ctx, waitingForNetworkMessage, false)
 				cancel()
+				if stopErr != nil {
+					m.mu.Lock()
+					m.lastError = fmt.Sprintf("%s；清理失败：%v", waitingForNetworkMessage, stopErr)
+					m.mu.Unlock()
+					m.emitState()
+				}
+				m.signalAutoResume()
 				return
 			}
 		}

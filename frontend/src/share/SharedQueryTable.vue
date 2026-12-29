@@ -26,6 +26,7 @@ import {
   isCellHighlightEnabled,
   summaryDisplayUnit,
 } from "./displaySettings";
+import { isConnectionError, shareFetch } from "./http";
 
 interface QueryPageResult {
   queryId: string;
@@ -96,10 +97,12 @@ const props = defineProps<{
   shareName: string;
   label: string;
   busy?: boolean;
+  reconnectToken?: number;
 }>();
 
 const emit = defineEmits<{
   "session-error": [message: string];
+  "connection-error": [message: string];
 }>();
 
 const DEFAULT_COLUMN_WIDTH = 160;
@@ -122,6 +125,7 @@ const exportOpen = ref(false);
 const exportBusy = ref<"" | "csv" | "xlsx" | "pdf">("");
 const exportError = ref("");
 const queryError = ref("");
+const needsReconnectRetry = ref(false);
 const filtering = ref(false);
 const tableResult = ref<QueryPageResult>({ ...props.result });
 const headerFilterColumn = ref("");
@@ -398,7 +402,7 @@ async function requestTableQuery() {
   filtering.value = true;
   queryError.value = "";
   try {
-    const response = await fetch(
+    const response = await shareFetch(
       `/api/v1/shares/${encodeURIComponent(props.shareId)}/query-results/${encodeURIComponent(resultId)}/query`,
       {
         method: "POST",
@@ -458,6 +462,12 @@ async function requestTableQuery() {
     pageSize.value = data.pageSize;
   } catch (caught) {
     if (sequence !== querySequence) return;
+    if (isConnectionError(caught)) {
+      queryError.value = "";
+      needsReconnectRetry.value = true;
+      emit("connection-error", caught.message);
+      return;
+    }
     queryError.value =
       caught instanceof Error ? caught.message : "筛选失败，请稍后重试";
   } finally {
@@ -927,7 +937,7 @@ async function exportFiltered(format: "csv" | "xlsx" | "pdf") {
   exportError.value = "";
   try {
     const columns = visibleColumns.value.map((item) => item.column.name);
-    const response = await fetch(
+    const response = await shareFetch(
       `/api/v1/shares/${encodeURIComponent(props.shareId)}/query-results/${encodeURIComponent(tableResult.value.resultId)}/export`,
       {
         method: "POST",
@@ -977,7 +987,12 @@ async function exportFiltered(format: "csv" | "xlsx" | "pdf") {
     const ticket = (await response.json()) as ExportTicketResponse;
     downloadExportTicket(ticket);
   } catch (caught) {
-    exportError.value = caught instanceof Error ? caught.message : "导出失败";
+    if (isConnectionError(caught)) {
+      exportError.value = "";
+      emit("connection-error", caught.message);
+    } else {
+      exportError.value = caught instanceof Error ? caught.message : "导出失败";
+    }
   } finally {
     exportBusy.value = "";
   }
@@ -1010,6 +1025,15 @@ function printVisibleTable() {
 onMounted(() => {
   document.addEventListener("pointerdown", closeToolbarMenus);
 });
+
+watch(
+  () => props.reconnectToken,
+  () => {
+    if (!needsReconnectRetry.value) return;
+    needsReconnectRetry.value = false;
+    void requestTableQuery();
+  },
+);
 
 onBeforeUnmount(() => {
   if (searchTimer) window.clearTimeout(searchTimer);

@@ -31,6 +31,14 @@ import {
   isCellHighlightEnabled,
   summaryDisplayUnit,
 } from "./displaySettings";
+import {
+  PasswordError,
+  SHARE_OFFLINE_MESSAGE,
+  SessionError,
+  isConnectionError,
+  requestShareJSON as requestJSON,
+  shareFetch,
+} from "./http";
 
 interface ShareColumn {
   name: string;
@@ -120,17 +128,6 @@ interface SummaryCell {
   title: string;
 }
 
-class SessionError extends Error {}
-class PasswordError extends Error {
-  constructor(
-    message: string,
-    readonly code: string,
-  ) {
-    super(message);
-    this.name = "PasswordError";
-  }
-}
-
 const DEFAULT_COLUMN_WIDTH = 160;
 const MIN_COLUMN_WIDTH = 72;
 const MAX_COLUMN_WIDTH = 1600;
@@ -144,6 +141,10 @@ const shareId = decodeURIComponent(
 );
 const phase = ref<"loading" | "password" | "ready" | "auth-error">("loading");
 const bootError = ref("");
+const connectionLost = ref(false);
+const reconnecting = ref(false);
+const reconnectMessage = ref(SHARE_OFFLINE_MESSAGE);
+const reconnectToken = ref(0);
 const password = ref("");
 const passwordError = ref("");
 const passwordBusy = ref(false);
@@ -190,6 +191,7 @@ const pageSize = ref(50);
 const iframeLoading = ref(true);
 let querySequence = 0;
 let searchTimer: number | undefined;
+let reconnectTimer: number | undefined;
 let nextFilterKey = 1;
 let activeColumnResizeCleanup: (() => void) | null = null;
 let measurementCanvas: HTMLCanvasElement | null = null;
@@ -673,47 +675,6 @@ function startColumnResize(event: PointerEvent, columnName: string) {
   window.addEventListener("blur", finish);
 }
 
-async function requestJSON<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, {
-    credentials: "same-origin",
-    ...init,
-    headers: {
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
-  if (response.status === 401 || response.status === 409) {
-    let message =
-      response.status === 401
-        ? "分享会话已失效，请重新打开完整分享链接。"
-        : "分享设置已更新，请重试。";
-    let code = "";
-    try {
-      const body = (await response.json()) as { error?: string; code?: string };
-      if (body.error) message = body.error;
-      if (body.code) code = body.code;
-    } catch {
-      // Keep the default message when the response is not JSON.
-    }
-    if (code === "password_required" || code === "invalid_password") {
-      throw new PasswordError(message, code);
-    }
-    if (response.status === 409) throw new Error(message);
-    throw new SessionError(message);
-  }
-  if (!response.ok) {
-    let message = `请求失败（${response.status}）`;
-    try {
-      const body = (await response.json()) as { error?: string };
-      if (body.error) message = body.error;
-    } catch {
-      // Keep the generic HTTP message.
-    }
-    throw new Error(message);
-  }
-  return (await response.json()) as T;
-}
-
 async function exchangeToken(token: string, sharePassword = "") {
   await requestJSON(`/api/v1/shares/${encodeURIComponent(shareId)}/session`, {
     method: "POST",
@@ -764,6 +725,71 @@ async function loadMeta() {
   resetTablePresentation(activeDataset.value);
 }
 
+function clearReconnectTimer() {
+  if (reconnectTimer !== undefined) {
+    window.clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
+  }
+}
+
+function scheduleReconnect() {
+  if (reconnectTimer !== undefined || !connectionLost.value) return;
+  reconnectTimer = window.setTimeout(() => {
+    reconnectTimer = undefined;
+    void retryConnection();
+  }, 5_000);
+}
+
+function markConnectionLost(message = SHARE_OFFLINE_MESSAGE) {
+  if (phase.value === "auth-error") return;
+  connectionLost.value = true;
+  reconnectMessage.value = message || SHARE_OFFLINE_MESSAGE;
+  scheduleReconnect();
+}
+
+function markConnectionRestored() {
+  clearReconnectTimer();
+  connectionLost.value = false;
+  reconnectMessage.value = SHARE_OFFLINE_MESSAGE;
+  reconnectToken.value += 1;
+}
+
+async function retryConnection() {
+  if (reconnecting.value) return;
+  reconnecting.value = true;
+  clearReconnectTimer();
+  try {
+    if (!meta.value) {
+      await boot();
+      return;
+    }
+    await requestJSON<ShareMeta>(
+      `/api/v1/shares/${encodeURIComponent(shareId)}/meta`,
+    );
+    markConnectionRestored();
+    if (activeTab.value === "data") {
+      await runQuery();
+    } else if (
+      activeTab.value === "query" &&
+      (!queryPageResult.value || queryPageError.value)
+    ) {
+      await runQueryPage();
+    }
+  } catch (caught) {
+    if (isConnectionError(caught)) {
+      markConnectionLost(caught.message);
+      return;
+    }
+    if (caught instanceof SessionError) {
+      phase.value = "auth-error";
+      bootError.value = caught.message;
+      connectionLost.value = false;
+    }
+  } finally {
+    reconnecting.value = false;
+  }
+}
+
 async function enterShare() {
   await loadMeta();
   phase.value = "ready";
@@ -798,7 +824,13 @@ async function boot() {
       }
     }
     await enterShare();
+    markConnectionRestored();
   } catch (caught) {
+    if (isConnectionError(caught)) {
+      phase.value = "loading";
+      markConnectionLost(caught.message);
+      return;
+    }
     phase.value = "auth-error";
     bootError.value =
       caught instanceof SessionError
@@ -819,9 +851,12 @@ async function unlockShare() {
     password.value = "";
     phase.value = "loading";
     await enterShare();
+    markConnectionRestored();
   } catch (caught) {
     if (caught instanceof PasswordError) {
       await showPasswordPrompt(caught.message);
+    } else if (isConnectionError(caught)) {
+      markConnectionLost(caught.message);
     } else if (caught instanceof SessionError) {
       phase.value = "auth-error";
       bootError.value = caught.message;
@@ -882,6 +917,11 @@ async function runQuery() {
     queryResult.value = result;
   } catch (caught) {
     if (sequence !== querySequence) return;
+    if (isConnectionError(caught)) {
+      queryError.value = "";
+      markConnectionLost(caught.message);
+      return;
+    }
     if (caught instanceof SessionError) {
       phase.value = "auth-error";
       bootError.value = caught.message;
@@ -928,6 +968,12 @@ async function runQueryPage() {
       },
     );
   } catch (caught) {
+    if (isConnectionError(caught)) {
+      queryPageResult.value = null;
+      queryPageError.value = "";
+      markConnectionLost(caught.message);
+      return;
+    }
     if (caught instanceof SessionError) {
       phase.value = "auth-error";
       bootError.value = caught.message;
@@ -1110,7 +1156,7 @@ async function exportFiltered(format: "csv" | "xlsx" | "pdf") {
   exportOpen.value = false;
   queryError.value = "";
   try {
-    const response = await fetch(
+    const response = await shareFetch(
       `/api/v1/shares/${encodeURIComponent(shareId)}/datasets/${encodeURIComponent(dataset.id)}/export`,
       {
         method: "POST",
@@ -1152,7 +1198,9 @@ async function exportFiltered(format: "csv" | "xlsx" | "pdf") {
     const ticket = (await response.json()) as ExportTicketResponse;
     downloadExportTicket(ticket);
   } catch (caught) {
-    if (caught instanceof SessionError) {
+    if (isConnectionError(caught)) {
+      markConnectionLost(caught.message);
+    } else if (caught instanceof SessionError) {
       phase.value = "auth-error";
       bootError.value = caught.message;
     } else {
@@ -1291,21 +1339,47 @@ watch(
 
 onMounted(() => {
   document.addEventListener("pointerdown", closeToolbarMenus);
+  window.addEventListener("online", retryConnection);
+  document.addEventListener("visibilitychange", handleVisibilityChange);
   void boot();
 });
 
 onBeforeUnmount(() => {
   document.removeEventListener("pointerdown", closeToolbarMenus);
+  window.removeEventListener("online", retryConnection);
+  document.removeEventListener("visibilitychange", handleVisibilityChange);
   activeColumnResizeCleanup?.();
   if (searchTimer) window.clearTimeout(searchTimer);
+  clearReconnectTimer();
 });
+
+function handleVisibilityChange() {
+  if (document.visibilityState === "visible" && connectionLost.value) {
+    void retryConnection();
+  }
+}
 </script>
 
 <template>
   <div class="share-shell">
+    <div
+      v-if="connectionLost"
+      class="share-connection-banner"
+      role="status"
+      aria-live="polite"
+    >
+      <div>
+        <strong>分享连接暂时中断</strong>
+        <span>{{ reconnectMessage }} 页面会每 5 秒自动重试。</span>
+      </div>
+      <button type="button" :disabled="reconnecting" @click="retryConnection">
+        {{ reconnecting ? "正在重连…" : "立即重连" }}
+      </button>
+    </div>
+
     <div v-if="phase === 'loading'" class="share-boot">
       <div class="boot-spinner"></div>
-      <p>正在验证分享链接…</p>
+      <p>{{ connectionLost ? "正在等待分享主机恢复连接…" : "正在验证分享链接…" }}</p>
     </div>
 
     <div v-else-if="phase === 'password'" class="share-boot share-password-gate">
@@ -1929,7 +2003,9 @@ onBeforeUnmount(() => {
                 :share-name="meta.name"
                 :label="activeQuery?.name ?? ''"
                 :busy="queryPageBusy"
+                :reconnect-token="reconnectToken"
                 @session-error="handleQuerySessionError"
+                @connection-error="markConnectionLost"
               />
             </div>
           </div>

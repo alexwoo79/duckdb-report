@@ -1199,6 +1199,10 @@ export namespace model {
 	}
 	export class ShareState {
 	    running: boolean;
+	    desiredRunning: boolean;
+	    keepAwake: boolean;
+	    sleepPrevented: boolean;
+	    powerError: string;
 	    bindIp: string;
 	    port: number;
 	    baseUrl: string;
@@ -1216,6 +1220,10 @@ export namespace model {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.running = source["running"];
+	        this.desiredRunning = source["desiredRunning"];
+	        this.keepAwake = source["keepAwake"];
+	        this.sleepPrevented = source["sleepPrevented"];
+	        this.powerError = source["powerError"];
 	        this.bindIp = source["bindIp"];
 	        this.port = source["port"];
 	        this.baseUrl = source["baseUrl"];

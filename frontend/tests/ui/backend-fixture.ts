@@ -198,6 +198,10 @@ const tableInfo = {
 
 const shareState = {
   running: true,
+  desiredRunning: true,
+  keepAwake: true,
+  sleepPrevented: true,
+  powerError: "",
   bindIp: "0.0.0.0",
   port: 8787,
   baseUrl: "http://192.168.1.24:8787",
@@ -661,6 +665,12 @@ export async function installBackendFixture(
           return `exports/${String(filename)}`;
         },
         GetShareState: () => resolvedShareState,
+        SetShareKeepAwake: (enabled: unknown) => {
+          resolvedShareState.keepAwake = Boolean(enabled);
+          resolvedShareState.sleepPrevented =
+            resolvedShareState.running && resolvedShareState.keepAwake;
+          return resolvedShareState;
+        },
         GetShareRecipientLink: () => recipientLink,
         InspectShareSource: () => shareSource,
         InspectWorkspaceShareSource: () => shareSource,
