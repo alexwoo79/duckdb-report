@@ -156,50 +156,15 @@ func (m *Manager) queryStoredDataset(
 	if err != nil {
 		return queryResponse{}, fmt.Errorf("%w: %v", errInvalidQuery, err)
 	}
-	var total int64
-	summaryCount := len(plan.summaryColumns)
-	sums := make([]sql.NullFloat64, summaryCount)
-	averages := make([]sql.NullFloat64, summaryCount)
-	minimums := make([]sql.NullFloat64, summaryCount)
-	maximums := make([]sql.NullFloat64, summaryCount)
-	counts := make([]int64, summaryCount)
-	numericCounts := make([]int64, summaryCount)
-	destinations := []any{&total}
-	for index, column := range plan.summaryColumns {
-		destinations = append(destinations, &counts[index])
-		if !column.numeric {
-			continue
-		}
-		destinations = append(
-			destinations,
-			&sums[index],
-			&averages[index],
-			&minimums[index],
-			&maximums[index],
-			&numericCounts[index],
-		)
-	}
-	if err := db.QueryRowContext(
+	total, summaries, err := queryColumnSummaries(
 		ctx,
+		db,
 		plan.aggregateSQL,
-		plan.aggregateArgs...,
-	).Scan(destinations...); err != nil {
+		plan.aggregateArgs,
+		plan.summaryColumns,
+	)
+	if err != nil {
 		return queryResponse{}, fmt.Errorf("统计分享数据: %w", err)
-	}
-	summaries := make([]columnSummary, 0, summaryCount)
-	for index, column := range plan.summaryColumns {
-		summary := columnSummary{
-			Column: column.column.Name,
-			Count:  counts[index],
-		}
-		if column.numeric {
-			summary.Sum = nullableFloat(sums[index])
-			summary.Avg = nullableFloat(averages[index])
-			summary.Min = nullableFloat(minimums[index])
-			summary.Max = nullableFloat(maximums[index])
-			summary.NumericCount = numericCounts[index]
-		}
-		summaries = append(summaries, summary)
 	}
 	rows, err := db.QueryContext(ctx, plan.dataSQL, plan.dataArgs...)
 	if err != nil {
@@ -241,6 +206,61 @@ func (m *Manager) queryStoredDataset(
 	return result, nil
 }
 
+func queryColumnSummaries(
+	ctx context.Context,
+	db *sql.DB,
+	aggregateSQL string,
+	aggregateArgs []any,
+	summaryColumns []summaryColumnPlan,
+) (int64, []columnSummary, error) {
+	var total int64
+	summaryCount := len(summaryColumns)
+	sums := make([]sql.NullFloat64, summaryCount)
+	averages := make([]sql.NullFloat64, summaryCount)
+	minimums := make([]sql.NullFloat64, summaryCount)
+	maximums := make([]sql.NullFloat64, summaryCount)
+	counts := make([]int64, summaryCount)
+	numericCounts := make([]int64, summaryCount)
+	destinations := []any{&total}
+	for index, column := range summaryColumns {
+		destinations = append(destinations, &counts[index])
+		if !column.numeric {
+			continue
+		}
+		destinations = append(
+			destinations,
+			&sums[index],
+			&averages[index],
+			&minimums[index],
+			&maximums[index],
+			&numericCounts[index],
+		)
+	}
+	if err := db.QueryRowContext(
+		ctx,
+		aggregateSQL,
+		aggregateArgs...,
+	).Scan(destinations...); err != nil {
+		return 0, nil, err
+	}
+	summaries := make([]columnSummary, 0, summaryCount)
+	for index, column := range summaryColumns {
+		summary := columnSummary{
+			Column: column.column.Name,
+			Count:  counts[index],
+		}
+		if column.numeric {
+			summary.Sum = nullableFloat(sums[index])
+			summary.Avg = nullableFloat(averages[index])
+			summary.Min = nullableFloat(minimums[index])
+			summary.Max = nullableFloat(maximums[index])
+			summary.NumericCount = numericCounts[index]
+		}
+		summaries = append(summaries, summary)
+	}
+	return total, summaries, nil
+}
+
 func buildDatasetQuery(
 	dataset model.ShareDataset,
 	request queryRequest,
@@ -269,34 +289,10 @@ func buildDatasetQueryWithDefaultOrder(
 		)
 	}
 	columnList := strings.Join(quotedColumns, ", ")
-	aggregateParts := []string{"COUNT(*)"}
-	summaryColumns := make([]summaryColumnPlan, 0, len(dataset.Columns))
-	for _, column := range dataset.Columns {
-		expression := scope.tableAlias + "." + quoteIdentifier(column.Name)
-		plan := summaryColumnPlan{
-			column:  column,
-			numeric: numericType(column.Type) || rateLikeColumn(column.Name),
-		}
-		summaryColumns = append(summaryColumns, plan)
-		aggregateParts = append(aggregateParts, "COUNT("+expression+")")
-		if !plan.numeric {
-			continue
-		}
-		numericExpression := expression
-		if !numericType(column.Type) {
-			numericExpression = "TRY_CAST(REPLACE(REPLACE(CAST(" +
-				expression +
-				" AS VARCHAR), ',', ''), '%', '') AS DOUBLE)"
-		}
-		aggregateParts = append(
-			aggregateParts,
-			"CAST(SUM("+numericExpression+") AS DOUBLE)",
-			"CAST(AVG("+numericExpression+") AS DOUBLE)",
-			"CAST(MIN("+numericExpression+") AS DOUBLE)",
-			"CAST(MAX("+numericExpression+") AS DOUBLE)",
-			"COUNT("+numericExpression+")",
-		)
-	}
+	aggregateParts, summaryColumns := buildColumnSummarySelect(
+		scope.tableAlias,
+		dataset.Columns,
+	)
 	aggregateSQL := "SELECT " + strings.Join(aggregateParts, ", ") +
 		" FROM " + scope.tableAlias + scope.where
 
@@ -322,6 +318,41 @@ func buildDatasetQueryWithDefaultOrder(
 		pageSize:       normalized.PageSize,
 		summaryColumns: summaryColumns,
 	}, nil
+}
+
+func buildColumnSummarySelect(
+	tableAlias string,
+	columns []model.ShareColumn,
+) ([]string, []summaryColumnPlan) {
+	aggregateParts := []string{"COUNT(*)"}
+	summaryColumns := make([]summaryColumnPlan, 0, len(columns))
+	for _, column := range columns {
+		expression := tableAlias + "." + quoteIdentifier(column.Name)
+		plan := summaryColumnPlan{
+			column:  column,
+			numeric: numericType(column.Type) || rateLikeColumn(column.Name),
+		}
+		summaryColumns = append(summaryColumns, plan)
+		aggregateParts = append(aggregateParts, "COUNT("+expression+")")
+		if !plan.numeric {
+			continue
+		}
+		numericExpression := expression
+		if !numericType(column.Type) {
+			numericExpression = "TRY_CAST(REPLACE(REPLACE(CAST(" +
+				expression +
+				" AS VARCHAR), ',', ''), '%', '') AS DOUBLE)"
+		}
+		aggregateParts = append(
+			aggregateParts,
+			"CAST(SUM("+numericExpression+") AS DOUBLE)",
+			"CAST(AVG("+numericExpression+") AS DOUBLE)",
+			"CAST(MIN("+numericExpression+") AS DOUBLE)",
+			"CAST(MAX("+numericExpression+") AS DOUBLE)",
+			"COUNT("+numericExpression+")",
+		)
+	}
+	return aggregateParts, summaryColumns
 }
 
 func prepareQueryScope(

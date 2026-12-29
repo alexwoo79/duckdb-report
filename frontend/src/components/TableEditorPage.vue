@@ -907,98 +907,103 @@ function columnPosition(column: ColumnRef) {
 
       <div v-else-if="info" class="table-editor-tab-body">
         <div v-if="activeTab === 'properties'" class="properties-panel">
-          <div class="property-card-grid">
-            <article class="property-card">
-              <span>Database</span>
-              <strong>{{ info.table.catalog }}</strong>
-              <small>{{ info.writable ? "Writable" : "Read only" }}</small>
-            </article>
-            <article class="property-card">
-              <span>Schema</span>
-              <strong>{{ info.table.schema }}</strong>
-              <small>{{ info.table.type }}</small>
-            </article>
-            <article class="property-card">
-              <span>Estimated rows</span>
-              <strong>{{ formatNumber(info.estimatedRows) }}</strong>
-              <small>DuckDB metadata estimate</small>
-            </article>
-            <article class="property-card">
-              <span>Columns</span>
-              <strong>{{ formatNumber(info.columnCount) }}</strong>
-              <small>{{ info.indexCount }} indexes</small>
-            </article>
-            <article class="property-card wide">
-              <span>Row identity</span>
-              <strong>{{ keyLabel }}</strong>
-              <small>
-                {{
-                  hasStableKey
-                    ? "行编辑使用该键生成更新条件"
-                    : "没有主键或非空唯一键，行首更新按钮将保持禁用"
-                }}
-              </small>
-            </article>
+          <div class="properties-overview">
+            <div class="property-card-grid">
+              <article class="property-card">
+                <span>Database</span>
+                <strong>{{ info.table.catalog }}</strong>
+                <small>{{ info.writable ? "Writable" : "Read only" }}</small>
+              </article>
+              <article class="property-card">
+                <span>Schema</span>
+                <strong>{{ info.table.schema }}</strong>
+                <small>{{ info.table.type }}</small>
+              </article>
+              <article class="property-card">
+                <span>Estimated rows</span>
+                <strong>{{ formatNumber(info.estimatedRows) }}</strong>
+                <small>DuckDB metadata estimate</small>
+              </article>
+              <article class="property-card">
+                <span>Columns</span>
+                <strong>{{ formatNumber(info.columnCount) }}</strong>
+                <small>{{ info.indexCount }} indexes</small>
+              </article>
+              <article class="property-card wide">
+                <span>Row identity</span>
+                <strong>{{ keyLabel }}</strong>
+                <small>
+                  {{
+                    hasStableKey
+                      ? "行编辑使用该键生成更新条件"
+                      : "没有主键或非空唯一键，行首更新按钮将保持禁用"
+                  }}
+                </small>
+              </article>
+            </div>
+
+            <section v-if="info.comment" class="editor-property-section">
+              <div class="editor-section-title">
+                <span class="eyebrow">COMMENT</span>
+                <h3>表说明</h3>
+              </div>
+              <p class="table-comment">{{ info.comment }}</p>
+            </section>
+
+            <section class="editor-property-section">
+              <div class="editor-section-title">
+                <span class="eyebrow">COLUMNS</span>
+                <h3>字段结构</h3>
+                <span>{{ info.columns.length }} 列</span>
+              </div>
+              <div class="property-table-scroll">
+                <table class="property-table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>字段</th>
+                      <th>类型</th>
+                      <th>可空</th>
+                      <th>键</th>
+                      <th>默认值</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="column in info.columns" :key="column.name">
+                      <td>{{ columnPosition(column) }}</td>
+                      <td><code>{{ column.name }}</code></td>
+                      <td><span class="type-chip">{{ column.type }}</span></td>
+                      <td>{{ column.nullable ? "YES" : "NO" }}</td>
+                      <td>
+                        <span
+                          v-if="info.keys.some((key) => key.columns.includes(column.name))"
+                          class="key-chip"
+                        >KEY</span>
+                        <span v-else class="muted-value">—</span>
+                      </td>
+                      <td>
+                        <code class="default-value">{{ column.defaultValue || "—" }}</code>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
           </div>
 
-          <section v-if="info.comment" class="editor-property-section">
-            <div class="editor-section-title">
-              <span class="eyebrow">COMMENT</span>
-              <h3>表说明</h3>
-            </div>
-            <p class="table-comment">{{ info.comment }}</p>
-          </section>
-
-          <section class="editor-property-section">
-            <div class="editor-section-title">
-              <span class="eyebrow">COLUMNS</span>
-              <h3>字段结构</h3>
-              <span>{{ info.columns.length }} 列</span>
-            </div>
-            <div class="property-table-scroll">
-              <table class="property-table">
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>字段</th>
-                    <th>类型</th>
-                    <th>可空</th>
-                    <th>键</th>
-                    <th>默认值</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="column in info.columns" :key="column.name">
-                    <td>{{ columnPosition(column) }}</td>
-                    <td><code>{{ column.name }}</code></td>
-                    <td><span class="type-chip">{{ column.type }}</span></td>
-                    <td>{{ column.nullable ? "YES" : "NO" }}</td>
-                    <td>
-                      <span
-                        v-if="info.keys.some((key) => key.columns.includes(column.name))"
-                        class="key-chip"
-                      >KEY</span>
-                      <span v-else class="muted-value">—</span>
-                    </td>
-                    <td>
-                      <code class="default-value">{{ column.defaultValue || "—" }}</code>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </section>
-
-          <section class="editor-property-section">
+          <section class="editor-property-section ddl-property-section">
             <div class="editor-section-title">
               <span class="eyebrow">DDL</span>
               <h3>定义</h3>
             </div>
-            <SqlPreview
-              :sql="info.sql"
-              empty-text="DuckDB 未返回该对象的 DDL。"
-              aria-label="表定义 DDL"
-            />
+            <div class="ddl-preview-frame">
+              <SqlPreview
+                :sql="info.sql"
+                empty-text="DuckDB 未返回该对象的 DDL。"
+                aria-label="表定义 DDL"
+                fill-height
+              />
+            </div>
           </section>
         </div>
 
@@ -1604,10 +1609,20 @@ function columnPosition(column: ColumnRef) {
 }
 
 .properties-panel {
+  display: flex;
+  flex-direction: column;
   min-height: 0;
   flex: 1;
   height: 100%;
   overflow: auto;
+}
+
+.properties-overview {
+  min-height: 0;
+  max-height: 42%;
+  flex: 0 1 auto;
+  overflow: auto;
+  padding-right: 2px;
 }
 
 .properties-panel {
@@ -1657,6 +1672,24 @@ function columnPosition(column: ColumnRef) {
 
 .editor-property-section {
   margin-top: 16px;
+}
+
+.ddl-property-section {
+  min-height: 244px;
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ddl-preview-frame {
+  min-height: 0;
+  flex: 1 1 0;
+  display: flex;
+}
+
+.ddl-preview-frame :deep(.sql-preview) {
+  min-height: 0;
+  flex: 1 1 0;
 }
 
 .editor-section-title {

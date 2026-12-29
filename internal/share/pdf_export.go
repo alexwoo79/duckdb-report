@@ -40,8 +40,9 @@ type pdfRGB struct {
 }
 
 type pdfMeasuredRow struct {
-	lines  [][]string
-	height float64
+	lines   [][]string
+	height  float64
+	summary bool
 }
 
 type pdfPageLayout struct {
@@ -63,6 +64,7 @@ type pdfTableRenderOptions struct {
 	firstTableY  float64
 	nextTableY   float64
 	tableBottomY float64
+	summary      []string
 }
 
 func buildTablePDF(
@@ -87,8 +89,29 @@ func buildTablePDFWithLayout(
 	rows [][]any,
 	layout pdfPageLayout,
 ) ([]byte, error) {
+	return buildTablePDFWithLayoutAndSummary(
+		shareName,
+		label,
+		columns,
+		rows,
+		layout,
+		nil,
+	)
+}
+
+func buildTablePDFWithLayoutAndSummary(
+	shareName string,
+	label string,
+	columns []string,
+	rows [][]any,
+	layout pdfPageLayout,
+	summary []string,
+) ([]byte, error) {
 	if len(columns) == 0 {
 		return nil, fmt.Errorf("%w: 没有可导出的列", errExportInvalid)
+	}
+	if len(summary) > 0 && len(summary) != len(columns) {
+		return nil, fmt.Errorf("%w: 汇总行列数与表头不一致", errExportInvalid)
 	}
 	textRows := make([][]string, len(rows))
 	for rowIndex, row := range rows {
@@ -117,6 +140,7 @@ func buildTablePDFWithLayout(
 		firstTableY:  pdfFirstTableTop,
 		nextTableY:   pdfNextTableTop,
 		tableBottomY: layout.height - pdfBottomMargin,
+		summary:      summary,
 	})
 }
 
@@ -182,6 +206,7 @@ func (m *Manager) buildSharedPDFExportArtifact(
 	layout pdfPageLayout,
 ) (exportArtifact, error) {
 	var selected exportSelection
+	var summary []string
 	rows := make([][]any, 0)
 	err := stream(
 		ctx,
@@ -190,6 +215,7 @@ func (m *Manager) buildSharedPDFExportArtifact(
 		request,
 		func(selection exportSelection, queryRows *sql.Rows) error {
 			selected = selection
+			summary = selection.summary.formattedRow()
 			values := make([]any, len(selection.columns))
 			destinations := make([]any, len(values))
 			for index := range values {
@@ -222,12 +248,13 @@ func (m *Manager) buildSharedPDFExportArtifact(
 	for index, column := range selected.columns {
 		columns[index] = column.Name
 	}
-	data, err := buildTablePDFWithLayout(
+	data, err := buildTablePDFWithLayoutAndSummary(
 		selected.shareName,
 		selected.datasetLabel,
 		columns,
 		rows,
 		layout,
+		summary,
 	)
 	if err != nil {
 		return exportArtifact{}, err
@@ -288,10 +315,16 @@ func renderTablePDFWithFont(
 	lineHeight := bodySize * 1.32
 	headerLineHeight := headerSize * 1.32
 	availableWidth := options.pageWidth - 2*options.marginX
+	widthRows := options.rows
+	if len(options.summary) > 0 {
+		widthRows = make([][]string, 0, len(options.rows)+1)
+		widthRows = append(widthRows, options.rows...)
+		widthRows = append(widthRows, options.summary)
+	}
 	widths := pdfColumnWidths(
 		pdf,
 		options.columns,
-		options.rows,
+		widthRows,
 		availableWidth,
 		bodySize,
 	)
@@ -343,6 +376,23 @@ func renderTablePDFWithFont(
 			}
 			bodyRows = append(bodyRows, measured)
 		}
+	}
+	if len(options.summary) > 0 {
+		measured, measureErr := measurePDFRow(
+			pdf,
+			options.summary,
+			widths,
+			bodySize,
+			lineHeight,
+			pdfCellPaddingX,
+			pdfCellPaddingY,
+			pdfMaximumCellRows,
+		)
+		if measureErr != nil {
+			return nil, fmt.Errorf("测量 PDF 汇总行: %w", measureErr)
+		}
+		measured.summary = true
+		bodyRows = append(bodyRows, measured)
 	}
 	pages := paginatePDFRows(
 		bodyRows,
@@ -405,6 +455,12 @@ func pdfColumnWidths(
 				continue
 			}
 			weight = max(weight, pdfTextWeight(pdf, rows[rowIndex][columnIndex], fontSize))
+		}
+		if len(rows) > 0 && len(rows[len(rows)-1]) > columnIndex {
+			weight = max(
+				weight,
+				pdfTextWeight(pdf, rows[len(rows)-1][columnIndex], fontSize),
+			)
 		}
 		weight = min(max(weight, 12), 180)
 		weights[columnIndex] = weight
@@ -632,6 +688,11 @@ func drawPDFPages(
 			if rowIndex%2 == 1 {
 				background = pdfRGB{R: 247, G: 249, B: 250}
 			}
+			border := pdfRGB{R: 220, G: 228, B: 232}
+			if row.summary {
+				background = pdfRGB{R: 238, G: 243, B: 246}
+				border = pdfRGB{R: 143, G: 162, B: 172}
+			}
 			if err := drawPDFTableRow(
 				pdf,
 				options.marginX,
@@ -643,7 +704,7 @@ func drawPDFPages(
 				lineHeight,
 				background,
 				pdfRGB{R: 24, G: 36, B: 43},
-				pdfRGB{R: 220, G: 228, B: 232},
+				border,
 			); err != nil {
 				return fmt.Errorf("绘制 PDF 数据行: %w", err)
 			}

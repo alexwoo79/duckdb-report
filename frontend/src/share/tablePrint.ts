@@ -5,6 +5,7 @@ export interface PrintableTableOptions {
   subtitle?: string;
   columns: string[];
   rows: string[][];
+  summaryRow?: string[];
   layout?: PrintLayout;
 }
 
@@ -32,6 +33,12 @@ function buildPrintMarkup(options: PrintableTableOptions): string {
           )
           .join("")
       : `<tr><td colspan="${Math.max(1, options.columns.length)}" class="empty">没有符合条件的数据</td></tr>`;
+  const summary =
+    options.summaryRow && options.summaryRow.length === options.columns.length
+      ? `<tbody class="share-print-summary"><tr class="summary-row">${options.summaryRow
+          .map((value) => `<td>${escapeHTML(value)}</td>`)
+          .join("")}</tr></tbody>`
+      : "";
   return `
     <article class="share-print-sheet">
       <header class="share-print-head">
@@ -42,6 +49,7 @@ function buildPrintMarkup(options: PrintableTableOptions): string {
       <table class="share-print-table">
         <thead><tr>${headers}</tr></thead>
         <tbody>${body}</tbody>
+        ${summary}
       </table>
       <footer>由 DuckDB Report 只读分享生成 · ${escapeHTML(
         new Date().toLocaleString("zh-CN"),

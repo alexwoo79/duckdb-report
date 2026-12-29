@@ -1626,6 +1626,13 @@ tfoot td.frozen {
     text-align: center;
   }
 
+  .share-print-table tbody.share-print-summary td {
+    color: #18242b !important;
+    background: #eef3f6 !important;
+    border-top-color: #8fa2ac !important;
+    font-weight: 700;
+  }
+
   .share-print-sheet > footer {
     margin-top: 4mm;
     color: #8b979f;

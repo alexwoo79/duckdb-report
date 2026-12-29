@@ -15,6 +15,7 @@ export interface ShareDisplayHighlightSettings {
 export interface ShareDisplaySettings {
   summaryUnit: SummaryDisplayUnitId;
   highlight: ShareDisplayHighlightSettings;
+  exportSummaryRow: boolean;
 }
 
 export const SUMMARY_DISPLAY_UNITS: readonly SummaryDisplayUnitOption[] = [
@@ -34,6 +35,7 @@ export const DEFAULT_SHARE_DISPLAY_SETTINGS: Readonly<ShareDisplaySettings> = {
     negative: true,
     percentageAbove100: true,
   },
+  exportSummaryRow: false,
 };
 
 const RATE_COLUMN_PATTERN = /(?:率|比例|占比|百分比|rate|ratio|percent)/i;
@@ -54,6 +56,7 @@ export function createShareDisplaySettings(): ShareDisplaySettings {
     highlight: {
       ...DEFAULT_SHARE_DISPLAY_SETTINGS.highlight,
     },
+    exportSummaryRow: DEFAULT_SHARE_DISPLAY_SETTINGS.exportSummaryRow,
   };
 }
 
@@ -110,11 +113,43 @@ export function isCellHighlightEnabled(
   return settings.highlight[kind];
 }
 
+export interface PrintableSummaryCell {
+  label: string;
+  kind: string;
+  value: string;
+}
+
+export function printableSummaryRow(
+  cells: readonly PrintableSummaryCell[],
+): string[] {
+  const hasAggregate = cells.some(
+    (cell) =>
+      Boolean(cell.value) &&
+      cell.value !== "—" &&
+      (cell.kind.startsWith("合计") || cell.kind === "均值"),
+  );
+  return cells.map((cell, index) => {
+    const label =
+      hasAggregate && index === 0 && cell.label.startsWith("汇总")
+        ? "汇总"
+        : cell.label;
+    return [label, [cell.kind, cell.value].filter(Boolean).join(" ")]
+      .filter(Boolean)
+      .join(" · ");
+  });
+}
+
 export function customDisplaySettingCount(
   settings: ShareDisplaySettings,
 ): number {
   let count = 0;
   if (settings.summaryUnit !== DEFAULT_SHARE_DISPLAY_SETTINGS.summaryUnit) {
+    count += 1;
+  }
+  if (
+    settings.exportSummaryRow !==
+    DEFAULT_SHARE_DISPLAY_SETTINGS.exportSummaryRow
+  ) {
     count += 1;
   }
   for (const key of Object.keys(

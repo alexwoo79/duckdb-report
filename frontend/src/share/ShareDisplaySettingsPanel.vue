@@ -24,10 +24,12 @@ const customizedCount = computed(() =>
 function updateSettings(
   summaryUnit: SummaryDisplayUnitId = props.modelValue.summaryUnit,
   highlight: ShareDisplayHighlightSettings = props.modelValue.highlight,
+  exportSummaryRow: boolean = props.modelValue.exportSummaryRow,
 ) {
   emit("update:modelValue", {
     summaryUnit,
     highlight: { ...highlight },
+    exportSummaryRow,
   });
 }
 
@@ -42,6 +44,14 @@ function toggleHighlight(key: keyof ShareDisplayHighlightSettings) {
   });
 }
 
+function toggleExportSummaryRow() {
+  updateSettings(
+    props.modelValue.summaryUnit,
+    props.modelValue.highlight,
+    !props.modelValue.exportSummaryRow,
+  );
+}
+
 function resetSettings() {
   emit("update:modelValue", createShareDisplaySettings());
 }
@@ -54,7 +64,7 @@ function resetSettings() {
       <span>即时生效</span>
     </div>
     <p class="popover-hint">
-      设置仅影响当前分享页面的显示方式，不修改原始数据。
+      设置仅影响当前分享页面的显示与导出方式，不修改原始数据。
     </p>
 
     <section class="display-settings-section" aria-label="合计显示单位">
@@ -80,6 +90,33 @@ function resetSettings() {
           {{ option.label }}
         </button>
       </div>
+    </section>
+
+    <section class="display-settings-section" aria-label="导出汇总行">
+      <div class="display-settings-section-head">
+        <strong>导出汇总行</strong>
+        <span>Excel、PDF 和快速打印</span>
+      </div>
+      <button
+        type="button"
+        class="highlight-switch-row"
+        role="switch"
+        aria-label="导出汇总行数据"
+        :aria-checked="modelValue.exportSummaryRow"
+        @click="toggleExportSummaryRow"
+      >
+        <span class="highlight-switch-copy">
+          <strong>输出汇总行</strong>
+          <small>在导出和打印结果末尾附加合计、均值及非空计数</small>
+        </span>
+        <span
+          class="highlight-switch-track"
+          :class="{ active: modelValue.exportSummaryRow }"
+          aria-hidden="true"
+        >
+          <span></span>
+        </span>
+      </button>
     </section>
 
     <section class="display-settings-section" aria-label="数据颜色显示">

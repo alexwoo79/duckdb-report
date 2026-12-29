@@ -21,14 +21,17 @@ const props = withDefaults(defineProps<{
   emptyText?: string;
   ariaLabel?: string;
   maxHeight?: number;
+  fillHeight?: boolean;
 }>(), {
   emptyText: "没有可显示的 SQL。",
   ariaLabel: "只读 SQL 预览",
   maxHeight: 220,
+  fillHeight: false,
 });
 
 const host = ref<HTMLDivElement | null>(null);
 let editor: EditorView | null = null;
+let resizeObserver: ResizeObserver | null = null;
 
 const formattedSQL = computed(() => {
   const source = props.sql.trim();
@@ -77,11 +80,19 @@ onMounted(() => {
     state,
     parent: host.value,
   });
+  if (typeof ResizeObserver === "function") {
+    resizeObserver = new ResizeObserver(() => {
+      editor?.requestMeasure();
+    });
+    resizeObserver.observe(host.value);
+  }
 });
 
 watch(content, updateDocument, { flush: "post" });
 
 onBeforeUnmount(() => {
+  resizeObserver?.disconnect();
+  resizeObserver = null;
   editor?.destroy();
   editor = null;
 });
@@ -90,7 +101,7 @@ onBeforeUnmount(() => {
 <template>
   <div
     class="sql-preview"
-    :class="{ 'is-empty': !hasSQL }"
+    :class="{ 'is-empty': !hasSQL, 'fill-height': fillHeight }"
     :style="{ '--sql-preview-max-height': `${maxHeight}px` }"
   >
     <div ref="host" class="sql-preview-editor"></div>
@@ -115,6 +126,23 @@ onBeforeUnmount(() => {
 
 .sql-preview :deep(.cm-editor.cm-focused) {
   outline: none;
+}
+
+.sql-preview.fill-height {
+  max-height: none;
+}
+
+.sql-preview.fill-height .sql-preview-editor {
+  height: 100%;
+}
+
+.sql-preview.fill-height :deep(.cm-editor) {
+  height: 100%;
+}
+
+.sql-preview.fill-height :deep(.cm-scroller) {
+  height: 100%;
+  max-height: none;
 }
 
 .sql-preview :deep(.cm-scroller) {

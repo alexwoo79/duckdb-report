@@ -69,6 +69,54 @@ test.describe("workspace visual system", () => {
     });
   });
 
+  test("property DDL preview expands when run logs are collapsed", async ({
+    page,
+  }) => {
+    await openApp(page, { theme: "light" });
+    await openPrimaryView(page, "数据");
+    await page.getByRole("tab", { name: "Properties" }).click();
+
+    const shell = page.locator(".table-editor-shell");
+    const preview = page.locator(".ddl-preview-frame .sql-preview");
+    const editor = preview.locator(".cm-editor");
+    await expect(preview).toBeVisible();
+    await expect(editor).toBeVisible();
+
+    const readHeights = async () => ({
+      shell: (await shell.boundingBox())?.height ?? 0,
+      preview: (await preview.boundingBox())?.height ?? 0,
+      editor: (await editor.boundingBox())?.height ?? 0,
+    });
+
+    const expanded = await readHeights();
+    await expect.poll(() => readHeights()).toEqual(expanded);
+    expect(expanded.preview).toBeGreaterThan(220);
+    expect(expanded.editor).toBeGreaterThan(220);
+    expect(
+      Math.abs(expanded.editor - expanded.preview),
+    ).toBeLessThanOrEqual(2);
+
+    await page.locator('.activity-rail button[title="运行日志"]').click();
+    const drawer = page.locator(".log-drawer");
+    await expect(drawer).toBeVisible();
+    await expect
+      .poll(async () => (await readHeights()).shell)
+      .toBeLessThan(expanded.shell - 100);
+    const withLogs = await readHeights();
+
+    await drawer.getByRole("button", { name: "收起", exact: true }).click();
+    await expect(drawer).toHaveCount(0);
+    await expect
+      .poll(async () => (await readHeights()).shell)
+      .toBeCloseTo(expanded.shell, 0);
+    const restored = await readHeights();
+    expect(restored.preview).toBeCloseTo(expanded.preview, 0);
+    expect(
+      Math.abs(restored.editor - expanded.editor),
+    ).toBeLessThanOrEqual(2);
+    expect(withLogs.preview).toBeLessThan(expanded.preview);
+  });
+
   test("ER diagram presents a navigable table graph", async ({ page }) => {
     await openApp(page, { erDiagram: true });
     await openPrimaryView(page, "数据");
