@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <strong>v3.1.1 · Donald Duck（唐老鸭）</strong><br>
-  分享显示设置、二维码与列选择增强 · 2026-12-27
+  <strong>v3.1.2 · Donald Duck（唐老鸭）</strong><br>
+  分享自动恢复、防休眠与导出增强 · 2026-12-29
 </p>
 
 DuckDB Report Studio 是一款本地优先的 DuckDB + SQL + Quarto 桌面分析工作台。它把数据接入、表结构维护、SQL 分析、参数化查询、报告生成和局域网只读分享放进同一套可追踪的工作流中。
