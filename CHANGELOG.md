@@ -1,5 +1,36 @@
 # Changelog
 
+## v3.1.3 - 2026-12-29
+
+### Added
+
+- Support per-condition AND/OR connectors in shared-page filters and local
+  result grids, including mixed groups and consistent filtered exports.
+- Add resizable splitters between the SQL editor and parameter controls and
+  between table field definitions and the DDL preview.
+- Add a grouped three-step table structure editor and a compact card-based row
+  editor.
+
+### Changed
+
+- Rework parameterized query configuration into an aligned list with compact
+  controls, and unify select and dropdown styling across desktop and shared
+  pages.
+- Keep the QMD editor status and shortcut hints anchored to the bottom of the
+  editor.
+- Balance and compact the LAN sharing and application settings pages with
+  responsive two-column layouts.
+
+### Fixed
+
+- Snapshot file-backed DuckDB databases and attached catalogs directly after
+  checkpointing so self-referencing and cross-table foreign keys no longer fail
+  during report or share snapshot creation.
+- Rebind sharing data after workspace switches so database and table lists
+  recover without restarting the application.
+- Reset row-update confirmation whenever field values or match conditions
+  change.
+
 ## v3.1.2 - 2026-12-29
 
 ### Added
