@@ -7,7 +7,11 @@ LINUX_WEBKIT_TAGS ?= webkit2_41
 GO_TOOLCHAIN ?= go1.26.0
 VERSION_PACKAGE := github.com/alexwoo79/duckdb-report/internal/version
 BUILD_CHANNEL ?= dev
-BUILD_LDFLAGS ?= -s -w -X $(VERSION_PACKAGE).Channel=$(BUILD_CHANNEL)
+ifeq ($(origin BUILD_TIME), undefined)
+BUILD_TIME := $(shell date '+%Y%m%d-%H%M%S')
+endif
+VERSION_LDFLAGS := -X $(VERSION_PACKAGE).Channel=$(BUILD_CHANNEL) -X $(VERSION_PACKAGE).BuildTime=$(BUILD_TIME)
+BUILD_LDFLAGS ?= -s -w $(VERSION_LDFLAGS)
 WINDOWS_CC ?= x86_64-w64-mingw32-gcc
 WINDOWS_CXX ?= x86_64-w64-mingw32-g++
 export GOTOOLCHAIN := $(GO_TOOLCHAIN)
@@ -73,9 +77,9 @@ build-windows: build-windows-cli
 
 dev:
 ifeq ($(UNAME_S),Linux)
-	$(WAILS) dev -tags "$(LINUX_WEBKIT_TAGS)"
+	$(WAILS) dev -ldflags="$(VERSION_LDFLAGS)" -tags "$(LINUX_WEBKIT_TAGS)"
 else
-	$(WAILS) dev
+	$(WAILS) dev -ldflags="$(VERSION_LDFLAGS)"
 endif
 
 run: build

@@ -2,6 +2,7 @@ package version
 
 import (
 	"runtime/debug"
+	"strings"
 	"testing"
 )
 
@@ -10,11 +11,17 @@ func TestBuildLabel(t *testing.T) {
 		name   string
 		info   *debug.BuildInfo
 		ok     bool
+		time   string
 		expect string
 	}{
 		{
 			name:   "missing build info",
 			expect: "dev",
+		},
+		{
+			name:   "missing build info with local build time",
+			time:   "20261229-085530",
+			expect: "dev-20261229-085530",
 		},
 		{
 			name:   "missing revision",
@@ -29,7 +36,8 @@ func TestBuildLabel(t *testing.T) {
 				{Key: "vcs.modified", Value: "false"},
 			}},
 			ok:     true,
-			expect: "abcdef0",
+			time:   "20261229-085530",
+			expect: "abcdef0-20261229-085530",
 		},
 		{
 			name: "dirty working tree",
@@ -38,12 +46,13 @@ func TestBuildLabel(t *testing.T) {
 				{Key: "vcs.modified", Value: "true"},
 			}},
 			ok:     true,
-			expect: "1234567-dirty",
+			time:   "20261229-085530",
+			expect: "1234567-dirty-20261229-085530",
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := buildLabel(test.info, test.ok); got != test.expect {
+			if got := buildLabel(test.info, test.ok, test.time); got != test.expect {
 				t.Fatalf("buildLabel() = %q, want %q", got, test.expect)
 			}
 		})
@@ -52,11 +61,16 @@ func TestBuildLabel(t *testing.T) {
 
 func TestBuildLabel_OfficialRelease(t *testing.T) {
 	previous := Channel
-	t.Cleanup(func() { Channel = previous })
+	previousTime := BuildTime
+	t.Cleanup(func() {
+		Channel = previous
+		BuildTime = previousTime
+	})
 
 	Channel = "dev"
-	if label := BuildLabel(); label == "" {
-		t.Fatal("non-official build must expose a build label")
+	BuildTime = "20261229-085530"
+	if label := BuildLabel(); !strings.Contains(label, BuildTime) {
+		t.Fatalf("non-official build label = %q, want local build time", label)
 	}
 	Channel = "official"
 	if label := BuildLabel(); label != "" {
