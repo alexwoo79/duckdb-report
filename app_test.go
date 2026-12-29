@@ -482,6 +482,61 @@ func TestSaveSettingsSwitchesWorkspace(t *testing.T) {
 	}
 }
 
+func TestSaveSettingsRebindsShareManagerToNewWorkspace(t *testing.T) {
+	t.Parallel()
+	oldRoot := t.TempDir()
+	newRoot := filepath.Join(t.TempDir(), "next")
+
+	targetStore, err := workspace.New(newRoot, os.DirFS("."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetDB, err := database.OpenWithBaseDir(
+		t.Context(),
+		targetStore.Database,
+		targetStore.Root,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := targetDB.Query(
+		t.Context(),
+		"CREATE TABLE orders_after_switch AS SELECT 1 AS id",
+		1,
+	); err != nil {
+		_ = targetDB.Close()
+		t.Fatal(err)
+	}
+	if err := targetDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	app := newWorkspaceSwitchTestApp(t, oldRoot)
+	app.shares = newShareManager(app.store, app.database)
+
+	if _, err := app.SaveSettings(model.AppSettings{
+		DisplayName: "Switch Test",
+		Workspace:   newRoot,
+		UIFontSize:  13,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := app.InspectWorkspaceShareSource()
+	if err != nil {
+		t.Fatalf("InspectWorkspaceShareSource() after workspace switch: %v", err)
+	}
+	found := false
+	for _, dataset := range info.Datasets {
+		if dataset.Name == "orders_after_switch" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("share source after workspace switch = %#v", info.Datasets)
+	}
+}
+
 func TestSaveSettingsKeepsWorkspaceWhenSwitchFails(t *testing.T) {
 	t.Parallel()
 	oldRoot := t.TempDir()

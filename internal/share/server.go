@@ -340,6 +340,7 @@ func (m *Manager) authenticateRequest(request *http.Request, requestedShareID st
 }
 
 func (m *Manager) handleShareMeta(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	identity := c.MustGet(accessContextKey).(accessIdentity)
 	m.mu.Lock()
 	record, ok := m.shares[identity.ShareID]

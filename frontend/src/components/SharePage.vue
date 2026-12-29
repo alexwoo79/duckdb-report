@@ -395,6 +395,7 @@ async function refreshData() {
     const refreshed = await backend().RefreshShareData(share.id);
     sourceDataSnapshotAt.value = refreshed.dataUpdatedAt || sourceDataSnapshotAt.value;
     await loadState();
+    await inspectRun();
     feedback.value = `已从当前工作库刷新 ${refreshed.datasets.length} 个数据表，报告 HTML 保持不变。`;
   } catch (caught) {
     error.value = errorMessage(caught);

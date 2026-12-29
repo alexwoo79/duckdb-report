@@ -692,38 +692,74 @@ async function exchangeToken(token: string, sharePassword = "") {
   );
 }
 
-async function loadMeta() {
-  meta.value = await requestJSON<ShareMeta>(
-    `/api/v1/shares/${encodeURIComponent(shareId)}/meta`,
-  );
+function applyMeta(nextMeta: ShareMeta, preserveCurrent: boolean) {
+  const previousDatasetId =
+    meta.value?.datasets[activeDatasetIndex.value]?.id ?? "";
+  const previousQueryId =
+    meta.value?.queries?.[activeQueryIndex.value]?.id ?? "";
+  const previousTab = activeTab.value;
+  meta.value = nextMeta;
+
   const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
   const requestedDataset = hash.get("dataset") ?? "";
   const requestedQuery = hash.get("query") ?? "";
-  const requestedIndex = meta.value.datasets.findIndex(
+  const requestedIndex = nextMeta.datasets.findIndex(
     (dataset) => dataset.id === requestedDataset,
   );
-  const requestedQueryIndex = (meta.value.queries ?? []).findIndex(
+  const requestedQueryIndex = (nextMeta.queries ?? []).findIndex(
     (query) => query.id === requestedQuery,
   );
+  const preservedDatasetIndex = previousDatasetId
+    ? nextMeta.datasets.findIndex((dataset) => dataset.id === previousDatasetId)
+    : -1;
+  const preservedQueryIndex = previousQueryId
+    ? (nextMeta.queries ?? []).findIndex((query) => query.id === previousQueryId)
+    : -1;
+
+  if (preserveCurrent) {
+    if (previousTab === "report" && nextMeta.reportFile) {
+      activeTab.value = "report";
+      return;
+    }
+    if (previousTab === "data" && preservedDatasetIndex >= 0) {
+      activeDatasetIndex.value = preservedDatasetIndex;
+      activeTab.value = "data";
+      resetTablePresentation(activeDataset.value);
+      return;
+    }
+    if (previousTab === "query" && preservedQueryIndex >= 0) {
+      activeQueryIndex.value = preservedQueryIndex;
+      activeTab.value = "query";
+      return;
+    }
+  }
+
   if (requestedIndex >= 0) {
     activeDatasetIndex.value = requestedIndex;
     activeTab.value = "data";
   } else if (requestedQueryIndex >= 0) {
     activeQueryIndex.value = requestedQueryIndex;
     activeTab.value = "query";
-    resetQueryPageInputs(meta.value.queries[requestedQueryIndex]);
-  } else if (meta.value.reportFile) {
+    resetQueryPageInputs(nextMeta.queries[requestedQueryIndex]);
+  } else if (nextMeta.reportFile) {
     activeDatasetIndex.value = 0;
     activeTab.value = "report";
-  } else if (meta.value.datasets.length) {
+  } else if (nextMeta.datasets.length) {
     activeDatasetIndex.value = 0;
     activeTab.value = "data";
-  } else if ((meta.value.queries ?? []).length) {
+  } else if ((nextMeta.queries ?? []).length) {
     activeQueryIndex.value = 0;
     activeTab.value = "query";
-    resetQueryPageInputs(meta.value.queries[0]);
+    resetQueryPageInputs(nextMeta.queries[0]);
   }
   resetTablePresentation(activeDataset.value);
+}
+
+async function loadMeta() {
+  const nextMeta = await requestJSON<ShareMeta>(
+    `/api/v1/shares/${encodeURIComponent(shareId)}/meta`,
+  );
+  applyMeta(nextMeta, false);
 }
 
 function clearReconnectTimer() {
@@ -764,9 +800,14 @@ async function retryConnection() {
       await boot();
       return;
     }
-    await requestJSON<ShareMeta>(
+    const previousDataUpdatedAt = meta.value.dataUpdatedAt;
+    const nextMeta = await requestJSON<ShareMeta>(
       `/api/v1/shares/${encodeURIComponent(shareId)}/meta`,
     );
+    applyMeta(nextMeta, true);
+    if (previousDataUpdatedAt !== nextMeta.dataUpdatedAt) {
+      queryPageResult.value = null;
+    }
     markConnectionRestored();
     if (activeTab.value === "data") {
       await runQuery();

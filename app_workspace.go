@@ -202,6 +202,16 @@ func (a *App) SaveSettings(value model.AppSettings) (model.SettingsInfo, error) 
 	}
 	previousDatabase := a.database
 	if candidate != nil {
+		if a.shares != nil {
+			a.shares.SetStateListener(nil)
+			a.shares.Close()
+		}
+		a.shares = newShareManager(candidate.store, candidate.database)
+		if a.ctx != nil {
+			a.bindShareEvents()
+			a.shares.StartAutoResume(a.ctx)
+			runtime.EventsEmit(a.ctx, "share:stateChanged", a.shares.State())
+		}
 		a.store = candidate.store
 		a.database = candidate.database
 		a.renderer = candidate.renderer

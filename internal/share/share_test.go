@@ -567,6 +567,9 @@ func TestShareHTTPFlowAndRevocation(t *testing.T) {
 	if metaResponse.StatusCode != http.StatusOK {
 		t.Fatalf("meta status = %d", metaResponse.StatusCode)
 	}
+	if cacheControl := metaResponse.Header.Get("Cache-Control"); cacheControl != "no-store" {
+		t.Fatalf("meta Cache-Control = %q, want no-store", cacheControl)
+	}
 	var meta shareMeta
 	if err := json.NewDecoder(metaResponse.Body).Decode(&meta); err != nil {
 		t.Fatal(err)

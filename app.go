@@ -17,7 +17,6 @@ import (
 	"github.com/alexwoo79/duckdb-report/internal/database"
 	"github.com/alexwoo79/duckdb-report/internal/executil"
 	"github.com/alexwoo79/duckdb-report/internal/model"
-	"github.com/alexwoo79/duckdb-report/internal/power"
 	"github.com/alexwoo79/duckdb-report/internal/preview"
 	"github.com/alexwoo79/duckdb-report/internal/report"
 	"github.com/alexwoo79/duckdb-report/internal/runner"
@@ -32,7 +31,7 @@ import (
 // App coordinates the desktop application's workspace, DuckDB service, report
 // renderer, workflow runner, share manager, settings, and updater. Its exported
 // methods are bound to the Wails frontend; short workspace and database
-// operations are serialized through mu, while long-running render and workflow
+// operations are serialized through mu, while render, workflow, and share
 // operations use workspaceLifecycleMu so they do not block unrelated UI calls.
 type App struct {
 	ctx                  context.Context
@@ -119,8 +118,7 @@ func NewApp(exampleFS fs.FS) *App {
 	}
 	quarto, _ := exec.LookPath("quarto")
 	renderer := report.NewRenderer(quarto, store, db)
-	shares := share.New(store, db)
-	shares.SetPowerAssertion(power.New())
+	shares := newShareManager(store, db)
 	app.store = store
 	app.database = db
 	app.renderer = renderer
