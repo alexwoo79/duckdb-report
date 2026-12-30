@@ -11,6 +11,61 @@ async function openPrimaryView(page: Page, name: string): Promise<void> {
 }
 
 test.describe("workspace visual system", () => {
+  test("asset explorer prioritizes the database tree and inspector owns the workflow", async ({
+    page,
+  }) => {
+    await openApp(page);
+
+    await expect(page.locator(".sidebar .analysis-flow-section")).toHaveCount(0);
+    await expect(page.locator(".inspector .workflow-shortcut")).toHaveCount(5);
+    await expect(
+      page.locator(".inspector").getByText("导入数据 / 连接数据库"),
+    ).toHaveCount(0);
+
+    const tree = page.locator(".database-tree");
+    const treeBox = await tree.boundingBox();
+    expect(treeBox).not.toBeNull();
+    expect(treeBox!.height).toBeGreaterThan(300);
+    await expect(page.locator(".table-row")).toHaveCount(4);
+
+    await page.getByRole("button", { name: "全部收起", exact: true }).click();
+    await expect(page.locator(".table-row")).toHaveCount(0);
+    await page.getByRole("button", { name: "展开当前数据库", exact: true }).click();
+    await expect(page.locator(".table-row")).toHaveCount(4);
+
+    await expect(page.locator(".source-disclosure")).not.toHaveAttribute("open");
+    await page.locator(".source-disclosure summary").click();
+    await expect(
+      page.getByRole("button", { name: "移除数据源 orders", exact: true }),
+    ).toBeVisible();
+
+    await page
+      .locator(".inspector .workflow-shortcut")
+      .filter({ hasText: "生成报告" })
+      .click();
+    await expect(page.getByRole("heading", { name: "报告生成" })).toBeVisible();
+  });
+
+  test("inspector opens as a drawer at narrow desktop widths", async ({ page }) => {
+    await page.setViewportSize({ width: 1000, height: 800 });
+    await openApp(page);
+
+    await expect(page.locator(".inspector")).toHaveCount(0);
+    await page
+      .locator(".titlebar")
+      .getByRole("button", { name: "展开右侧检查器", exact: true })
+      .click();
+    await expect(page.locator(".inspector")).toBeVisible();
+    await expect(page.locator(".inspector-scrim")).toBeVisible();
+
+    await page
+      .locator(".inspector .workflow-shortcut")
+      .filter({ hasText: "生成报告" })
+      .click();
+    await expect(page.locator(".inspector")).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "报告生成" })).toBeVisible();
+  });
+
   test("SQL workspace keeps its desktop layout in dark mode", async ({ page }) => {
     await openApp(page);
     await expect(page.getByRole("heading", { name: "SQL 分析" })).toBeVisible();

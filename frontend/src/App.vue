@@ -97,7 +97,7 @@ const state = ref<Bootstrap | null>(null);
 const workflow = ref<Workflow | null>(null);
 const activeView = ref<ViewName>("sql");
 const activeTable = ref<TableRef | null>(null);
-const inspectorOpen = ref(true);
+const inspectorOpen = ref(window.innerWidth > 1100);
 const logsOpen = ref(false);
 const settingsBusy = ref(false);
 const exportWorkspaceBusy = ref(false);
@@ -231,11 +231,12 @@ function isSchemaExpanded(database: DatabaseRef, schema: AssetSchemaNode): boole
   return isTreeNodeExpanded(schemaNodeKey(database, schema.name), schema.name === "main");
 }
 
-function toggleTreeNode(key: string, fallback: boolean) {
-  expandedTreeNodes.value = {
-    ...expandedTreeNodes.value,
-    [key]: !isTreeNodeExpanded(key, fallback),
-  };
+const hasExpandedDatabaseNodes = computed(() =>
+  databaseTree.value.some((databaseNode) => isDatabaseExpanded(databaseNode)),
+);
+
+function persistTreeExpansion(next: Record<string, boolean>) {
+  expandedTreeNodes.value = next;
   try {
     localStorage.setItem(
       treeExpansionStorageKey,
@@ -244,6 +245,46 @@ function toggleTreeNode(key: string, fallback: boolean) {
   } catch {
     // The tree remains interactive when local storage is unavailable.
   }
+}
+
+function toggleTreeNode(key: string, fallback: boolean) {
+  persistTreeExpansion({
+    ...expandedTreeNodes.value,
+    [key]: !isTreeNodeExpanded(key, fallback),
+  });
+}
+
+function toggleDatabaseTree() {
+  const next = { ...expandedTreeNodes.value };
+  const collapse = hasExpandedDatabaseNodes.value;
+  if (collapse) {
+    for (const databaseNode of databaseTree.value) {
+      next[databaseNodeKey(databaseNode.database)] = false;
+      for (const schema of databaseNode.schemas) {
+        next[schemaNodeKey(databaseNode.database, schema.name)] = false;
+      }
+    }
+  } else {
+    const current =
+      databaseTree.value.find((node) => node.database.isCurrent) ??
+      databaseTree.value[0];
+    if (current) {
+      next[databaseNodeKey(current.database)] = true;
+      const primarySchema =
+        current.schemas.find((schema) => schema.name === "main") ??
+        current.schemas[0];
+      for (const schema of current.schemas) {
+        next[schemaNodeKey(current.database, schema.name)] =
+          schema.name === primarySchema?.name;
+      }
+    }
+  }
+  persistTreeExpansion(next);
+}
+
+function activateWorkflowShortcut(view: ViewName) {
+  activeView.value = view;
+  if (window.innerWidth <= 1100) inspectorOpen.value = false;
 }
 
 function tableKindLabel(table: TableRef): string {
@@ -2080,7 +2121,7 @@ onBeforeUnmount(() => {
           </p>
         </section>
 
-        <section class="side-section">
+        <section class="side-section assets-section">
           <div class="section-title">
             <span>数据文件与数据库</span>
             <div class="section-actions">
@@ -2097,29 +2138,71 @@ onBeforeUnmount(() => {
               </button>
             </div>
           </div>
-          <p class="side-help">按 database → schema → table/view 浏览；单击表进入表编辑器。</p>
-          <label class="search-field">
-            <AppIcon name="search" :size="14" />
-            <input v-model="sqlFilter" type="search" placeholder="筛选数据库、schema 或表" />
-          </label>
-          <div v-if="sources.length" class="source-list">
-            <div v-for="source in sources.slice(0, 4)" :key="`${source.kind}-${source.table}`" class="source-chip">
-              <span>{{ source.kind.toUpperCase() }}</span>
-              <strong>{{ source.table }}</strong>
-              <button
-                type="button"
-                class="source-remove"
-                :disabled="sourceBusy"
-                :title="`移除 ${source.table}`"
-                @click="removeSource(source)"
+          <p id="asset-tree-help" class="sr-only">
+            按数据库、schema、表和视图分级浏览；激活表可进入表编辑器。
+          </p>
+          <details v-if="sources.length" class="source-disclosure">
+            <summary>
+              <span>已接入数据源</span>
+              <span class="source-count">{{ sources.length }}</span>
+            </summary>
+            <div class="source-list">
+              <div
+                v-for="source in sources"
+                :key="`${source.kind}-${source.table}`"
+                class="source-chip"
               >
-                ×
-              </button>
+                <span>{{ source.kind.toUpperCase() }}</span>
+                <strong>{{ source.table }}</strong>
+                <button
+                  type="button"
+                  class="source-remove"
+                  :disabled="sourceBusy"
+                  :title="`移除 ${source.table}`"
+                  :aria-label="`移除数据源 ${source.table}`"
+                  @click="removeSource(source)"
+                >
+                  ×
+                </button>
+              </div>
             </div>
+          </details>
+          <div class="asset-tree-toolbar">
+            <label class="search-field">
+              <AppIcon name="search" :size="14" />
+              <input
+                v-model="sqlFilter"
+                type="search"
+                placeholder="筛选数据库、schema 或表"
+                aria-label="筛选数据库、schema 或表"
+              />
+            </label>
+            <button
+              v-if="databaseTree.length && !sqlFilter.trim()"
+              type="button"
+              class="tree-toggle-all"
+              :title="
+                hasExpandedDatabaseNodes
+                  ? '收起全部数据库与 schema'
+                  : '展开当前数据库与主 schema'
+              "
+              :aria-label="hasExpandedDatabaseNodes ? '全部收起' : '展开当前数据库'"
+              @click="toggleDatabaseTree"
+            >
+              <AppIcon
+                :name="hasExpandedDatabaseNodes ? 'up' : 'down'"
+                :size="13"
+              />
+              <span>{{ hasExpandedDatabaseNodes ? "全部收起" : "展开当前" }}</span>
+            </button>
           </div>
-          <div class="database-tree">
+          <div
+            id="asset-database-tree"
+            class="database-tree"
+            aria-describedby="asset-tree-help"
+          >
             <div
-              v-for="databaseNode in databaseTree"
+              v-for="(databaseNode, databaseIndex) in databaseTree"
               :key="databaseNode.database.name"
               class="database-node"
             >
@@ -2128,6 +2211,8 @@ onBeforeUnmount(() => {
                   type="button"
                   class="tree-row database-tree-row"
                   :title="databaseNode.database.path || databaseNode.database.name"
+                  :aria-expanded="isDatabaseExpanded(databaseNode)"
+                  :aria-controls="`database-children-${databaseIndex}`"
                   @click="toggleTreeNode(
                     databaseNodeKey(databaseNode.database),
                     databaseNode.database.isCurrent || databaseTree.length === 1,
@@ -2158,21 +2243,28 @@ onBeforeUnmount(() => {
                   class="tree-disconnect"
                   :disabled="sourceBusy"
                   :title="`断开 ${databaseNode.database.name}`"
+                  :aria-label="`断开数据库 ${databaseNode.database.name}`"
                   @click="detachDatabase(databaseNode.database)"
                 >
                   <AppIcon name="trash" :size="12" />
                 </button>
               </div>
 
-              <div v-if="isDatabaseExpanded(databaseNode)" class="tree-children database-children">
+              <div
+                v-if="isDatabaseExpanded(databaseNode)"
+                :id="`database-children-${databaseIndex}`"
+                class="tree-children database-children"
+              >
                 <div
-                  v-for="schema in databaseNode.schemas"
+                  v-for="(schema, schemaIndex) in databaseNode.schemas"
                   :key="`${databaseNode.database.name}.${schema.name}`"
                   class="schema-node"
                 >
                   <button
                     type="button"
                     class="tree-row schema-tree-row"
+                    :aria-expanded="isSchemaExpanded(databaseNode.database, schema)"
+                    :aria-controls="`schema-children-${databaseIndex}-${schemaIndex}`"
                     @click="toggleTreeNode(
                       schemaNodeKey(databaseNode.database, schema.name),
                       schema.name === 'main',
@@ -2193,6 +2285,7 @@ onBeforeUnmount(() => {
 
                   <div
                     v-if="isSchemaExpanded(databaseNode.database, schema)"
+                    :id="`schema-children-${databaseIndex}-${schemaIndex}`"
                     class="tree-children schema-children"
                   >
                     <button
@@ -2201,6 +2294,7 @@ onBeforeUnmount(() => {
                       type="button"
                       class="tree-row table-row"
                       :title="`${table.catalog}.${table.schema}.${table.name}`"
+                      :aria-label="`${table.name}，${tableKindLabel(table)}`"
                       @click="openTableEditor(table)"
                     >
                       <AppIcon name="table" :size="14" />
@@ -2221,29 +2315,6 @@ onBeforeUnmount(() => {
               {{ sqlFilter.trim() ? "没有匹配的数据库或表" : "尚未接入数据表" }}
             </div>
           </div>
-        </section>
-
-        <section class="side-section analysis-flow-section">
-          <div class="section-title">
-            <span>工作路径</span>
-          </div>
-          <ol class="analysis-flow">
-            <li v-for="step in analysisFlowSteps" :key="step.view">
-              <button
-                type="button"
-                class="analysis-flow-item"
-                :class="{ active: activeView === step.view }"
-                :aria-current="activeView === step.view ? 'page' : undefined"
-                @click="activeView = step.view"
-              >
-                <span>{{ step.number }}</span>
-                <div>
-                  <strong>{{ step.title }}</strong>
-                  <small>{{ step.description }}</small>
-                </div>
-              </button>
-            </li>
-          </ol>
         </section>
 
         <div class="sidebar-footer">
@@ -3105,6 +3176,15 @@ onBeforeUnmount(() => {
         <span>检查器</span>
       </button>
 
+      <button
+        v-if="inspectorOpen"
+        type="button"
+        class="inspector-scrim"
+        tabindex="-1"
+        aria-label="关闭右侧检查器"
+        @click="inspectorOpen = false"
+      ></button>
+
       <aside v-if="inspectorOpen" class="inspector">
         <div class="inspector-head">
           <div>
@@ -3206,38 +3286,28 @@ onBeforeUnmount(() => {
         </section>
 
         <section class="inspector-section shortcut-card">
-          <span class="inspector-label">快捷操作</span>
-          <button class="shortcut-row" @click="chooseDataFile">
-            <AppIcon name="database" :size="15" /><span>导入数据 / 连接数据库</span><kbd>⌘ O</kbd>
-          </button>
-          <button
-            class="shortcut-row"
-            :class="{ active: activeView === 'sql' }"
-            @click="activeView = 'sql'"
-          >
-            <AppIcon name="terminal" :size="15" /><span>打开 SQL 编辑器</span><kbd>⌘ 2</kbd>
-          </button>
-          <button
-            class="shortcut-row"
-            :class="{ active: activeView === 'report' }"
-            @click="activeView = 'report'"
-          >
-            <AppIcon name="report" :size="15" /><span>生成报告</span>
-          </button>
-          <button
-            class="shortcut-row"
-            :class="{ active: activeView === 'query' }"
-            @click="activeView = 'query'"
-          >
-            <AppIcon name="search" :size="15" /><span>打开参数化查询</span>
-          </button>
-          <button
-            class="shortcut-row"
-            :class="{ active: activeView === 'share' }"
-            @click="activeView = 'share'"
-          >
-            <AppIcon name="share" :size="15" /><span>管理局域网分享</span>
-          </button>
+          <div class="inspector-section-title">
+            <span class="inspector-label">快捷操作</span>
+            <span class="shortcut-hint">按分析流程开始</span>
+          </div>
+          <ol class="workflow-shortcuts">
+            <li v-for="step in analysisFlowSteps" :key="step.view">
+              <button
+                type="button"
+                class="workflow-shortcut"
+                :class="{ active: activeView === step.view }"
+                :aria-current="activeView === step.view ? 'page' : undefined"
+                @click="activateWorkflowShortcut(step.view)"
+              >
+                <span class="workflow-shortcut-number">{{ step.number }}</span>
+                <span class="workflow-shortcut-copy">
+                  <strong>{{ step.title }}</strong>
+                  <small>{{ step.description }}</small>
+                </span>
+                <AppIcon name="chevron" :size="13" />
+              </button>
+            </li>
+          </ol>
         </section>
       </aside>
     </div>
