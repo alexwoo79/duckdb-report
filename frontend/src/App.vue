@@ -93,9 +93,23 @@ interface SQLTab {
   parameterValues: Record<string, string>;
 }
 
+interface SQLHistoryEntry {
+  id: string;
+  sql: string;
+  ranAt: number;
+  ok: boolean;
+  durationMs: number;
+  rowCount: number;
+  tabTitle: string;
+  path: string;
+  error: string;
+}
+
 const NEW_SQL_TEMPLATE = "-- 新建 SQL\nSELECT *\nFROM sales\nLIMIT 200;\n";
+const SQL_HISTORY_LIMIT = 500;
 
 const SqlEditor = defineAsyncComponent(() => import("./components/SqlEditor.vue"));
+const SqlPreview = defineAsyncComponent(() => import("./components/SqlPreview.vue"));
 const QmdEditor = defineAsyncComponent(() => import("./components/QmdEditor.vue"));
 const TableEditorPage = defineAsyncComponent(
   () => import("./components/TableEditorPage.vue"),
@@ -154,6 +168,10 @@ const logsVisible = computed(() => logsOpen.value);
 
 const sqlTabs = ref<SQLTab[]>([]);
 const activeSQLTabId = ref("");
+const sqlHistory = ref<SQLHistoryEntry[]>([]);
+const sqlOutputTab = ref<"result" | "history">("result");
+const sqlHistoryFilter = ref("");
+const sqlHistoryPreviewId = ref("");
 let sqlTabSequence = 0;
 const activeSQLTab = computed(
   () => sqlTabs.value.find((tab) => tab.id === activeSQLTabId.value) ?? null,
@@ -226,6 +244,24 @@ const sqlResultEmptyText = computed(() =>
   activeSQLTab.value?.busy
     ? "正在执行当前标签的 SQL…"
     : "当前标签尚未运行查询，点击“运行”后显示结果",
+);
+const filteredSQLHistory = computed(() => {
+  const query = sqlHistoryFilter.value.trim().toLocaleLowerCase();
+  if (!query) return sqlHistory.value;
+  return sqlHistory.value.filter((entry) =>
+    [entry.sql, entry.tabTitle, entry.path, entry.error]
+      .join(" ")
+      .toLocaleLowerCase()
+      .includes(query),
+  );
+});
+const sqlHistoryPreviewEntry = computed(
+  () =>
+    filteredSQLHistory.value.find(
+      (entry) => entry.id === sqlHistoryPreviewId.value,
+    ) ??
+    filteredSQLHistory.value[0] ??
+    null,
 );
 const importOpen = ref(false);
 const importPath = ref("");
@@ -901,6 +937,8 @@ async function loadInitial(): Promise<boolean> {
   try {
     const result = await backend().Bootstrap();
     state.value = result;
+    loadSQLHistory(result.workspace);
+    sqlOutputTab.value = "result";
     settingsDraft.value = {
       displayName: result.settings.displayName,
       workspace: result.settings.workspace,
@@ -1129,6 +1167,114 @@ function resetSQLTabs() {
   sqlTabs.value = [];
   activeSQLTabId.value = "";
   sqlTabSequence = 0;
+}
+
+function sqlHistoryStorageKey(workspace: string): string {
+  return `duckdb-report-sql-history:${workspace}`;
+}
+
+function loadSQLHistory(workspace: string) {
+  sqlHistoryFilter.value = "";
+  sqlHistoryPreviewId.value = "";
+  try {
+    const parsed = JSON.parse(
+      localStorage.getItem(sqlHistoryStorageKey(workspace)) ?? "[]",
+    ) as Array<Partial<SQLHistoryEntry>>;
+    if (!Array.isArray(parsed)) {
+      sqlHistory.value = [];
+      return;
+    }
+    sqlHistory.value = parsed
+      .filter(
+        (entry) =>
+          entry &&
+          typeof entry.sql === "string" &&
+          typeof entry.ranAt === "number",
+      )
+      .slice(0, SQL_HISTORY_LIMIT)
+      .map((entry, index) => ({
+        id: String(entry.id || `history-${entry.ranAt}-${index}`),
+        sql: entry.sql ?? "",
+        ranAt: Number(entry.ranAt),
+        ok: entry.ok !== false,
+        durationMs: Math.max(0, Number(entry.durationMs) || 0),
+        rowCount: Math.max(0, Number(entry.rowCount) || 0),
+        tabTitle: String(entry.tabTitle || "临时查询"),
+        path: String(entry.path || ""),
+        error: String(entry.error || ""),
+      }));
+  } catch {
+    sqlHistory.value = [];
+  }
+}
+
+function persistSQLHistory() {
+  const workspace = state.value?.workspace ?? "";
+  if (!workspace) return;
+  try {
+    localStorage.setItem(
+      sqlHistoryStorageKey(workspace),
+      JSON.stringify(sqlHistory.value),
+    );
+  } catch {
+    // History remains available for the current session if storage is full.
+  }
+}
+
+function recordSQLHistory(entry: Omit<SQLHistoryEntry, "id">) {
+  if (!entry.sql.trim()) return;
+  sqlHistory.value = [
+    {
+      ...entry,
+      id: `sql-history-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    },
+    ...sqlHistory.value,
+  ].slice(0, SQL_HISTORY_LIMIT);
+  persistSQLHistory();
+}
+
+function clearSQLHistory() {
+  if (sqlHistory.value.length === 0) return;
+  if (!window.confirm("清空当前工作区的 SQL 执行历史？此操作不会删除 SQL 文件。")) {
+    return;
+  }
+  const workspace = state.value?.workspace ?? "";
+  sqlHistory.value = [];
+  sqlHistoryFilter.value = "";
+  sqlHistoryPreviewId.value = "";
+  if (!workspace) return;
+  try {
+    localStorage.removeItem(sqlHistoryStorageKey(workspace));
+  } catch {
+    // The current session is already cleared even if storage is unavailable.
+  }
+  notify("SQL 执行历史已清空", "success");
+}
+
+function formatSQLHistoryTime(ranAt: number): string {
+  const date = new Date(ranAt);
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  return new Intl.DateTimeFormat("zh-CN", {
+    ...(sameDay ? {} : { month: "2-digit", day: "2-digit" }),
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(date);
+}
+
+function restoreSQLHistory(entry: SQLHistoryEntry) {
+  const tab = createSQLTab({
+    title: `历史查询 · ${formatSQLHistoryTime(entry.ranAt)}`,
+    content: entry.sql,
+    loadedContent: entry.sql,
+  });
+  activateSQLTab(tab.id, "editor");
+  sqlOutputTab.value = "result";
+  notify("已将历史 SQL 载入新标签", "success");
 }
 
 function clearActiveSQLResult() {
@@ -1683,6 +1829,7 @@ async function runSQL(showNotification = true, queryOverride?: string) {
   const isSelectionRun = queryOverride !== undefined && queryOverride !== fullContent;
   if (!isSelectionRun) tab.content = content;
   tab.busy = true;
+  sqlOutputTab.value = "result";
   const parameterNames = extractSQLParameters(content);
   const params = Object.fromEntries(
     parameterNames.map((name) => [
@@ -1691,6 +1838,7 @@ async function runSQL(showNotification = true, queryOverride?: string) {
     ]),
   );
   const basePath = tab.path;
+  const tabTitle = tab.title;
   const started = performance.now();
   try {
     const result = parameterNames.length
@@ -1701,13 +1849,34 @@ async function runSQL(showNotification = true, queryOverride?: string) {
       current.result = result;
       current.resultContent = isSelectionRun ? fullContent : content;
     }
+    const durationMs = Math.round(performance.now() - started);
+    recordSQLHistory({
+      sql: content,
+      ranAt: Date.now(),
+      ok: true,
+      durationMs,
+      rowCount: result.rowCount,
+      tabTitle,
+      path: basePath,
+      error: "",
+    });
     pushLog(
       "success",
-      `SQL 完成 · ${result.rowCount} 行 · ${Math.round(performance.now() - started)} ms`,
+      `SQL 完成 · ${result.rowCount} 行 · ${durationMs} ms`,
     );
     if (showNotification) notify("查询执行完成", "success");
   } catch (error) {
     const message = errorMessage(error);
+    recordSQLHistory({
+      sql: content,
+      ranAt: Date.now(),
+      ok: false,
+      durationMs: Math.round(performance.now() - started),
+      rowCount: 0,
+      tabTitle,
+      path: basePath,
+      error: message,
+    });
     pushLog("error", message);
     notify(message, "error");
   } finally {
@@ -2734,24 +2903,223 @@ onBeforeUnmount(() => {
             </div>
 
             <section v-if="!sqlResultCollapsed" class="result-card sql-result-card">
-              <div class="result-header">
-                <div>
-                  <span class="eyebrow">RESULT SET</span>
-                  <div class="sql-result-title-row">
-                    <h3>查询结果</h3>
-                    <span v-if="sqlResultStale" class="sql-result-stale">
-                      SQL 已修改，运行后更新
+              <div class="sql-output-tabs">
+                <div class="sql-output-tab-list" role="tablist" aria-label="SQL 输出">
+                  <button
+                    id="sql-results-tab"
+                    type="button"
+                    class="sql-output-tab"
+                    :class="{ active: sqlOutputTab === 'result' }"
+                    role="tab"
+                    :aria-selected="sqlOutputTab === 'result'"
+                    aria-controls="sql-results-panel"
+                    :tabindex="sqlOutputTab === 'result' ? 0 : -1"
+                    @click="sqlOutputTab = 'result'"
+                    @keydown.right.prevent="sqlOutputTab = 'history'"
+                  >
+                    <AppIcon name="table" :size="13" />
+                    <span>查询结果</span>
+                    <span v-if="sqlResult" class="sql-output-count">
+                      {{ sqlResult.rowCount }}
                     </span>
-                  </div>
+                  </button>
+                  <button
+                    id="sql-history-tab"
+                    type="button"
+                    class="sql-output-tab"
+                    :class="{ active: sqlOutputTab === 'history' }"
+                    role="tab"
+                    :aria-selected="sqlOutputTab === 'history'"
+                    aria-controls="sql-history-panel"
+                    :tabindex="sqlOutputTab === 'history' ? 0 : -1"
+                    @click="sqlOutputTab = 'history'"
+                    @keydown.left.prevent="sqlOutputTab = 'result'"
+                  >
+                    <AppIcon name="history" :size="13" />
+                    <span>历史记录</span>
+                    <span v-if="sqlHistory.length" class="sql-output-count">
+                      {{ sqlHistory.length }}
+                    </span>
+                  </button>
                 </div>
                 <div class="pane-head-actions">
-                  <button v-if="sqlResult" class="text-button" @click="clearActiveSQLResult">清空</button>
+                  <button
+                    v-if="sqlOutputTab === 'result' && sqlResult"
+                    class="text-button"
+                    @click="clearActiveSQLResult"
+                  >
+                    清空
+                  </button>
                   <button type="button" class="text-button" @click="toggleSQLPane('result')">
                     收起
                   </button>
                 </div>
               </div>
-              <ResultGrid :result="sqlResult" :empty-text="sqlResultEmptyText" />
+
+              <div
+                v-if="sqlOutputTab === 'result'"
+                id="sql-results-panel"
+                class="sql-output-content"
+                role="tabpanel"
+                aria-labelledby="sql-results-tab"
+              >
+                <div v-if="sqlResultStale" class="sql-result-notice" role="status">
+                  <AppIcon name="alert" :size="13" />
+                  SQL 已修改，运行后更新结果
+                </div>
+                <ResultGrid :result="sqlResult" :empty-text="sqlResultEmptyText" />
+              </div>
+
+              <div
+                v-else
+                id="sql-history-panel"
+                class="sql-output-content sql-history-panel"
+                role="tabpanel"
+                aria-labelledby="sql-history-tab"
+              >
+                <div class="sql-history-toolbar">
+                  <span class="sql-history-summary">
+                    {{ filteredSQLHistory.length }} 条执行记录 ·
+                    点击记录载入新标签
+                  </span>
+                  <label class="sql-history-search">
+                    <AppIcon name="search" :size="13" />
+                    <input
+                      v-model="sqlHistoryFilter"
+                      type="search"
+                      placeholder="筛选 SQL、标签或错误信息"
+                      aria-label="筛选 SQL 历史记录"
+                    />
+                  </label>
+                  <button
+                    v-if="sqlHistory.length"
+                    type="button"
+                    class="sql-history-clear"
+                    aria-label="清空历史"
+                    @click="clearSQLHistory"
+                  >
+                    清空
+                  </button>
+                </div>
+
+                <div v-if="sqlHistory.length === 0" class="sql-history-empty">
+                  <span class="sql-history-empty-icon">
+                    <AppIcon name="history" :size="22" />
+                  </span>
+                  <strong>还没有执行记录</strong>
+                  <p>在任意 SQL 标签点击“运行”后，实际执行的语句会记录在这里。</p>
+                </div>
+                <div
+                  v-else-if="filteredSQLHistory.length === 0"
+                  class="sql-history-empty compact"
+                >
+                  <strong>没有匹配的历史 SQL</strong>
+                  <p>尝试调整筛选关键词。</p>
+                </div>
+                <div v-else class="sql-history-content">
+                  <div class="sql-history-list">
+                    <button
+                      v-for="entry in filteredSQLHistory"
+                      :key="entry.id"
+                      type="button"
+                      class="sql-history-item"
+                      :class="{
+                        failed: !entry.ok,
+                        selected: entry.id === sqlHistoryPreviewEntry?.id,
+                      }"
+                      :title="`${entry.tabTitle} · ${entry.ok ? `${entry.rowCount} 行` : entry.error}`"
+                      :aria-label="`${entry.ok ? '执行成功' : '执行失败'}，${formatSQLHistoryTime(entry.ranAt)}，${entry.sql}${entry.error ? `，错误：${entry.error}` : ''}，耗时 ${entry.durationMs} 毫秒，点击载入新标签`"
+                      @mouseenter="sqlHistoryPreviewId = entry.id"
+                      @focus="sqlHistoryPreviewId = entry.id"
+                      @click="restoreSQLHistory(entry)"
+                    >
+                      <span class="sql-history-state">
+                        <AppIcon
+                          :name="entry.ok ? 'check' : 'alert'"
+                          :size="13"
+                        />
+                      </span>
+                      <time class="sql-history-time">
+                        {{ formatSQLHistoryTime(entry.ranAt) }}
+                      </time>
+                      <span class="sql-history-main">
+                        <code class="sql-history-sql">{{ entry.sql }}</code>
+                        <span v-if="entry.error" class="sql-history-error">
+                          执行失败 · {{ entry.error }}
+                        </span>
+                      </span>
+                      <span
+                        class="sql-history-duration"
+                        :class="{ slow: entry.durationMs >= 1000 }"
+                      >
+                        {{ entry.durationMs }} ms
+                      </span>
+                    </button>
+                  </div>
+
+                  <aside
+                    v-if="sqlHistoryPreviewEntry"
+                    class="sql-history-preview"
+                    aria-label="历史 SQL 预览"
+                    aria-live="polite"
+                  >
+                    <div class="sql-history-preview-head">
+                      <div class="sql-history-preview-title">
+                        <span
+                          class="sql-history-preview-state"
+                          :class="{ failed: !sqlHistoryPreviewEntry.ok }"
+                        >
+                          <AppIcon
+                            :name="sqlHistoryPreviewEntry.ok ? 'check' : 'alert'"
+                            :size="12"
+                          />
+                        </span>
+                        <strong>{{ sqlHistoryPreviewEntry.tabTitle }}</strong>
+                      </div>
+                      <time>
+                        {{ formatSQLHistoryTime(sqlHistoryPreviewEntry.ranAt) }}
+                      </time>
+                    </div>
+                    <div class="sql-history-preview-meta">
+                      <span v-if="sqlHistoryPreviewEntry.ok">
+                        {{ sqlHistoryPreviewEntry.rowCount }} 行
+                      </span>
+                      <span v-else class="failed">执行失败</span>
+                      <span>{{ sqlHistoryPreviewEntry.durationMs }} ms</span>
+                      <span class="sql-history-preview-path">
+                        {{ sqlHistoryPreviewEntry.path || "未保存 SQL" }}
+                      </span>
+                    </div>
+                    <div class="sql-history-preview-code">
+                      <SqlPreview
+                        :sql="sqlHistoryPreviewEntry.sql"
+                        aria-label="历史 SQL 格式化预览"
+                        :max-height="420"
+                        fill-height
+                        frameless
+                      />
+                    </div>
+                    <div class="sql-history-preview-foot">
+                      <span
+                        v-if="sqlHistoryPreviewEntry.error"
+                        class="sql-history-preview-error"
+                      >
+                        {{ sqlHistoryPreviewEntry.error }}
+                      </span>
+                      <span v-else class="sql-history-preview-format-note">
+                        DuckDB 格式化预览
+                      </span>
+                      <button
+                        type="button"
+                        class="sql-history-preview-load"
+                        @click="restoreSQLHistory(sqlHistoryPreviewEntry)"
+                      >
+                        载入新标签
+                      </button>
+                    </div>
+                  </aside>
+                </div>
+              </div>
             </section>
             <button
               v-else
@@ -2759,8 +3127,8 @@ onBeforeUnmount(() => {
               class="pane-collapsed-strip horizontal"
               @click="toggleSQLPane('result')"
             >
-              <AppIcon name="table" :size="14" />
-              展开查询结果
+              <AppIcon name="history" :size="14" />
+              展开结果与历史
             </button>
           </div>
           </div>

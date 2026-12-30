@@ -51,6 +51,17 @@ defineProps<{
       <path d="M6 3h8l4 4v14H6z" />
       <path d="M14 3v5h4M9 12l2 2-2 2M13 16h3" />
     </template>
+    <template v-else-if="name === 'history'">
+      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+      <path d="M3 3v5h5M12 7v5l3 2" />
+    </template>
+    <template v-else-if="name === 'check'">
+      <path d="m5 12 4 4L19 6" />
+    </template>
+    <template v-else-if="name === 'alert'">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 8v5M12 16h.01" />
+    </template>
     <template v-else-if="name === 'play'">
       <path d="m8 5 11 7-11 7z" />
     </template>

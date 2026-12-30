@@ -22,11 +22,13 @@ const props = withDefaults(defineProps<{
   ariaLabel?: string;
   maxHeight?: number;
   fillHeight?: boolean;
+  frameless?: boolean;
 }>(), {
   emptyText: "没有可显示的 SQL。",
   ariaLabel: "只读 SQL 预览",
   maxHeight: 220,
   fillHeight: false,
+  frameless: false,
 });
 
 const host = ref<HTMLDivElement | null>(null);
@@ -101,7 +103,11 @@ onBeforeUnmount(() => {
 <template>
   <div
     class="sql-preview"
-    :class="{ 'is-empty': !hasSQL, 'fill-height': fillHeight }"
+    :class="{
+      'is-empty': !hasSQL,
+      'fill-height': fillHeight,
+      frameless,
+    }"
     :style="{ '--sql-preview-max-height': `${maxHeight}px` }"
   >
     <div ref="host" class="sql-preview-editor"></div>
@@ -129,7 +135,14 @@ onBeforeUnmount(() => {
 }
 
 .sql-preview.fill-height {
+  height: 100%;
   max-height: none;
+}
+
+.sql-preview.frameless {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 .sql-preview.fill-height .sql-preview-editor {

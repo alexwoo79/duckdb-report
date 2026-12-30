@@ -140,7 +140,7 @@ test.describe("workspace visual system", () => {
     expect(firstTabBox!.x - frameBox!.x).toBeLessThanOrEqual(1);
     expect(firstTabBox!.y - frameBox!.y).toBeLessThanOrEqual(1);
     await expect(page.locator(".sql-editor-card .editor-topline")).toHaveCount(0);
-    await expect(resultCard.locator(".result-header")).not.toContainText(
+    await expect(resultCard.locator(".sql-output-tabs")).not.toContainText(
       "03_pivot.sql",
     );
     await expect(resultCard).toContainText("当前标签尚未运行查询");
@@ -182,14 +182,14 @@ test.describe("workspace visual system", () => {
     ).toBe(2);
 
     await setSQL("SELECT 'FIRST_TAB_CHANGED' AS source;");
-    await expect(resultCard.locator(".sql-result-stale")).toContainText(
+    await expect(resultCard.locator(".sql-result-notice")).toContainText(
       "SQL 已修改，运行后更新",
     );
     await tabs.nth(1).click();
     await expect(resultCard).toContainText("second_result");
     await tabs.first().click();
     await expect(resultCard).toContainText("first_result");
-    await expect(resultCard.locator(".sql-result-stale")).toBeVisible();
+    await expect(resultCard.locator(".sql-result-notice")).toBeVisible();
     expect(
       await page.evaluate(
         () => (window as Window & { __sqlRunCount?: number }).__sqlRunCount,
@@ -197,7 +197,7 @@ test.describe("workspace visual system", () => {
     ).toBe(2);
 
     await runButton.click();
-    await expect(resultCard.locator(".sql-result-stale")).toHaveCount(0);
+    await expect(resultCard.locator(".sql-result-notice")).toHaveCount(0);
     expect(
       await page.evaluate(
         () => (window as Window & { __sqlRunCount?: number }).__sqlRunCount,
@@ -224,6 +224,121 @@ test.describe("workspace visual system", () => {
     await expect(page.locator(".sql-editor-card")).toHaveCount(0);
     await page.getByRole("button", { name: "展开 SQL 编辑器" }).click();
     await expect(page.locator(".sql-workbench-frame .sql-editor-card")).toBeVisible();
+  });
+
+  test("SQL history records runs and restores SQL into a new tab", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await page.evaluate(() => {
+      const holder = window as Window & { __historyRunCount?: number };
+      const app = (
+        window as unknown as {
+          go: {
+            main: {
+              App: {
+                RunSQL: (
+                  query: string,
+                  limit: number,
+                  basePath: string,
+                ) => Promise<unknown>;
+              };
+            };
+          };
+        }
+      ).go.main.App;
+      holder.__historyRunCount = 0;
+      app.RunSQL = async (query: string) => {
+        holder.__historyRunCount = (holder.__historyRunCount ?? 0) + 1;
+        if (query.includes("BROKEN_SQL")) {
+          throw new Error("syntax error near BROKEN_SQL");
+        }
+        return {
+          columns: ["answer"],
+          rows: [[42]],
+          rowCount: 1,
+          truncated: false,
+          elapsedMs: 3,
+          executedSql: query,
+          rowsAffected: 0,
+        };
+      };
+    });
+
+    const sqlEditor = page.locator(".sql-code-mirror .cm-content");
+    const runButton = page.getByRole("button", { name: "运行", exact: true });
+    const setSQL = async (value: string) => {
+      await sqlEditor.click();
+      await page.keyboard.press("Meta+A");
+      await page.keyboard.insertText(value);
+      await page.waitForTimeout(220);
+    };
+
+    await setSQL("select 42 as answer;");
+    await runButton.click();
+    await expect(page.locator(".sql-result-card")).toContainText("42");
+
+    await setSQL("SELECT BROKEN_SQL;");
+    await runButton.click();
+    await expect(page.locator(".toast.error")).toContainText("BROKEN_SQL");
+
+    await page.locator("#sql-history-tab").click();
+    const historyItems = page.locator(".sql-history-item");
+    await expect(historyItems).toHaveCount(2);
+    await expect(historyItems.nth(0)).toHaveClass(/failed/);
+    await expect(historyItems.nth(0)).toContainText("执行失败");
+    await expect(historyItems.nth(0)).toContainText("BROKEN_SQL");
+    await expect(historyItems.nth(1)).toContainText("select 42 as answer;");
+    await expect(historyItems.nth(1)).toHaveAttribute("title", /1 行/);
+    expect(
+      await historyItems
+        .first()
+        .evaluate((element) => getComputedStyle(element).borderBottomWidth),
+    ).toBe("2px");
+    await expect(page.locator(".sql-history-preview")).toContainText(
+      "syntax error near BROKEN_SQL",
+    );
+    await historyItems.nth(1).hover();
+    await expect(page.locator(".sql-history-preview-code")).toContainText(
+      "SELECT 42 AS answer;",
+    );
+    expect(
+      await page.locator(".sql-history-preview-code .cm-content span").count(),
+    ).toBeGreaterThan(0);
+
+    const storedCount = await page.evaluate(() => {
+      const value = localStorage.getItem(
+        "duckdb-report-sql-history:/Users/alex/Analytics/月度销售分析",
+      );
+      return value ? JSON.parse(value).length : 0;
+    });
+    expect(storedCount).toBe(2);
+
+    await page.getByLabel("筛选 SQL 历史记录").fill("BROKEN");
+    await expect(historyItems).toHaveCount(1);
+    await expect(historyItems.first()).toContainText("BROKEN_SQL");
+    await page.getByLabel("筛选 SQL 历史记录").fill("");
+    await expect(historyItems).toHaveCount(2);
+
+    await historyItems.nth(1).click();
+    await expect(page.locator(".sql-tab-item")).toHaveCount(2);
+    await expect(page.locator(".sql-tab-item.active")).toContainText("历史查询");
+    await expect(sqlEditor).toContainText("select 42 as answer;");
+    await expect(page.locator(".sql-result-card")).toContainText(
+      "当前标签尚未运行查询",
+    );
+    expect(
+      await page.evaluate(
+        () => (window as Window & { __historyRunCount?: number }).__historyRunCount,
+      ),
+    ).toBe(2);
+
+    await page.locator("#sql-history-tab").click();
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.getByRole("button", { name: "清空历史", exact: true }).click();
+    await expect(page.locator(".sql-history-empty")).toContainText(
+      "还没有执行记录",
+    );
   });
 
   test("SQL workspace keeps its desktop layout in dark mode", async ({ page }) => {

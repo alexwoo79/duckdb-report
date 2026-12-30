@@ -2060,21 +2060,458 @@ p {
   background: transparent;
 }
 
-.sql-result-title-row {
+.sql-output-tabs {
+  min-height: 37px;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 10px 0 6px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--panel-2) 82%, var(--panel));
+}
+
+.sql-output-tab-list {
+  min-width: 0;
+  align-self: stretch;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  overflow-x: auto;
+}
+
+.sql-output-tab {
+  position: relative;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  background: transparent;
+  font-size: calc(11px * var(--ui-font-scale));
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sql-output-tab:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--panel) 45%, transparent);
+}
+
+.sql-output-tab.active {
+  border-bottom-color: var(--blue);
+  color: var(--text);
+  background: var(--panel);
+  font-weight: 620;
+}
+
+.sql-output-tab.active .app-icon {
+  color: var(--blue);
+}
+
+.sql-output-count {
+  min-width: 18px;
+  height: 17px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  border-radius: 9px;
+  color: var(--subtle);
+  background: var(--panel-3);
+  font: calc(9px * var(--ui-font-scale)) var(--mono);
+}
+
+.sql-output-tab.active .sql-output-count {
+  color: var(--blue);
+  background: var(--blue-soft);
+}
+
+.sql-output-content {
+  min-height: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  padding: 11px 14px 13px;
+  overflow: hidden;
+}
+
+.sql-result-notice {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding: 5px 8px;
+  border: 1px solid color-mix(in srgb, var(--orange) 34%, var(--border));
+  border-radius: 6px;
+  color: var(--orange);
+  background: var(--orange-soft);
+  font-size: calc(11px * var(--ui-font-scale));
+}
+
+.sql-history-panel {
+  gap: 0;
+  padding: 0;
+}
+
+.sql-history-toolbar {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 7px;
+  gap: 6px 10px;
+  min-height: 38px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--panel-2) 58%, var(--panel));
 }
 
-.sql-result-stale {
-  padding: 2px 6px;
-  border: 1px solid color-mix(in srgb, var(--orange) 34%, var(--border));
-  border-radius: 5px;
-  color: var(--orange);
-  background: var(--orange-soft);
-  font-size: calc(10px * var(--ui-font-scale));
+.sql-history-summary {
+  min-width: 0;
+  flex: 1 1 240px;
+  overflow: hidden;
+  color: var(--subtle);
+  font: calc(10px * var(--ui-font-scale)) var(--mono);
+  letter-spacing: 0.03em;
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.sql-history-search {
+  width: 190px;
+  max-width: 260px;
+  height: 26px;
+  flex: 0 1 190px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--subtle);
+  background: var(--panel);
+}
+
+.sql-history-search:focus-within {
+  border-color: color-mix(in srgb, var(--blue) 60%, var(--border));
+}
+
+.sql-history-search input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  outline: 0;
+  color: var(--text);
+  background: transparent;
+  font-size: calc(10px * var(--ui-font-scale));
+}
+
+.sql-history-clear {
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--muted);
+  background: var(--panel);
+  font: calc(10px * var(--ui-font-scale)) var(--mono);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sql-history-clear:hover {
+  border-color: color-mix(in srgb, var(--red) 34%, var(--border));
+  color: var(--red);
+  background: var(--red-soft);
+}
+
+.sql-history-empty {
+  min-height: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 24px;
+  color: var(--subtle);
+  text-align: center;
+}
+
+.sql-history-empty.compact {
+  justify-content: flex-start;
+  padding-top: 36px;
+}
+
+.sql-history-empty-icon {
+  width: 42px;
+  height: 42px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 3px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  color: var(--blue);
+  background: var(--blue-soft);
+}
+
+.sql-history-empty strong {
+  color: var(--text);
+  font-size: calc(12px * var(--ui-font-scale));
+  font-weight: 600;
+}
+
+.sql-history-empty p {
+  max-width: 360px;
+  font-size: calc(11px * var(--ui-font-scale));
+  line-height: 1.55;
+}
+
+.sql-history-content {
+  min-height: 0;
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(270px, 0.9fr);
+  gap: 10px;
+}
+
+.sql-history-list {
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.sql-history-item {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 18px 68px minmax(0, 1fr) 68px;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 7px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  color: inherit;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: 42px;
+  transition: background 0.14s ease;
+}
+
+.sql-history-item:first-child {
+  border-bottom: 2px solid var(--border-strong);
+}
+
+.sql-history-item:hover,
+.sql-history-item:focus-visible {
+  background: var(--panel-2);
+}
+
+.sql-history-item.selected {
+  background: color-mix(in srgb, var(--blue) 7%, var(--panel-2));
+  box-shadow: inset 2px 0 0 var(--blue);
+}
+
+.sql-history-state {
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--teal);
+}
+
+.sql-history-item.failed .sql-history-state {
+  color: var(--red);
+}
+
+.sql-history-time {
+  color: var(--subtle);
+  font: calc(10px * var(--ui-font-scale)) var(--mono);
+  white-space: nowrap;
+}
+
+.sql-history-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sql-history-sql {
+  display: block;
+  overflow: hidden;
+  color: var(--text);
+  font: calc(11px * var(--ui-font-scale))/1.45 var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sql-history-error {
+  overflow: hidden;
+  color: var(--red);
+  font: calc(10px * var(--ui-font-scale))/1.4 var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sql-history-duration {
+  justify-self: end;
+  color: var(--subtle);
+  font: calc(10px * var(--ui-font-scale)) var(--mono);
+  white-space: nowrap;
+}
+
+.sql-history-duration.slow {
+  color: var(--orange);
+}
+
+.sql-history-item.failed .sql-history-duration {
+  color: var(--red);
+}
+
+.sql-history-preview {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg-deep) 66%, var(--panel));
+}
+
+.sql-history-preview-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 9px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-2);
+}
+
+.sql-history-preview-title {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sql-history-preview-title strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: calc(11px * var(--ui-font-scale));
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sql-history-preview-state {
+  flex: 0 0 auto;
+  display: inline-flex;
+  color: var(--teal);
+}
+
+.sql-history-preview-state.failed {
+  color: var(--red);
+}
+
+.sql-history-preview-head > time {
+  flex: 0 0 auto;
+  color: var(--subtle);
+  font: calc(10px * var(--ui-font-scale)) var(--mono);
+}
+
+.sql-history-preview-meta {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  color: var(--subtle);
+  font: calc(10px * var(--ui-font-scale)) var(--mono);
+}
+
+.sql-history-preview-meta .failed {
+  color: var(--red);
+}
+
+.sql-history-preview-path {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sql-history-preview-code {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--bg-deep) 78%, var(--panel));
+}
+
+.sql-history-preview-code .sql-preview {
+  height: 100%;
+}
+
+.sql-history-preview-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 35px;
+  padding: 5px 8px 5px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--panel-2);
+}
+
+.sql-history-preview-error,
+.sql-history-preview-format-note {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  color: var(--subtle);
+  font: calc(10px * var(--ui-font-scale)) var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sql-history-preview-error {
+  color: var(--red);
+}
+
+.sql-history-preview-load {
+  height: 25px;
+  flex: 0 0 auto;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--blue) 36%, var(--border));
+  border-radius: 5px;
+  color: var(--blue);
+  background: var(--blue-soft);
+  font-size: calc(10px * var(--ui-font-scale));
+  cursor: pointer;
+}
+
+.sql-history-preview-load:hover {
+  color: var(--on-orange);
+  border-color: var(--orange);
+  background: var(--orange);
 }
 
 .pane-head-actions {
@@ -2480,6 +2917,11 @@ p {
 }
 
 @media (max-width: 980px) {
+  .sql-history-content {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(130px, 42%);
+  }
+
   .sql-editor-shortcuts {
     display: none;
   }
@@ -2536,7 +2978,16 @@ p {
 }
 
 .sql-result-card {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
   transition: min-height 0.16s ease;
+}
+
+.sql-result-card .result-grid-wrap {
+  height: auto;
+  min-height: 0;
+  flex: 1 1 auto;
 }
 
 .split-divider {
@@ -3857,6 +4308,7 @@ span.version-build-badge {
 
 @media (prefers-reduced-motion: reduce) {
   .source-disclosure summary::before,
+  .sql-history-item,
   .sql-tab-item,
   .sql-tab-status.running,
   .tree-chevron,
