@@ -1,5 +1,27 @@
 # Changelog
 
+## v3.2.1 "2027 New Year（2027 元旦特别版）" - 2026-12-30
+
+### Added
+
+- Add SQL execution history beside query results, retaining the most recent
+  500 actual runs per workspace, including successes, failures, time, duration,
+  row count, source tab, and error details.
+- Search history by SQL, source tab, path, or error, and restore any record into
+  a new SQL tab without overwriting current work or automatically re-running it.
+- Show a hover/focus preview with formatted SQL, line numbers, DuckDB syntax
+  highlighting, and a highlighted selected record.
+
+### Changed
+
+- Style SQL history as a flat record list with a stronger divider below the
+  newest execution and a compact filter/clear toolbar.
+
+### Fixed
+
+- Check out the repository in the release publish job before reading
+  `CHANGELOG.md` for the release codename.
+
 ## v3.2.0 "2027 New Year（2027 元旦特别版）" - 2026-12-30
 
 ### Added

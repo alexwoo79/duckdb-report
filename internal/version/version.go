@@ -8,7 +8,7 @@ import (
 )
 
 // Current is the application version shown in the desktop settings UI.
-const Current = "3.2.0"
+const Current = "3.2.1"
 
 // Channel is injected at release build time. Local development, snapshot, and
 // workflow_dispatch builds keep the non-official default.
