@@ -24,7 +24,7 @@ import {
 } from "@codemirror/language";
 import { sql } from "@codemirror/lang-sql";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
-import { EditorState } from "@codemirror/state";
+import { Compartment, EditorState } from "@codemirror/state";
 import {
   crosshairCursor,
   drawSelection,
@@ -56,6 +56,7 @@ import AppIcon from "./AppIcon.vue";
 
 const props = defineProps<{
   modelValue: string;
+  documentKey?: string;
   tables: SQLCompletionTable[];
   functions: SQLCompletionFunction[];
   keywords: string[];
@@ -97,6 +98,8 @@ let editor: EditorView | null = null;
 let syncingFromProps = false;
 let modelSyncTimer: number | undefined;
 let formatFeedbackTimer: number | undefined;
+let activeDocumentKey = props.documentKey ?? "";
+const historySlot = new Compartment();
 
 const MODEL_SYNC_DELAY_MS = 160;
 const FILE_CACHE_LIFETIME_MS = 15_000;
@@ -396,8 +399,13 @@ function updateCursorState(state: EditorState) {
   );
 }
 
-function replaceDocument(value: string) {
-  if (!editor || editor.state.doc.toString() === value) return;
+function replaceDocument(value: string, resetHistory = false) {
+  if (
+    !editor ||
+    (editor.state.doc.toString() === value && !resetHistory)
+  ) {
+    return;
+  }
   if (modelSyncTimer !== undefined) {
     window.clearTimeout(modelSyncTimer);
     modelSyncTimer = undefined;
@@ -406,6 +414,7 @@ function replaceDocument(value: string) {
   editor.dispatch({
     changes: { from: 0, to: editor.state.doc.length, insert: value },
     selection: { anchor: 0 },
+    effects: resetHistory ? historySlot.reconfigure(history()) : undefined,
   });
   syncingFromProps = false;
 }
@@ -426,7 +435,7 @@ onMounted(() => {
       lineNumbers(),
       highlightActiveLineGutter(),
       highlightSpecialChars(),
-      history(),
+      historySlot.of(history()),
       drawSelection(),
       dropCursor(),
       EditorState.allowMultipleSelections.of(true),
@@ -495,8 +504,13 @@ onBeforeUnmount(() => {
 });
 
 watch(
-  () => props.modelValue,
-  (value) => replaceDocument(value),
+  [() => props.documentKey, () => props.modelValue],
+  ([documentKey, value]) => {
+    const nextDocumentKey = documentKey ?? "";
+    const resetHistory = nextDocumentKey !== activeDocumentKey;
+    activeDocumentKey = nextDocumentKey;
+    replaceDocument(value, resetHistory);
+  },
 );
 
 watch(

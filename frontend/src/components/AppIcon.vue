@@ -44,6 +44,13 @@ defineProps<{
     <template v-else-if="name === 'plus'">
       <path d="M12 5v14M5 12h14" />
     </template>
+    <template v-else-if="name === 'close'">
+      <path d="m6 6 12 12M18 6 6 18" />
+    </template>
+    <template v-else-if="name === 'sql'">
+      <path d="M6 3h8l4 4v14H6z" />
+      <path d="M14 3v5h4M9 12l2 2-2 2M13 16h3" />
+    </template>
     <template v-else-if="name === 'play'">
       <path d="m8 5 11 7-11 7z" />
     </template>

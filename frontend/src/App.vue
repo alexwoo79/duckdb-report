@@ -2,6 +2,7 @@
 import {
   computed,
   defineAsyncComponent,
+  nextTick,
   onBeforeUnmount,
   onMounted,
   reactive,
@@ -79,6 +80,21 @@ import {
   stepKindForPreset,
 } from "./workbench/workflow";
 
+interface SQLTab {
+  id: string;
+  path: string;
+  title: string;
+  content: string;
+  loadedContent: string;
+  externalChanged: boolean;
+  result: QueryResult | null;
+  resultContent: string;
+  busy: boolean;
+  parameterValues: Record<string, string>;
+}
+
+const NEW_SQL_TEMPLATE = "-- 新建 SQL\nSELECT *\nFROM sales\nLIMIT 200;\n";
+
 const SqlEditor = defineAsyncComponent(() => import("./components/SqlEditor.vue"));
 const QmdEditor = defineAsyncComponent(() => import("./components/QmdEditor.vue"));
 const TableEditorPage = defineAsyncComponent(
@@ -115,7 +131,6 @@ const settingsDraft = ref<AppSettings>({
 const logs = ref<LogEntry[]>([]);
 const workflowBusy = ref(false);
 const workflowTransferBusy = ref(false);
-const sqlBusy = ref(false);
 const reportBusy = ref(false);
 const theme = ref<ThemeName>("dark");
 const activeThemeOption = computed(
@@ -137,13 +152,40 @@ const presets = computed(() => workflow.value?.presets ?? []);
 const runtimeParams = computed(() => workflow.value?.runtime ?? {});
 const logsVisible = computed(() => logsOpen.value);
 
-const selectedSQL = ref("");
-const sqlContent = ref("");
-const loadedSQLContent = ref("");
-const sqlExternalChanged = ref(false);
-const sqlResult = ref<QueryResult | null>(null);
-const sqlParameterNames = ref<string[]>([]);
-const sqlParameterValues = ref<Record<string, string>>({});
+const sqlTabs = ref<SQLTab[]>([]);
+const activeSQLTabId = ref("");
+let sqlTabSequence = 0;
+const activeSQLTab = computed(
+  () => sqlTabs.value.find((tab) => tab.id === activeSQLTabId.value) ?? null,
+);
+const selectedSQL = computed<string>({
+  get: () => activeSQLTab.value?.path ?? "",
+  set: (value) => {
+    if (activeSQLTab.value) activeSQLTab.value.path = value;
+  },
+});
+const sqlContent = computed<string>({
+  get: () => activeSQLTab.value?.content ?? "",
+  set: (value) => {
+    if (activeSQLTab.value) activeSQLTab.value.content = value;
+  },
+});
+const sqlResult = computed<QueryResult | null>({
+  get: () => activeSQLTab.value?.result ?? null,
+  set: (value) => {
+    if (activeSQLTab.value) activeSQLTab.value.result = value;
+  },
+});
+const sqlBusy = computed(() => activeSQLTab.value?.busy ?? false);
+const sqlParameterNames = computed(() =>
+  extractSQLParameters(activeSQLTab.value?.content ?? ""),
+);
+const sqlParameterValues = computed<Record<string, string>>({
+  get: () => activeSQLTab.value?.parameterValues ?? {},
+  set: (value) => {
+    if (activeSQLTab.value) activeSQLTab.value.parameterValues = value;
+  },
+});
 const sqlFilter = ref("");
 const selectedTemplate = ref("");
 const reportContent = ref("");
@@ -164,7 +206,7 @@ const reportPreviewCollapsed = ref(false);
 const sidebarWidth = ref(loadSidebarWidth());
 const sqlSplitRef = ref<HTMLElement | null>(null);
 const reportSplitRef = ref<HTMLElement | null>(null);
-const sqlEditorRef = ref<{ getValue(): string } | null>(null);
+const sqlEditorRef = ref<{ getValue(): string; focus(): void } | null>(null);
 const qmdEditorRef = ref<{ getValue(): string } | null>(null);
 const sqlCompletionTables = ref<SQLCompletionTable[]>([]);
 const sqlCompletionFunctions = ref<SQLCompletionFunction[]>([]);
@@ -173,8 +215,17 @@ let stopSplitResize: (() => void) | undefined;
 let stopSidebarResize: (() => void) | undefined;
 let stopUpdateProgressEvents: (() => void) | undefined;
 let stopWorkspaceFileEvents: (() => void) | undefined;
-const sqlDisplayName = computed(
-  () => selectedSQL.value || "临时查询（未保存）",
+const hasDirtySQLTabs = computed(() =>
+  sqlTabs.value.some((tab) => sqlTabDirty(tab)),
+);
+const sqlResultStale = computed(() => {
+  const tab = activeSQLTab.value;
+  return !!tab?.result && tab.resultContent !== tab.content;
+});
+const sqlResultEmptyText = computed(() =>
+  activeSQLTab.value?.busy
+    ? "正在执行当前标签的 SQL…"
+    : "当前标签尚未运行查询，点击“运行”后显示结果",
 );
 const importOpen = ref(false);
 const importPath = ref("");
@@ -438,7 +489,9 @@ const brandPrimary = computed(
 );
 const activeDocumentLabel = computed(() => {
   if (activeView.value === "report") return selectedTemplate.value || "临时报告";
-  if (activeView.value === "sql") return selectedSQL.value || "临时 SQL";
+  if (activeView.value === "sql") {
+    return selectedSQL.value || activeSQLTab.value?.title || "临时 SQL";
+  }
   if (activeView.value === "query") return "参数化查询";
   if (activeView.value === "share") return "局域网分享";
   if (activeView.value === "data" && activeTable.value) {
@@ -853,7 +906,7 @@ async function loadInitial(): Promise<boolean> {
       workspace: result.settings.workspace,
       uiFontSize: result.settings.uiFontSize || 13,
     };
-    sqlResult.value = null;
+    resetSQLTabs();
     renderResult.value = null;
     activeRunID.value = "";
     previewUrl.value = "";
@@ -864,12 +917,10 @@ async function loadInitial(): Promise<boolean> {
       availableSQLFiles.find((file) => file.path === "examples/monthly_sales/sql/03_pivot.sql") ??
       availableSQLFiles[0];
     if (firstSQL) {
-      selectedSQL.value = firstSQL.path;
-      await loadSQL(firstSQL.path);
+      await openSQLFileTab(firstSQL.path, "none");
     } else {
-      selectedSQL.value = "";
-      sqlContent.value = "";
-      loadedSQLContent.value = "";
+      createSQLTab({ content: "" });
+      activeSQLTabId.value = sqlTabs.value[0].id;
     }
     await loadSQLCompletions();
     const availableTemplates = result.templates ?? [];
@@ -974,6 +1025,142 @@ function currentSQLContent() {
   return sqlEditorRef.value?.getValue() ?? sqlContent.value;
 }
 
+function captureActiveSQLContent() {
+  const tab = activeSQLTab.value;
+  if (tab) tab.content = currentSQLContent();
+}
+
+function sqlTabDirty(tab: SQLTab): boolean {
+  return tab.content !== tab.loadedContent;
+}
+
+function nextUntitledSQLTitle(): string {
+  const used = new Set(sqlTabs.value.map((tab) => tab.title));
+  let index = 1;
+  while (used.has(`临时查询 ${index}`)) index += 1;
+  return `临时查询 ${index}`;
+}
+
+function createSQLTab(
+  initial: Partial<Omit<SQLTab, "id" | "parameterValues">> & { content: string },
+): SQLTab {
+  const tab: SQLTab = {
+    id: `sql-tab-${++sqlTabSequence}`,
+    path: initial.path ?? "",
+    title: initial.title ?? nextUntitledSQLTitle(),
+    content: initial.content,
+    loadedContent: initial.loadedContent ?? initial.content,
+    externalChanged: initial.externalChanged ?? false,
+    result: initial.result ?? null,
+    resultContent: initial.resultContent ?? "",
+    busy: initial.busy ?? false,
+    parameterValues: {},
+  };
+  sqlTabs.value.push(tab);
+  return tab;
+}
+
+function scrollSQLTabIntoView(tabID: string) {
+  void nextTick(() => {
+    document
+      .getElementById(`sql-tab-button-${tabID}`)
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  });
+}
+
+function activateSQLTab(
+  tabID: string,
+  focusTarget: "editor" | "tab" | "none" = "editor",
+) {
+  if (tabID === activeSQLTabId.value) {
+    if (focusTarget === "editor") sqlEditorRef.value?.focus();
+    return;
+  }
+  const nextTab = sqlTabs.value.find((tab) => tab.id === tabID);
+  if (!nextTab) return;
+  captureActiveSQLContent();
+  activeSQLTabId.value = tabID;
+  void nextTick(() => {
+    scrollSQLTabIntoView(tabID);
+    if (focusTarget === "editor") sqlEditorRef.value?.focus();
+    if (focusTarget === "tab") {
+      document.getElementById(`sql-tab-button-${tabID}`)?.focus();
+    }
+  });
+}
+
+function activateAdjacentSQLTab(delta: -1 | 1) {
+  if (sqlTabs.value.length < 2) return;
+  const currentIndex = sqlTabs.value.findIndex(
+    (tab) => tab.id === activeSQLTabId.value,
+  );
+  if (currentIndex < 0) return;
+  const targetIndex =
+    (currentIndex + delta + sqlTabs.value.length) % sqlTabs.value.length;
+  activateSQLTab(sqlTabs.value[targetIndex].id, "tab");
+}
+
+function closeSQLTab(tabID: string) {
+  const index = sqlTabs.value.findIndex((tab) => tab.id === tabID);
+  if (index < 0) return;
+  if (tabID === activeSQLTabId.value) captureActiveSQLContent();
+  const tab = sqlTabs.value[index];
+  const closeReason = tab.busy
+    ? `“${tab.title}”正在执行查询，关闭后将不再保留结果。是否继续？`
+    : sqlTabDirty(tab)
+      ? `“${tab.title}”有未保存修改，关闭后将丢失。是否继续？`
+      : "";
+  if (closeReason && !window.confirm(closeReason)) return;
+  const wasActive = tabID === activeSQLTabId.value;
+  sqlTabs.value.splice(index, 1);
+  if (sqlTabs.value.length === 0) {
+    newSQLFile();
+    return;
+  }
+  if (wasActive) {
+    const nextTab = sqlTabs.value[Math.min(index, sqlTabs.value.length - 1)];
+    activeSQLTabId.value = nextTab.id;
+    scrollSQLTabIntoView(nextTab.id);
+    void nextTick(() => sqlEditorRef.value?.focus());
+  }
+}
+
+function resetSQLTabs() {
+  sqlTabs.value = [];
+  activeSQLTabId.value = "";
+  sqlTabSequence = 0;
+}
+
+function clearActiveSQLResult() {
+  const tab = activeSQLTab.value;
+  if (!tab) return;
+  tab.result = null;
+  tab.resultContent = "";
+}
+
+async function openSQLFileTab(
+  path: string,
+  focusTarget: "editor" | "tab" | "none" = "editor",
+) {
+  const existing = sqlTabs.value.find((tab) => tab.path === path);
+  if (existing) {
+    activateSQLTab(existing.id, focusTarget);
+    return;
+  }
+  try {
+    const file = await backend().ReadText(path);
+    const tab = createSQLTab({
+      path: file.path,
+      title: baseName(file.path),
+      content: file.content,
+      loadedContent: file.content,
+    });
+    activateSQLTab(tab.id, focusTarget);
+  } catch (error) {
+    notify(errorMessage(error), "error");
+  }
+}
+
 function currentReportContent() {
   return qmdEditorRef.value?.getValue() ?? reportContent.value;
 }
@@ -1043,7 +1230,12 @@ async function runWorkflow() {
       workflow: workflow.value,
       params: workflow.value.runtime,
     });
-    if (result.query) sqlResult.value = result.query;
+    if (result.query) {
+      sqlResult.value = result.query;
+      if (activeSQLTab.value) {
+        activeSQLTab.value.resultContent = activeSQLTab.value.content;
+      }
+    }
     if (result.previewUrl) {
       previewUrl.value = `${result.previewUrl}?v=${Date.now()}`;
       activeRunID.value = result.runId;
@@ -1207,7 +1399,10 @@ async function clearWorkspaceData() {
   try {
     const catalog = await backend().ResetUserData();
     applyDataCatalog(catalog);
-    sqlResult.value = null;
+    for (const tab of sqlTabs.value) {
+      tab.result = null;
+      tab.resultContent = "";
+    }
     clearDataOpen.value = false;
     notify("工作库中的数据已清空", "success");
   } catch (error) {
@@ -1219,10 +1414,15 @@ async function clearWorkspaceData() {
 
 async function previewTable(table: TableRef) {
   activeView.value = "sql";
-  selectedSQL.value = "";
-  sqlResult.value = null;
-  sqlContent.value = `SELECT *\nFROM "${table.catalog}"."${table.schema}"."${table.name}"\nLIMIT 200;`;
-  await runSQL(false, sqlContent.value);
+  const content = `SELECT *\nFROM "${table.catalog}"."${table.schema}"."${table.name}"\nLIMIT 200;`;
+  const tab = createSQLTab({
+    title: `${table.name} · 预览`,
+    content,
+    loadedContent: content,
+  });
+  activateSQLTab(tab.id, "none");
+  await nextTick();
+  await runSQL(false, content);
 }
 
 function openTableEditor(table: TableRef) {
@@ -1263,7 +1463,8 @@ function removeFileRef(files: FileRef[], path: string) {
 }
 
 function sqlHasUnsavedChanges(): boolean {
-  return !!selectedSQL.value && currentSQLContent() !== loadedSQLContent.value;
+  captureActiveSQLContent();
+  return hasDirtySQLTabs.value;
 }
 
 function templateHasUnsavedChanges(): boolean {
@@ -1276,16 +1477,9 @@ function templateHasUnsavedChanges(): boolean {
 async function selectSQLFile(event: Event) {
   const select = event.target as HTMLSelectElement;
   const path = select.value;
-  if (path === selectedSQL.value) return;
-  if (
-    sqlHasUnsavedChanges() &&
-    !window.confirm("当前 SQL 有未保存修改，切换文件将丢失这些修改。是否继续？")
-  ) {
-    select.value = selectedSQL.value;
-    return;
-  }
-  selectedSQL.value = path;
-  await loadSQL(path);
+  select.value = "";
+  if (!path) return;
+  await openSQLFileTab(path);
 }
 
 async function selectTemplateFile(event: Event) {
@@ -1303,6 +1497,62 @@ async function selectTemplateFile(event: Event) {
   await loadTemplate(path);
 }
 
+async function handleSQLWorkspaceFileEvent(event: WorkspaceFileEvent) {
+  const matchingTabs = sqlTabs.value.filter((tab) => tab.path === event.path);
+  if (matchingTabs.length === 0) return;
+
+  if (event.operation === "remove") {
+    const removedTitle = matchingTabs[0].title;
+    for (const tab of matchingTabs) {
+      const title = tab.title;
+      tab.path = "";
+      tab.title = `${title}（已删除）`;
+      tab.loadedContent = tab.content;
+      tab.externalChanged = false;
+    }
+    notify(
+      `SQL 文件“${removedTitle}”已被外部删除，编辑内容已保留为临时标签。`,
+      "error",
+    );
+    return;
+  }
+
+  try {
+    const file = await backend().ReadText(event.path);
+    let reloaded = 0;
+    let preserved = 0;
+    for (const tab of matchingTabs) {
+      if (tab.id === activeSQLTabId.value) captureActiveSQLContent();
+      if (file.content === tab.content) {
+        tab.loadedContent = file.content;
+        tab.externalChanged = false;
+        continue;
+      }
+      if (tab.content !== tab.loadedContent) {
+        tab.externalChanged = true;
+        preserved += 1;
+        continue;
+      }
+      tab.content = file.content;
+      tab.loadedContent = file.content;
+      tab.externalChanged = false;
+      reloaded += 1;
+    }
+    if (reloaded > 0) {
+      notify("检测到外部 SQL 修改，已重新加载干净标签。", "success");
+      pushLog("success", `已重新加载外部 SQL：${event.path}`);
+    }
+    if (preserved > 0) {
+      notify(
+        "检测到外部 SQL 修改；有未保存内容的标签已保留当前编辑。",
+        "error",
+      );
+    }
+  } catch (error) {
+    notify(errorMessage(error), "error");
+  }
+}
+
 async function handleWorkspaceFileEvent(event: WorkspaceFileEvent) {
   if (!state.value || !event.path || !event.kind) return;
   if (event.kind === "report" || event.kind === "snapshot") {
@@ -1317,141 +1567,98 @@ async function handleWorkspaceFileEvent(event: WorkspaceFileEvent) {
     upsertFileRef(files, event.path);
   }
 
-  const isCurrentSQL =
-    event.kind === "sql" && event.path === selectedSQL.value;
+  if (event.kind === "sql") {
+    await handleSQLWorkspaceFileEvent(event);
+    return;
+  }
   const isCurrentTemplate =
     event.kind === "template" && event.path === selectedTemplate.value;
-  if (!isCurrentSQL && !isCurrentTemplate) return;
+  if (!isCurrentTemplate) return;
 
   if (event.operation === "remove") {
-    if (isCurrentSQL) {
-      selectedSQL.value = "";
-      loadedSQLContent.value = "";
-      sqlExternalChanged.value = false;
-      notify("当前 SQL 已被外部删除，编辑内容已保留为临时查询。", "error");
-    } else {
-      selectedTemplate.value = "";
-      loadedTemplateContent.value = "";
-      templateExternalChanged.value = false;
-      notify("当前 QMD 已被外部删除，编辑内容已保留为临时报告。", "error");
-    }
+    selectedTemplate.value = "";
+    loadedTemplateContent.value = "";
+    templateExternalChanged.value = false;
+    notify("当前 QMD 已被外部删除，编辑内容已保留为临时报告。", "error");
     return;
   }
 
   try {
     const file = await backend().ReadText(event.path);
-    if (isCurrentSQL) {
-      if (file.content === sqlContent.value) {
-        loadedSQLContent.value = file.content;
-        sqlExternalChanged.value = false;
-        return;
-      }
-      if (
-        sqlHasUnsavedChanges() &&
-        !window.confirm(
-          "当前 SQL 已在外部修改。重新加载会覆盖编辑器中的未保存内容，是否继续？",
-        )
-      ) {
-        sqlExternalChanged.value = true;
-        notify("检测到外部 SQL 修改；当前未保存内容已保留。", "error");
-        return;
-      }
-      sqlContent.value = file.content;
-      loadedSQLContent.value = file.content;
-      sqlExternalChanged.value = false;
-      notify("检测到外部 SQL 修改，已重新加载。", "success");
-      pushLog("success", `已重新加载外部 SQL：${event.path}`);
-    } else {
-      if (file.content === reportContent.value) {
-        loadedTemplateContent.value = file.content;
-        templateExternalChanged.value = false;
-        return;
-      }
-      if (
-        templateHasUnsavedChanges() &&
-        !window.confirm(
-          "当前 QMD 已在外部修改。重新加载会覆盖编辑器中的未保存内容，是否继续？",
-        )
-      ) {
-        templateExternalChanged.value = true;
-        notify("检测到外部 QMD 修改；当前未保存内容已保留。", "error");
-        return;
-      }
-      reportContent.value = file.content;
+    if (file.content === reportContent.value) {
       loadedTemplateContent.value = file.content;
       templateExternalChanged.value = false;
-      notify("检测到外部 QMD 修改，已重新加载。", "success");
-      pushLog("success", `已重新加载外部 QMD：${event.path}`);
+      return;
     }
-  } catch (error) {
-    notify(errorMessage(error), "error");
-  }
-}
-
-async function loadSQL(path: string) {
-  if (!path) {
-    startNewSQL();
-    return;
-  }
-  try {
-    const file = await backend().ReadText(path);
-    selectedSQL.value = file.path;
-    sqlContent.value = file.content;
-    loadedSQLContent.value = file.content;
-    sqlExternalChanged.value = false;
+    if (
+      templateHasUnsavedChanges() &&
+      !window.confirm(
+        "当前 QMD 已在外部修改。重新加载会覆盖编辑器中的未保存内容，是否继续？",
+      )
+    ) {
+      templateExternalChanged.value = true;
+      notify("检测到外部 QMD 修改；当前未保存内容已保留。", "error");
+      return;
+    }
+    reportContent.value = file.content;
+    loadedTemplateContent.value = file.content;
+    templateExternalChanged.value = false;
+    notify("检测到外部 QMD 修改，已重新加载。", "success");
+    pushLog("success", `已重新加载外部 QMD：${event.path}`);
   } catch (error) {
     notify(errorMessage(error), "error");
   }
 }
 
 async function saveSQL(contentOverride?: string) {
+  const tab = activeSQLTab.value;
+  if (!tab) return;
   const content = contentOverride ?? currentSQLContent();
   if (
-    sqlExternalChanged.value &&
+    tab.externalChanged &&
     !window.confirm(
       "该 SQL 已在外部修改。现在保存会覆盖外部版本，是否继续？",
     )
   ) {
     return;
   }
-  if (!selectedSQL.value) {
+  if (!tab.path) {
     await saveSQLAs(content);
     return;
   }
   try {
-    const saved = await backend().SaveText(selectedSQL.value, content);
-    selectedSQL.value = saved.path;
-    sqlContent.value = saved.content;
-    loadedSQLContent.value = saved.content;
-    sqlExternalChanged.value = false;
+    const saved = await backend().SaveText(tab.path, content);
+    tab.path = saved.path;
+    tab.title = baseName(saved.path);
+    tab.content = saved.content;
+    tab.loadedContent = saved.content;
+    tab.externalChanged = false;
     notify("SQL 已保存", "success");
   } catch (error) {
     notify(errorMessage(error), "error");
   }
 }
 
-function startNewSQL() {
-  selectedSQL.value = "";
-  sqlResult.value = null;
-  sqlContent.value = "-- 新建 SQL\nSELECT *\nFROM sales\nLIMIT 200;\n";
-  loadedSQLContent.value = "";
-  sqlExternalChanged.value = false;
-}
-
-async function newSQLFile() {
-  startNewSQL();
-  await saveSQLAs(sqlContent.value);
+function newSQLFile() {
+  const tab = createSQLTab({
+    content: NEW_SQL_TEMPLATE,
+    loadedContent: NEW_SQL_TEMPLATE,
+  });
+  activateSQLTab(tab.id, "editor");
 }
 
 async function saveSQLAs(contentOverride?: string) {
+  const tab = activeSQLTab.value;
+  if (!tab) return;
   const content = contentOverride ?? currentSQLContent();
   try {
     const saved = await backend().SaveSQLAs(content);
     if (!saved.path) return;
-    selectedSQL.value = saved.path;
-    sqlContent.value = saved.content;
-    loadedSQLContent.value = saved.content;
-    sqlExternalChanged.value = false;
+    tab.path = saved.path;
+    tab.title = baseName(saved.path);
+    tab.content = saved.content;
+    tab.loadedContent = saved.content;
+    tab.externalChanged = false;
     if (
       state.value &&
       !state.value.sqlFiles.some((file) => file.path === saved.path)
@@ -1468,24 +1675,35 @@ async function saveSQLAs(contentOverride?: string) {
 }
 
 async function runSQL(showNotification = true, queryOverride?: string) {
+  const tab = activeSQLTab.value;
+  if (!tab) return;
+  const fullContent = currentSQLContent();
   const content = queryOverride ?? currentSQLContent();
-  if (sqlBusy.value || !content.trim()) return;
-  sqlContent.value = content;
-  sqlBusy.value = true;
+  if (tab.busy || !content.trim()) return;
+  const isSelectionRun = queryOverride !== undefined && queryOverride !== fullContent;
+  if (!isSelectionRun) tab.content = content;
+  tab.busy = true;
+  const parameterNames = extractSQLParameters(content);
+  const params = Object.fromEntries(
+    parameterNames.map((name) => [
+      name,
+      tab.parameterValues[name] ?? "",
+    ]),
+  );
+  const basePath = tab.path;
   const started = performance.now();
   try {
-    const params = Object.fromEntries(
-      sqlParameterNames.value.map((name) => [
-        name,
-        sqlParameterValues.value[name] ?? "",
-      ]),
-    );
-    sqlResult.value = sqlParameterNames.value.length
-      ? await backend().RunSQLWithParams(content, 500, selectedSQL.value, params)
-      : await backend().RunSQL(content, 500, selectedSQL.value);
+    const result = parameterNames.length
+      ? await backend().RunSQLWithParams(content, 500, basePath, params)
+      : await backend().RunSQL(content, 500, basePath);
+    const current = sqlTabs.value.find((item) => item.id === tab.id);
+    if (current) {
+      current.result = result;
+      current.resultContent = isSelectionRun ? fullContent : content;
+    }
     pushLog(
       "success",
-      `SQL 完成 · ${sqlResult.value.rowCount} 行 · ${Math.round(performance.now() - started)} ms`,
+      `SQL 完成 · ${result.rowCount} 行 · ${Math.round(performance.now() - started)} ms`,
     );
     if (showNotification) notify("查询执行完成", "success");
   } catch (error) {
@@ -1493,7 +1711,8 @@ async function runSQL(showNotification = true, queryOverride?: string) {
     pushLog("error", message);
     notify(message, "error");
   } finally {
-    sqlBusy.value = false;
+    const current = sqlTabs.value.find((item) => item.id === tab.id);
+    if (current) current.busy = false;
     try {
       // DDL and scripts can change the catalog even when a later statement fails.
       const catalogChanged = await refreshDataCatalog();
@@ -1504,31 +1723,8 @@ async function runSQL(showNotification = true, queryOverride?: string) {
   }
 }
 
-function syncSQLParameters(value: string) {
-  const names = extractSQLParameters(value);
-  sqlParameterNames.value = names;
-  const current = sqlParameterValues.value;
-  sqlParameterValues.value = Object.fromEntries(
-    names.map((name) => [name, current[name] ?? ""]),
-  );
-}
-
-watch(sqlContent, syncSQLParameters, { immediate: true });
-
 function runSQLFromEditor(query: string) {
   void runSQL(true, query);
-}
-
-function explainSelectedSQL() {
-  if (!selectedSQL.value) {
-    return "临时查询尚未绑定文件；保存时会打开“另存为”窗口。";
-  }
-  const file = selectedSQL.value.toLowerCase();
-  if (file.includes("quality")) return "数据质量检查：逐行标记空值、类型与口径异常。";
-  if (file.includes("validation")) return "验收 SQL：对关键行数和金额平衡执行断言。";
-  if (file.includes("publish")) return "发布层：将分析视图物化为稳定结果表。";
-  if (file.includes("pivot")) return "透视层：使用 GROUPING SETS 生成小计与总计。";
-  return "SQL 中的模板变量会先按当前工作区参数展开，再交给 DuckDB 执行。";
 }
 
 async function loadTemplate(path: string) {
@@ -1702,7 +1898,7 @@ async function saveSettings() {
     switchingWorkspace &&
     (sqlHasUnsavedChanges() || templateHasUnsavedChanges()) &&
     !window.confirm(
-      "切换工作区会关闭当前 SQL/QMD 并丢失未保存修改。是否继续？",
+      "切换工作区会关闭所有已打开 SQL/QMD 并丢失未保存修改。是否继续？",
     )
   ) {
     settingsDraft.value.workspace = state.value?.settings.currentWorkspace ?? "";
@@ -2361,167 +2557,6 @@ onBeforeUnmount(() => {
           @changed="refreshState()"
         />
 
-        <section v-else-if="activeView === 'workflow'" class="view-panel">
-          <div class="page-head">
-            <div>
-              <span class="eyebrow">COMPOSABLE PIPELINE</span>
-              <div class="workflow-title-row">
-                <input
-                  v-model="workflow!.name"
-                  class="workflow-title-input"
-                  aria-label="工作流标题"
-                  placeholder="工作流标题"
-                />
-                <span class="editable-hint">可直接编辑</span>
-              </div>
-              <textarea
-                v-model="workflow!.description"
-                class="workflow-description-input"
-                aria-label="工作流说明"
-                rows="2"
-                placeholder="说明这条工作流的目标和口径"
-              ></textarea>
-            </div>
-            <div class="page-actions">
-              <button class="ghost-button" :disabled="workflowTransferBusy" @click="importWorkflowPackage">
-                <AppIcon name="download" :size="15" /> 导入工作流
-              </button>
-              <button class="ghost-button" :disabled="workflowTransferBusy" @click="exportWorkflowPackage">
-                <AppIcon name="file" :size="15" /> 导出工作流包
-              </button>
-              <button class="ghost-button" @click="duplicateWorkflow">
-                <AppIcon name="file" :size="15" /> 创建副本
-              </button>
-              <button class="ghost-button" @click="saveWorkflow()">
-                <AppIcon name="save" :size="15" /> 保存
-              </button>
-              <button class="primary-button" :disabled="workflowBusy" @click="runWorkflow">
-                <AppIcon name="play" :size="15" />
-                {{ workflowBusy ? "正在运行…" : "运行工作流" }}
-              </button>
-            </div>
-          </div>
-
-          <div class="workflow-summary">
-            <div class="summary-main">
-              <span class="status-orb" :class="{ running: workflowBusy }"></span>
-              <div>
-                <small>{{ workflowBusy ? "RUNNING" : "READY" }}</small>
-                <strong>{{ workflowBusy ? "数据管线正在执行" : "工作流已就绪" }}</strong>
-              </div>
-            </div>
-            <div class="summary-stat">
-              <strong>{{ workflowCompleted }}/{{ workflow?.steps.length }}</strong>
-              <span>步骤完成</span>
-            </div>
-            <div class="summary-stat">
-              <strong>{{ workflow?.presets.length }}</strong>
-              <span>可复用参数</span>
-            </div>
-            <div class="summary-stat">
-              <strong>{{ sources.length }}</strong>
-              <span>数据连接</span>
-            </div>
-          </div>
-
-          <div class="workflow-layout">
-            <section class="panel workflow-canvas">
-              <div class="panel-head">
-                <div>
-                  <span class="eyebrow">STEPS</span>
-                  <h3>执行画布</h3>
-                </div>
-                <span class="panel-hint">参数优先级：运行参数 &gt; 步骤覆盖 &gt; Preset</span>
-              </div>
-
-              <div class="step-list">
-                <article
-                  v-for="(step, index) in workflow?.steps"
-                  :key="step.id"
-                  class="step-card"
-                  :class="[
-                    `is-${currentStepState(step).status}`,
-                    { disabled: !step.enabled },
-                  ]"
-                >
-                  <div class="step-index">{{ String(index + 1).padStart(2, "0") }}</div>
-                  <div class="step-icon">
-                    <AppIcon
-                      :name="step.kind === 'import' ? 'database' : step.kind === 'sql' ? 'terminal' : step.kind === 'render' ? 'report' : 'file'"
-                      :size="19"
-                    />
-                  </div>
-                  <div class="step-content">
-                    <div class="step-title-row">
-                      <input v-model="step.name" class="inline-title" aria-label="步骤名称" />
-                      <span class="kind-chip">{{ step.kind }}</span>
-                    </div>
-                    <p>{{ presetFor(step)?.description }}</p>
-                    <div class="step-meta">
-                      <span>{{ presetFor(step)?.name }}</span>
-                      <button class="step-edit-link" @click="openPreset(presetFor(step))">
-                        {{ Object.keys(presetFor(step)?.params ?? {}).length }} 个参数 · 编辑
-                      </button>
-                      <span
-                        v-if="currentStepState(step).status !== 'idle'"
-                        class="step-status"
-                        :class="currentStepState(step).status"
-                      >
-                        {{ currentStepState(step).status === "running" ? "运行中" : currentStepState(step).status === "success" ? "成功" : "失败" }}
-                        <template v-if="currentStepState(step).duration">
-                          · {{ currentStepState(step).duration }} ms
-                        </template>
-                      </span>
-                    </div>
-                  </div>
-                  <div class="step-controls">
-                    <button class="mini-icon" title="编辑 Preset" @click="openPreset(presetFor(step))">
-                      <AppIcon name="settings" :size="14" />
-                    </button>
-                    <label class="switch" title="启用步骤">
-                      <input v-model="step.enabled" type="checkbox" />
-                      <span></span>
-                    </label>
-                    <button class="mini-icon" :disabled="index === 0" @click="moveStep(index, -1)">
-                      <AppIcon name="up" :size="14" />
-                    </button>
-                    <button class="mini-icon" :disabled="index === workflow!.steps.length - 1" @click="moveStep(index, 1)">
-                      <AppIcon name="down" :size="14" />
-                    </button>
-                    <button class="mini-icon danger" @click="removeStep(index)">
-                      <AppIcon name="trash" :size="14" />
-                    </button>
-                  </div>
-                </article>
-              </div>
-
-              <button class="add-step-button" @click="notify('从左侧 Preset 库选择一个组件即可添加步骤')">
-                <AppIcon name="plus" :size="16" />
-                从左侧 Preset 库组合新步骤
-              </button>
-            </section>
-
-            <section class="panel runtime-panel">
-              <div class="panel-head">
-                <div>
-                  <span class="eyebrow">RUN PARAMETERS</span>
-                  <h3>本次运行参数</h3>
-                </div>
-              </div>
-              <div class="runtime-form">
-                <label v-for="(value, key) in workflow?.runtime" :key="key">
-                  <span>{{ key }}</span>
-                  <input v-model="workflow!.runtime[key]" :type="String(value).match(/^\d{4}-\d{2}-\d{2}$/) ? 'date' : 'text'" />
-                </label>
-              </div>
-              <div class="parameter-note">
-                <strong>一个 Workflow = 一套分析与报告</strong>
-                <p>Preset 固化口径，步骤覆盖本次差异，运行参数可继续覆盖。保存后可由 Agent 读取或生成新的工作流文件。</p>
-              </div>
-            </section>
-          </div>
-        </section>
-
         <section v-else-if="activeView === 'sql'" class="view-panel sql-view">
           <div class="page-head compact-head">
             <div>
@@ -2530,17 +2565,14 @@ onBeforeUnmount(() => {
             </div>
             <div class="page-actions">
               <select
-                :value="selectedSQL"
+                :value="''"
                 class="select-control"
-                aria-label="选择 SQL 文件"
+                aria-label="打开 SQL 文件"
                 @change="selectSQLFile"
               >
-                <option value="">临时查询（未保存）</option>
+                <option value="">打开 SQL 文件…</option>
                 <option v-for="file in sqlFiles" :key="file.path" :value="file.path">{{ file.name }}</option>
               </select>
-              <button class="ghost-button" @click="newSQLFile">
-                <AppIcon name="plus" :size="15" /> 新建 SQL
-              </button>
               <button class="ghost-button" @click="saveSQL()">
                 <AppIcon name="save" :size="15" /> 保存
               </button>
@@ -2554,25 +2586,100 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+          <div class="sql-workbench-frame">
+          <div class="sql-tab-strip">
+            <div
+              class="sql-tab-bar"
+              role="tablist"
+              aria-label="已打开的 SQL"
+              title="双击空白处新建 SQL 标签"
+              @dblclick.self="newSQLFile"
+            >
+              <button
+                v-for="tab in sqlTabs"
+                :key="tab.id"
+                :id="`sql-tab-button-${tab.id}`"
+                type="button"
+                class="sql-tab-item"
+                :class="{
+                  active: tab.id === activeSQLTabId,
+                  dirty: sqlTabDirty(tab),
+                  running: tab.busy,
+                }"
+                role="tab"
+                :aria-selected="tab.id === activeSQLTabId"
+                aria-controls="sql-active-panel"
+                aria-keyshortcuts="Delete"
+                :aria-label="
+                  `${tab.title}${tab.busy ? '，正在执行' : sqlTabDirty(tab) ? '，有未保存修改' : ''}`
+                "
+                :title="`${tab.path || tab.title} · 按 Delete 关闭`"
+                :tabindex="tab.id === activeSQLTabId ? 0 : -1"
+                @click="activateSQLTab(tab.id)"
+                @keydown.left.prevent="activateAdjacentSQLTab(-1)"
+                @keydown.right.prevent="activateAdjacentSQLTab(1)"
+                @keydown.home.prevent="activateSQLTab(sqlTabs[0]?.id ?? '', 'tab')"
+                @keydown.end.prevent="
+                  activateSQLTab(sqlTabs[sqlTabs.length - 1]?.id ?? '', 'tab')
+                "
+                @keydown.delete.prevent="closeSQLTab(tab.id)"
+              >
+                <AppIcon class="sql-tab-icon" name="sql" :size="13" />
+                <span class="sql-tab-title">{{ tab.title }}</span>
+                <span
+                  v-if="tab.busy"
+                  class="sql-tab-status running"
+                  aria-hidden="true"
+                ></span>
+                <span
+                  v-else-if="sqlTabDirty(tab)"
+                  class="sql-tab-status dirty"
+                  aria-hidden="true"
+                ></span>
+                <span
+                  class="sql-tab-close"
+                  aria-hidden="true"
+                  @click.stop="closeSQLTab(tab.id)"
+                >
+                  <AppIcon name="close" :size="11" />
+                </span>
+              </button>
+            </div>
+            <div class="sql-tab-actions">
+              <button
+                v-if="!sqlEditorCollapsed"
+                type="button"
+                class="text-button sql-editor-collapse"
+                title="收起 SQL 编辑器"
+                @click="toggleSQLPane('editor')"
+              >
+                收起
+              </button>
+              <button
+                type="button"
+                class="sql-tab-add"
+                title="新建 SQL 标签"
+                aria-label="新建 SQL 标签"
+                @click="newSQLFile"
+              >
+                <AppIcon name="plus" :size="14" />
+              </button>
+            </div>
+          </div>
+
           <div
             ref="sqlSplitRef"
+            id="sql-active-panel"
             class="sql-split-layout"
             :class="{ 'editor-only': sqlResultCollapsed }"
+            role="tabpanel"
+            :aria-labelledby="`sql-tab-button-${activeSQLTabId}`"
           >
             <section
               v-if="!sqlEditorCollapsed"
               class="editor-card sql-editor-card"
               :style="{ flexBasis: `${sqlEditorRatio}%` }"
             >
-              <div class="editor-topline">
-                <span :class="{ 'scratch-document': !selectedSQL }">{{ sqlDisplayName }}</span>
-                <div class="pane-head-actions">
-                  <span>{{ explainSelectedSQL() }}</span>
-                  <button type="button" class="text-button" @click="toggleSQLPane('editor')">
-                    收起
-                  </button>
-                </div>
-              </div>
               <div v-if="sqlParameterNames.length" class="sql-parameter-bar">
                 <span class="sql-parameter-bar-label">SQL 参数</span>
                 <label v-for="name in sqlParameterNames" :key="name">
@@ -2587,6 +2694,7 @@ onBeforeUnmount(() => {
               <SqlEditor
                 ref="sqlEditorRef"
                 v-model="sqlContent"
+                :document-key="activeSQLTabId"
                 :tables="sqlCompletionTables"
                 :functions="sqlCompletionFunctions"
                 :keywords="sqlCompletionKeywords"
@@ -2629,16 +2737,21 @@ onBeforeUnmount(() => {
               <div class="result-header">
                 <div>
                   <span class="eyebrow">RESULT SET</span>
-                  <h3>查询结果</h3>
+                  <div class="sql-result-title-row">
+                    <h3>查询结果</h3>
+                    <span v-if="sqlResultStale" class="sql-result-stale">
+                      SQL 已修改，运行后更新
+                    </span>
+                  </div>
                 </div>
                 <div class="pane-head-actions">
-                  <button v-if="sqlResult" class="text-button" @click="sqlResult = null">清空</button>
+                  <button v-if="sqlResult" class="text-button" @click="clearActiveSQLResult">清空</button>
                   <button type="button" class="text-button" @click="toggleSQLPane('result')">
                     收起
                   </button>
                 </div>
               </div>
-              <ResultGrid :result="sqlResult" />
+              <ResultGrid :result="sqlResult" :empty-text="sqlResultEmptyText" />
             </section>
             <button
               v-else
@@ -2649,6 +2762,7 @@ onBeforeUnmount(() => {
               <AppIcon name="table" :size="14" />
               展开查询结果
             </button>
+          </div>
           </div>
         </section>
 
@@ -3236,31 +3350,6 @@ onBeforeUnmount(() => {
             <div>
               <strong>Python</strong>
               <small>{{ state?.environment.pythonVersion || "未安装" }}{{ state?.environment.jupyterAvailable ? " · Jupyter 可用" : "" }}</small>
-            </div>
-          </div>
-        </section>
-
-        <section v-if="activeView === 'workflow'" class="inspector-section">
-          <div class="inspector-section-title">
-            <span class="inspector-label">步骤参数</span>
-            <span class="count-badge">{{ workflow?.steps.length }}</span>
-          </div>
-          <div
-            v-for="step in workflow?.steps.filter((item) => item.enabled)"
-            :key="step.id"
-            class="param-preview"
-          >
-            <div class="param-preview-head">
-              <span :class="`status-dot ${currentStepState(step).status}`"></span>
-              <strong>{{ step.name }}</strong>
-            </div>
-            <div
-              v-for="(value, key) in presetFor(step)?.params"
-              :key="key"
-              class="param-row"
-            >
-              <span>{{ key }}</span>
-              <code>{{ value }}</code>
             </div>
           </div>
         </section>

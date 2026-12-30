@@ -11,6 +11,17 @@ async function openPrimaryView(page: Page, name: string): Promise<void> {
 }
 
 test.describe("workspace visual system", () => {
+  test("workflow page is hidden from frontend navigation", async ({ page }) => {
+    await openApp(page);
+    await expect(
+      page
+        .locator(".activity-rail")
+        .getByRole("button", { name: "工作流", exact: true }),
+    ).toHaveCount(0);
+    await expect(page.locator(".workflow-title-input")).toHaveCount(0);
+    await expect(page.locator(".workflow-canvas")).toHaveCount(0);
+  });
+
   test("asset explorer prioritizes the database tree and inspector owns the workflow", async ({
     page,
   }) => {
@@ -64,6 +75,155 @@ test.describe("workspace visual system", () => {
       .click();
     await expect(page.locator(".inspector")).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "报告生成" })).toBeVisible();
+  });
+
+  test("SQL tabs keep separate documents and update results only when run", async ({
+    page,
+  }) => {
+    await openApp(page);
+    await page.evaluate(() => {
+      const holder = window as Window & { __sqlRunCount?: number };
+      const app = (
+        window as unknown as {
+          go: {
+            main: {
+              App: {
+                RunSQL: (
+                  query: string,
+                  limit: number,
+                  basePath: string,
+                ) => Promise<unknown>;
+              };
+            };
+          };
+        }
+      ).go.main.App;
+      holder.__sqlRunCount = 0;
+      app.RunSQL = async (query: string) => {
+        holder.__sqlRunCount = (holder.__sqlRunCount ?? 0) + 1;
+        const second = query.includes("SECOND_TAB");
+        await new Promise((resolve) =>
+          window.setTimeout(resolve, second ? 80 : 1200),
+        );
+        const value = second ? "second" : "first";
+        return {
+          columns: [`${value}_result`],
+          rows: [[value]],
+          rowCount: 1,
+          truncated: false,
+          elapsedMs: 4,
+          executedSql: query,
+          rowsAffected: 0,
+        };
+      };
+    });
+
+    const tabs = page.locator(".sql-tab-item");
+    const resultCard = page.locator(".sql-result-card");
+    const sqlEditor = page.locator(".sql-code-mirror .cm-content");
+    const runButton = page.getByRole("button", { name: "运行", exact: true });
+    const setSQL = async (value: string) => {
+      await sqlEditor.click();
+      await page.keyboard.press("Meta+A");
+      await page.keyboard.insertText(value);
+      await page.waitForTimeout(220);
+    };
+
+    await expect(tabs).toHaveCount(1);
+    await expect(page.locator(".sql-workbench-frame .sql-tab-bar")).toBeVisible();
+    await expect(page.locator(".sql-workbench-frame .sql-editor-card")).toBeVisible();
+    await expect(page.locator(".sql-workbench-frame .sql-result-card")).toBeVisible();
+    const frameBox = await page.locator(".sql-workbench-frame").boundingBox();
+    const firstTabBox = await tabs.first().boundingBox();
+    expect(frameBox).not.toBeNull();
+    expect(firstTabBox).not.toBeNull();
+    expect(firstTabBox!.x - frameBox!.x).toBeLessThanOrEqual(1);
+    expect(firstTabBox!.y - frameBox!.y).toBeLessThanOrEqual(1);
+    await expect(page.locator(".sql-editor-card .editor-topline")).toHaveCount(0);
+    await expect(resultCard.locator(".result-header")).not.toContainText(
+      "03_pivot.sql",
+    );
+    await expect(resultCard).toContainText("当前标签尚未运行查询");
+    await setSQL("SELECT 'FIRST_TAB' AS source;");
+    await runButton.click();
+    await expect(tabs.first().locator(".sql-tab-status.running")).toBeVisible();
+
+    await page
+      .getByLabel("打开 SQL 文件")
+      .selectOption("sql/01_join.sql");
+    await expect(tabs).toHaveCount(2);
+    await expect(tabs.nth(1)).toHaveClass(/active/);
+    await expect(resultCard).toContainText("当前标签尚未运行查询");
+    expect(
+      await page.evaluate(
+        () => (window as Window & { __sqlRunCount?: number }).__sqlRunCount,
+      ),
+    ).toBe(1);
+
+    await setSQL("SELECT 'SECOND_TAB' AS source;");
+    await expect(runButton).toBeEnabled();
+    await runButton.click();
+    await expect(resultCard).toContainText("second_result");
+    await expect(resultCard).toContainText("second");
+
+    await tabs.nth(1).focus();
+    await page.keyboard.press("ArrowLeft");
+    await expect(tabs.first()).toHaveClass(/active/);
+    await page.keyboard.press("ArrowRight");
+    await expect(tabs.nth(1)).toHaveClass(/active/);
+
+    await tabs.first().click();
+    await expect(resultCard).toContainText("first_result");
+    await expect(resultCard).toContainText("first");
+    expect(
+      await page.evaluate(
+        () => (window as Window & { __sqlRunCount?: number }).__sqlRunCount,
+      ),
+    ).toBe(2);
+
+    await setSQL("SELECT 'FIRST_TAB_CHANGED' AS source;");
+    await expect(resultCard.locator(".sql-result-stale")).toContainText(
+      "SQL 已修改，运行后更新",
+    );
+    await tabs.nth(1).click();
+    await expect(resultCard).toContainText("second_result");
+    await tabs.first().click();
+    await expect(resultCard).toContainText("first_result");
+    await expect(resultCard.locator(".sql-result-stale")).toBeVisible();
+    expect(
+      await page.evaluate(
+        () => (window as Window & { __sqlRunCount?: number }).__sqlRunCount,
+      ),
+    ).toBe(2);
+
+    await runButton.click();
+    await expect(resultCard.locator(".sql-result-stale")).toHaveCount(0);
+    expect(
+      await page.evaluate(
+        () => (window as Window & { __sqlRunCount?: number }).__sqlRunCount,
+      ),
+    ).toBe(3);
+
+    const tabBar = page.locator(".sql-tab-bar");
+    const tabBarBox = await tabBar.boundingBox();
+    expect(tabBarBox).not.toBeNull();
+    await tabBar.dblclick({
+      position: { x: tabBarBox!.width - 12, y: 16 },
+    });
+    await expect(tabs).toHaveCount(3);
+    await expect(tabs.nth(2)).toHaveClass(/active/);
+    await expect(tabs.nth(2)).toContainText("临时查询 1");
+    await expect(resultCard).toContainText("当前标签尚未运行查询");
+    expect(
+      await page.evaluate(
+        () => (window as Window & { __sqlRunCount?: number }).__sqlRunCount,
+      ),
+    ).toBe(3);
+
+    await page.locator(".sql-editor-collapse").click();
+    await expect(page.locator(".sql-editor-card")).toHaveCount(0);
+    await page.getByRole("button", { name: "展开 SQL 编辑器" }).click();
+    await expect(page.locator(".sql-workbench-frame .sql-editor-card")).toBeVisible();
   });
 
   test("SQL workspace keeps its desktop layout in dark mode", async ({ page }) => {
