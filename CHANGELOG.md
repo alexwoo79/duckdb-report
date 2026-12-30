@@ -1,5 +1,28 @@
 # Changelog
 
+## v3.2.0 "2027 New Year（2027 元旦特别版）" - 2026-12-30
+
+### Added
+
+- Add a multi-tab SQL workbench with independent SQL content, parameter values,
+  execution state, and query results for every tab.
+- Allow double-clicking the empty tab strip to create a new SQL tab, arrow keys
+  to switch tabs, and `Delete` to close the focused tab.
+
+### Changed
+
+- Keep switching or reopening SQL tabs passive: each tab restores its previous
+  result, while clicking Run is the only action that refreshes the result pane.
+- Unify SQL tabs, editor, split divider, and result pane into one continuous
+  workbench frame with a SQL icon and VS Code-style active-tab alignment.
+- Remove the desktop Workflow entry and page from the frontend while preserving
+  the existing backend models, storage, and workflow execution interfaces.
+
+### Fixed
+
+- Preserve per-tab undo history isolation when switching SQL documents and
+  prevent delayed editor updates from one tab from overwriting another.
+
 ## v3.1.3 - 2026-12-29
 
 ### Added

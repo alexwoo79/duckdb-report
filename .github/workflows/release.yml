@@ -182,7 +182,15 @@ jobs:
         run: |
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             echo "RELEASE_TAG=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
-            echo "RELEASE_NAME=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+            release_codename="$(
+              sed -n "s/^## ${GITHUB_REF_NAME} \"\([^\"]*\)\".*/\1/p" CHANGELOG.md |
+                head -n 1
+            )"
+            if [[ -n "$release_codename" ]]; then
+              echo "RELEASE_NAME=${GITHUB_REF_NAME} · ${release_codename}" >> "$GITHUB_ENV"
+            else
+              echo "RELEASE_NAME=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+            fi
           else
             echo "RELEASE_TAG=snapshot-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
             echo "RELEASE_NAME=DuckDB Report Studio snapshot ${GITHUB_SHA::7}" >> "$GITHUB_ENV"
