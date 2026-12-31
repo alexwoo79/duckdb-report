@@ -1,5 +1,14 @@
 # Changelog
 
+## v3.2.2 - 2026-12-31
+
+### Fixed
+
+- Fix Windows workspace snapshot creation by copying through DuckDB instead of
+  opening the active database file, preserving self-referencing foreign keys,
+  generated columns, views, indexes, macros, and sequence state.
+- Fix in-memory database snapshots with self-referencing foreign keys.
+
 ## v3.2.1 "2027 New Year（2027 元旦特别版）" - 2026-12-30
 
 ### Added
