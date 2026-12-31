@@ -31,6 +31,7 @@ import {
   isCellHighlightEnabled,
   printableSummaryRow,
   summaryDisplayUnit,
+  type ShareDisplaySettings,
 } from "./displaySettings";
 import {
   PasswordError,
@@ -129,6 +130,19 @@ interface SummaryCell {
   title: string;
 }
 
+interface DatasetViewState {
+  visibleColumns: Set<string>;
+  frozenColumnCount: number;
+  displaySettings: ShareDisplaySettings;
+  columnWidths: Record<string, number>;
+  search: string;
+  sortColumn: string;
+  sortDirection: "" | "asc" | "desc";
+  filters: FilterRow[];
+  page: number;
+  pageSize: number;
+}
+
 const DEFAULT_COLUMN_WIDTH = 160;
 const MIN_COLUMN_WIDTH = 72;
 const MAX_COLUMN_WIDTH = 1600;
@@ -158,10 +172,10 @@ const activeQueryIndex = ref(0);
 const queryResult = ref<QueryResult | null>(null);
 const queryBusy = ref(false);
 const queryError = ref("");
-const queryPageValues = ref<Record<string, string>>({});
-const queryPageResult = ref<QueryPageResult | null>(null);
-const queryPageBusy = ref(false);
-const queryPageError = ref("");
+const queryPageValues = ref<Record<string, Record<string, string>>>({});
+const queryPageResults = ref<Record<string, QueryPageResult | null>>({});
+const queryPageBusy = ref<Record<string, boolean>>({});
+const queryPageErrors = ref<Record<string, string>>({});
 const search = ref("");
 const sortColumn = ref("");
 const sortDirection = ref<"" | "asc" | "desc">("");
@@ -196,13 +210,22 @@ let reconnectTimer: number | undefined;
 let nextFilterKey = 1;
 let activeColumnResizeCleanup: (() => void) | null = null;
 let measurementCanvas: HTMLCanvasElement | null = null;
-const datasetColumnWidths = new Map<string, Record<string, number>>();
+const datasetViewStates = new Map<string, DatasetViewState>();
 
 const activeDataset = computed<ShareDataset | null>(
   () => meta.value?.datasets[activeDatasetIndex.value] ?? null,
 );
 const activeQuery = computed<ShareQuery | null>(
   () => meta.value?.queries?.[activeQueryIndex.value] ?? null,
+);
+const queryPanels = computed(() =>
+  (meta.value?.queries ?? []).map((query, index) => ({
+    query,
+    index,
+    result: queryPageResults.value[query.id] ?? null,
+    busy: queryPageBusy.value[query.id] ?? false,
+    error: queryPageErrors.value[query.id] ?? "",
+  })),
 );
 const totalPages = computed(() => {
   const total = queryResult.value?.total ?? 0;
@@ -362,18 +385,97 @@ const summaryCells = computed<SummaryCell[]>(() => {
   });
 });
 
+function cloneDisplaySettings(
+  settings: ShareDisplaySettings,
+): ShareDisplaySettings {
+  return {
+    summaryUnit: settings.summaryUnit,
+    highlight: { ...settings.highlight },
+    exportSummaryRow: settings.exportSummaryRow,
+  };
+}
+
+function closeTableToolbarMenus() {
+  columnsOpen.value = false;
+  freezeOpen.value = false;
+  settingsOpen.value = false;
+  exportOpen.value = false;
+  filtersOpen.value = false;
+  headerFilterColumn.value = "";
+  headerFilterAnchor.value = null;
+}
+
+function saveDatasetViewState() {
+  const dataset = activeDataset.value;
+  if (!dataset) return;
+  datasetViewStates.set(dataset.id, {
+    visibleColumns: new Set(visibleColumnNames.value),
+    frozenColumnCount: frozenColumnCount.value,
+    displaySettings: cloneDisplaySettings(displaySettings.value),
+    columnWidths: { ...columnWidths.value },
+    search: search.value,
+    sortColumn: sortColumn.value,
+    sortDirection: sortDirection.value,
+    filters: filters.value.map((filter) => ({ ...filter })),
+    page: page.value,
+    pageSize: pageSize.value,
+  });
+}
+
 function resetTablePresentation(dataset?: ShareDataset | null) {
   visibleColumnNames.value = new Set(
     (dataset?.columns ?? []).map((column) => column.name),
   );
   frozenColumnCount.value = 0;
-  columnWidths.value = dataset
-    ? { ...(datasetColumnWidths.get(dataset.id) ?? {}) }
-    : {};
-  columnsOpen.value = false;
-  freezeOpen.value = false;
-  settingsOpen.value = false;
-  exportOpen.value = false;
+  displaySettings.value = createShareDisplaySettings();
+  columnWidths.value = {};
+  search.value = "";
+  sortColumn.value = "";
+  sortDirection.value = "";
+  filters.value = [];
+  page.value = 1;
+  pageSize.value = 50;
+  closeTableToolbarMenus();
+}
+
+function restoreTablePresentation(dataset?: ShareDataset | null) {
+  const saved = dataset ? datasetViewStates.get(dataset.id) : undefined;
+  if (!saved) {
+    resetTablePresentation(dataset);
+    return;
+  }
+  const columnNames = new Set(
+    (dataset?.columns ?? []).map((column) => column.name),
+  );
+  visibleColumnNames.value = new Set(
+    [...saved.visibleColumns].filter((name) => columnNames.has(name)),
+  );
+  frozenColumnCount.value = Math.min(
+    saved.frozenColumnCount,
+    Math.max(0, visibleColumnNames.value.size - 1),
+  );
+  displaySettings.value = cloneDisplaySettings(saved.displaySettings);
+  columnWidths.value = Object.fromEntries(
+    Object.entries(saved.columnWidths).filter(([name]) =>
+      columnNames.has(name),
+    ),
+  );
+  search.value = saved.search;
+  sortColumn.value = columnNames.has(saved.sortColumn)
+    ? saved.sortColumn
+    : "";
+  sortDirection.value = sortColumn.value ? saved.sortDirection : "";
+  filters.value = saved.filters
+    .filter((filter) => columnNames.has(filter.column))
+    .map((filter) => ({ ...filter }));
+  nextFilterKey = Math.max(
+    nextFilterKey,
+    ...filters.value.map((filter) => filter.key + 1),
+    1,
+  );
+  page.value = saved.page;
+  pageSize.value = saved.pageSize;
+  closeTableToolbarMenus();
 }
 
 function toggleColumnsMenu() {
@@ -498,9 +600,6 @@ function renderedColumnWidth(columnName: string): number {
 
 function persistColumnWidths(next: Record<string, number>) {
   columnWidths.value = next;
-  if (activeDataset.value) {
-    datasetColumnWidths.set(activeDataset.value.id, { ...next });
-  }
 }
 
 function setColumnWidth(columnName: string, width: number) {
@@ -692,13 +791,63 @@ async function exchangeToken(token: string, sharePassword = "") {
   );
 }
 
+function defaultQueryPageValues(query: ShareQuery): Record<string, string> {
+  return Object.fromEntries(
+    query.parameters.map((parameter) => [
+      parameter.key,
+      parameter.defaultValue ?? "",
+    ]),
+  );
+}
+
+function syncQueryPageState(nextMeta: ShareMeta, preserveCurrent: boolean) {
+  const queryIds = new Set((nextMeta.queries ?? []).map((query) => query.id));
+  if (!preserveCurrent) {
+    queryPageValues.value = {};
+    queryPageResults.value = {};
+    queryPageErrors.value = {};
+    queryPageBusy.value = {};
+  } else {
+    for (const id of Object.keys(queryPageValues.value)) {
+      if (!queryIds.has(id)) delete queryPageValues.value[id];
+    }
+    for (const id of Object.keys(queryPageResults.value)) {
+      if (!queryIds.has(id)) delete queryPageResults.value[id];
+    }
+    for (const id of Object.keys(queryPageErrors.value)) {
+      if (!queryIds.has(id)) delete queryPageErrors.value[id];
+    }
+    for (const id of Object.keys(queryPageBusy.value)) {
+      if (!queryIds.has(id)) delete queryPageBusy.value[id];
+    }
+  }
+  for (const query of nextMeta.queries ?? []) {
+    if (!queryPageValues.value[query.id]) {
+      queryPageValues.value[query.id] = defaultQueryPageValues(query);
+    }
+    if (queryPageErrors.value[query.id] === undefined) {
+      queryPageErrors.value[query.id] = "";
+    }
+    if (queryPageBusy.value[query.id] === undefined) {
+      queryPageBusy.value[query.id] = false;
+    }
+  }
+}
+
 function applyMeta(nextMeta: ShareMeta, preserveCurrent: boolean) {
   const previousDatasetId =
     meta.value?.datasets[activeDatasetIndex.value]?.id ?? "";
   const previousQueryId =
     meta.value?.queries?.[activeQueryIndex.value]?.id ?? "";
   const previousTab = activeTab.value;
+  if (preserveCurrent && activeDataset.value) {
+    saveDatasetViewState();
+  }
+  if (!preserveCurrent) {
+    datasetViewStates.clear();
+  }
   meta.value = nextMeta;
+  syncQueryPageState(nextMeta, preserveCurrent);
 
   const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
   const requestedDataset = hash.get("dataset") ?? "";
@@ -718,18 +867,26 @@ function applyMeta(nextMeta: ShareMeta, preserveCurrent: boolean) {
 
   if (preserveCurrent) {
     if (previousTab === "report" && nextMeta.reportFile) {
+      if (preservedDatasetIndex >= 0) {
+        activeDatasetIndex.value = preservedDatasetIndex;
+      }
       activeTab.value = "report";
+      restoreTablePresentation(activeDataset.value);
       return;
     }
     if (previousTab === "data" && preservedDatasetIndex >= 0) {
       activeDatasetIndex.value = preservedDatasetIndex;
       activeTab.value = "data";
-      resetTablePresentation(activeDataset.value);
+      restoreTablePresentation(activeDataset.value);
       return;
     }
     if (previousTab === "query" && preservedQueryIndex >= 0) {
+      if (preservedDatasetIndex >= 0) {
+        activeDatasetIndex.value = preservedDatasetIndex;
+      }
       activeQueryIndex.value = preservedQueryIndex;
       activeTab.value = "query";
+      restoreTablePresentation(activeDataset.value);
       return;
     }
   }
@@ -752,7 +909,7 @@ function applyMeta(nextMeta: ShareMeta, preserveCurrent: boolean) {
     activeTab.value = "query";
     resetQueryPageInputs(nextMeta.queries[0]);
   }
-  resetTablePresentation(activeDataset.value);
+  restoreTablePresentation(activeDataset.value);
 }
 
 async function loadMeta() {
@@ -806,16 +963,22 @@ async function retryConnection() {
     );
     applyMeta(nextMeta, true);
     if (previousDataUpdatedAt !== nextMeta.dataUpdatedAt) {
-      queryPageResult.value = null;
+      for (const id of Object.keys(queryPageResults.value)) {
+        queryPageResults.value[id] = null;
+        queryPageErrors.value[id] = "";
+      }
     }
     markConnectionRestored();
     if (activeTab.value === "data") {
       await runQuery();
-    } else if (
-      activeTab.value === "query" &&
-      (!queryPageResult.value || queryPageError.value)
-    ) {
-      await runQueryPage();
+    } else if (activeTab.value === "query") {
+      const query = activeQuery.value;
+      if (
+        query &&
+        (!queryPageResults.value[query.id] || queryPageErrors.value[query.id])
+      ) {
+        await runQueryPage(query);
+      }
     }
   } catch (caught) {
     if (isConnectionError(caught)) {
@@ -977,43 +1140,43 @@ async function runQuery() {
 }
 
 function resetQueryPageInputs(query: ShareQuery) {
-  queryPageValues.value = Object.fromEntries(
-    query.parameters.map((parameter) => [
-      parameter.key,
-      parameter.defaultValue ?? "",
-    ]),
-  );
-  queryPageResult.value = null;
-  queryPageError.value = "";
+  queryPageValues.value[query.id] = defaultQueryPageValues(query);
+  queryPageResults.value[query.id] = null;
+  queryPageErrors.value[query.id] = "";
+  queryPageBusy.value[query.id] = false;
 }
 
 function openQuery(index: number) {
-  const query = meta.value?.queries[index];
+  const query = meta.value?.queries?.[index];
   if (!query) return;
-  const changed = index !== activeQueryIndex.value;
   activeTab.value = "query";
   activeQueryIndex.value = index;
+  if (!queryPageValues.value[query.id]) {
+    queryPageValues.value[query.id] = defaultQueryPageValues(query);
+  }
   setViewHash(`query=${encodeURIComponent(query.id)}`);
-  if (changed) resetQueryPageInputs(query);
 }
 
-async function runQueryPage() {
-  const query = activeQuery.value;
-  if (!query || queryPageBusy.value) return;
-  queryPageBusy.value = true;
-  queryPageError.value = "";
+async function runQueryPage(query: ShareQuery | null = activeQuery.value) {
+  if (!query || queryPageBusy.value[query.id]) return;
+  if (!queryPageValues.value[query.id]) {
+    queryPageValues.value[query.id] = defaultQueryPageValues(query);
+  }
+  queryPageBusy.value[query.id] = true;
+  queryPageErrors.value[query.id] = "";
   try {
-    queryPageResult.value = await requestJSON<QueryPageResult>(
-      `/api/v1/shares/${encodeURIComponent(shareId)}/queries/${encodeURIComponent(query.id)}/run`,
-      {
-        method: "POST",
-        body: JSON.stringify({ params: queryPageValues.value }),
-      },
-    );
+    queryPageResults.value[query.id] =
+      await requestJSON<QueryPageResult>(
+        `/api/v1/shares/${encodeURIComponent(shareId)}/queries/${encodeURIComponent(query.id)}/run`,
+        {
+          method: "POST",
+          body: JSON.stringify({ params: queryPageValues.value[query.id] }),
+        },
+      );
   } catch (caught) {
     if (isConnectionError(caught)) {
-      queryPageResult.value = null;
-      queryPageError.value = "";
+      queryPageResults.value[query.id] = null;
+      queryPageErrors.value[query.id] = "";
       markConnectionLost(caught.message);
       return;
     }
@@ -1022,11 +1185,11 @@ async function runQueryPage() {
       bootError.value = caught.message;
       return;
     }
-    queryPageResult.value = null;
-    queryPageError.value =
+    queryPageResults.value[query.id] = null;
+    queryPageErrors.value[query.id] =
       caught instanceof Error ? caught.message : "查询失败，请稍后重试。";
   } finally {
-    queryPageBusy.value = false;
+    queryPageBusy.value[query.id] = false;
   }
 }
 
@@ -1061,16 +1224,9 @@ function openDataset(index: number) {
   setViewHash(`dataset=${encodeURIComponent(dataset.id)}`);
   if (changed) {
     if (searchTimer) window.clearTimeout(searchTimer);
+    saveDatasetViewState();
     activeDatasetIndex.value = index;
-    resetTablePresentation(dataset);
-    search.value = "";
-    sortColumn.value = "";
-    sortDirection.value = "";
-    filters.value = [];
-    filtersOpen.value = false;
-    headerFilterColumn.value = "";
-    headerFilterAnchor.value = null;
-    page.value = 1;
+    restoreTablePresentation(dataset);
     queryResult.value = null;
   }
   if (!queryResult.value) void runQuery();
@@ -2008,36 +2164,42 @@ function handleVisibilityChange() {
         </section>
 
         <section v-show="activeTab === 'query'" class="query-stage">
-          <div v-if="!activeQuery" class="data-empty">该分享未授权任何参数化查询页面。</div>
-          <div v-else class="shared-query-panel">
+          <div v-if="queryPanels.length === 0" class="data-empty">该分享未授权任何参数化查询页面。</div>
+          <template v-else>
+            <div
+              v-for="panel in queryPanels"
+              v-show="panel.index === activeQueryIndex"
+              :key="panel.query.id"
+              class="shared-query-panel"
+            >
             <div class="shared-query-head">
               <div>
                 <span>PARAMETERIZED QUERY</span>
-                <h2>{{ activeQuery.name }}</h2>
-                <p v-if="activeQuery.description">{{ activeQuery.description }}</p>
+                <h2>{{ panel.query.name }}</h2>
+                <p v-if="panel.query.description">{{ panel.query.description }}</p>
               </div>
-              <button type="button" :disabled="queryPageBusy" @click="runQueryPage">
-                {{ queryPageBusy ? "正在查询…" : "执行查询" }}
+              <button type="button" :disabled="panel.busy" @click="runQueryPage(panel.query)">
+                {{ panel.busy ? "正在查询…" : "执行查询" }}
               </button>
             </div>
             <div
-              v-if="activeQuery.parameters.length"
+              v-if="panel.query.parameters.length"
               class="shared-query-fields"
             >
-              <label v-for="parameter in activeQuery.parameters" :key="parameter.key">
+              <label v-for="parameter in panel.query.parameters" :key="parameter.key">
                 <span>
                   {{ parameter.label }}
                   <em v-if="parameter.required">*</em>
                 </span>
                 <textarea
                   v-if="parameter.type === 'textarea'"
-                  v-model="queryPageValues[parameter.key]"
+                  v-model="queryPageValues[panel.query.id][parameter.key]"
                   rows="2"
                   :placeholder="parameter.placeholder"
                 ></textarea>
                 <select
                   v-else-if="parameter.type === 'select'"
-                  v-model="queryPageValues[parameter.key]"
+                  v-model="queryPageValues[panel.query.id][parameter.key]"
                 >
                   <option value="">请选择</option>
                   <option v-for="option in parameter.options ?? []" :key="option" :value="option">
@@ -2046,32 +2208,33 @@ function handleVisibilityChange() {
                 </select>
                 <input
                   v-else
-                  v-model="queryPageValues[parameter.key]"
+                  v-model="queryPageValues[panel.query.id][parameter.key]"
                   :type="parameter.type === 'number' ? 'number' : parameter.type === 'date' ? 'date' : 'text'"
                   :placeholder="parameter.placeholder"
                 />
               </label>
             </div>
             <p v-else class="shared-query-note">该查询无需输入参数。</p>
-            <p v-if="queryPageError" class="shared-query-error">{{ queryPageError }}</p>
-            <div v-if="queryPageResult" class="shared-query-result">
+            <p v-if="panel.error" class="shared-query-error">{{ panel.error }}</p>
+            <div v-if="panel.result" class="shared-query-result">
               <div class="shared-query-result-meta">
-                <span>{{ queryPageResult.rowCount.toLocaleString() }} 行</span>
-                <span>{{ queryPageResult.elapsedMs }} ms</span>
-                <span v-if="queryPageResult.truncated">结果已按页面配置截断</span>
+                <span>{{ panel.result.rowCount.toLocaleString() }} 行</span>
+                <span>{{ panel.result.elapsedMs }} ms</span>
+                <span v-if="panel.result.truncated">结果已按页面配置截断</span>
               </div>
               <SharedQueryTable
-                :result="queryPageResult"
+                :result="panel.result"
                 :share-id="shareId"
                 :share-name="meta.name"
-                :label="activeQuery?.name ?? ''"
-                :busy="queryPageBusy"
+                :label="panel.query.name"
+                :busy="panel.busy"
                 :reconnect-token="reconnectToken"
                 @session-error="handleQuerySessionError"
                 @connection-error="markConnectionLost"
               />
             </div>
-          </div>
+            </div>
+          </template>
         </section>
       </main>
     </template>

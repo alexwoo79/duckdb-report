@@ -345,6 +345,238 @@ async function installDisplaySettingsShareMock(page: Page): Promise<void> {
   );
 }
 
+async function installTabStateShareMock(page: Page): Promise<void> {
+  const metricColumns = [
+    { name: "项目", type: "VARCHAR", nullable: false },
+    { name: "金额", type: "DECIMAL(18,2)", nullable: true },
+    { name: "完成率", type: "DOUBLE", nullable: true },
+  ];
+  const metricRows = [
+    ["超限项目", 123456789, 120.5],
+    ["负数项目", -50000, 80],
+  ];
+  const metricSummary = [
+    {
+      column: "项目",
+      count: 2,
+      numericCount: 0,
+      sum: null,
+      avg: null,
+      min: null,
+      max: null,
+    },
+    {
+      column: "金额",
+      count: 2,
+      numericCount: 2,
+      sum: 123406789,
+      avg: 61703394.5,
+      min: -50000,
+      max: 123456789,
+    },
+    {
+      column: "完成率",
+      count: 2,
+      numericCount: 2,
+      sum: 200.5,
+      avg: 100.25,
+      min: 80,
+      max: 120.5,
+    },
+  ];
+  const orderColumns = [
+    { name: "订单号", type: "VARCHAR", nullable: false },
+    { name: "地区", type: "VARCHAR", nullable: true },
+    { name: "订单金额", type: "DECIMAL(18,2)", nullable: true },
+  ];
+  const orderRows = [
+    ["ORD-001", "华东", 125000],
+    ["ORD-002", "华南", -5000],
+  ];
+  const orderSummary = [
+    {
+      column: "订单号",
+      count: 2,
+      numericCount: 0,
+      sum: null,
+      avg: null,
+      min: null,
+      max: null,
+    },
+    {
+      column: "地区",
+      count: 2,
+      numericCount: 0,
+      sum: null,
+      avg: null,
+      min: null,
+      max: null,
+    },
+    {
+      column: "订单金额",
+      count: 2,
+      numericCount: 2,
+      sum: 120000,
+      avg: 60000,
+      min: -5000,
+      max: 125000,
+    },
+  ];
+
+  await page.route("**/s/tab-state-share", async (route) => {
+    await route.fulfill({
+      path: resolve(process.cwd(), "share.html"),
+      contentType: "text/html; charset=utf-8",
+    });
+  });
+  await page.route(
+    "**/api/v1/shares/tab-state-share/session",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: "{}",
+      });
+    },
+  );
+  await page.route(
+    "**/api/v1/shares/tab-state-share/meta",
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          name: "Tab 暂存测试",
+          reportFile: "",
+          dataUpdatedAt: "2026-12-31T00:00:00Z",
+          datasets: [
+            { id: "metrics", label: "指标表", columns: metricColumns },
+            { id: "orders", label: "订单表", columns: orderColumns },
+          ],
+          queries: [
+            {
+              id: "query-a",
+              name: "指标查询",
+              description: "",
+              maxRows: 100,
+              parameters: [],
+            },
+            {
+              id: "query-b",
+              name: "订单查询",
+              description: "",
+              maxRows: 100,
+              parameters: [],
+            },
+          ],
+        }),
+      });
+    },
+  );
+  for (const dataset of [
+    {
+      id: "metrics",
+      columns: metricColumns,
+      rows: metricRows,
+      summary: metricSummary,
+    },
+    {
+      id: "orders",
+      columns: orderColumns,
+      rows: orderRows,
+      summary: orderSummary,
+    },
+  ]) {
+    await page.route(
+      `**/api/v1/shares/tab-state-share/datasets/${dataset.id}/query`,
+      async (route) => {
+        const payload = route.request().postDataJSON() as {
+          page?: number;
+          pageSize?: number;
+        };
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            datasetId: dataset.id,
+            columns: dataset.columns,
+            rows: dataset.rows,
+            summary: dataset.summary,
+            total: dataset.rows.length,
+            page: payload.page ?? 1,
+            pageSize: payload.pageSize ?? 50,
+            elapsedMs: 1,
+          }),
+        });
+      },
+    );
+  }
+  for (const query of [
+    {
+      id: "query-a",
+      resultId: "qrs_query_a",
+      columns: metricColumns,
+      rows: metricRows,
+      summary: metricSummary,
+    },
+    {
+      id: "query-b",
+      resultId: "qrs_query_b",
+      columns: orderColumns,
+      rows: orderRows,
+      summary: orderSummary,
+    },
+  ]) {
+    await page.route(
+      `**/api/v1/shares/tab-state-share/queries/${query.id}/run`,
+      async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            queryId: query.id,
+            resultId: query.resultId,
+            columns: query.columns.map((column) => column.name),
+            columnMetadata: query.columns,
+            rows: query.rows,
+            summary: query.summary,
+            total: query.rows.length,
+            page: 1,
+            pageSize: 50,
+            rowCount: query.rows.length,
+            truncated: false,
+            elapsedMs: 1,
+            parameters: [],
+          }),
+        });
+      },
+    );
+    await page.route(
+      `**/api/v1/shares/tab-state-share/query-results/${query.resultId}/query`,
+      async (route) => {
+        const payload = route.request().postDataJSON() as {
+          page?: number;
+          pageSize?: number;
+        };
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            datasetId: "result",
+            columns: query.columns,
+            rows: query.rows,
+            summary: query.summary,
+            total: query.rows.length,
+            page: payload.page ?? 1,
+            pageSize: payload.pageSize ?? 50,
+            elapsedMs: 1,
+          }),
+        });
+      },
+    );
+  }
+}
+
 test("share display settings control summary units and cell colors", async ({
   page,
 }) => {
@@ -667,6 +899,197 @@ test("share table column menu supports invert and clear all", async ({
     .getByRole("button", { name: "显示全部列", exact: true })
     .click();
   await expect(table.locator("thead th")).toHaveCount(3);
+});
+
+test("dataset tab switches preserve column, freeze and display selections", async ({
+  page,
+}) => {
+  await installTabStateShareMock(page);
+  await page.goto(
+    "http://127.0.0.1:4173/s/tab-state-share#dataset=metrics",
+  );
+  const stage = page.locator(".data-stage");
+  const table = stage.locator(".table-frame table");
+  await expect(table).toBeVisible();
+  await expect(table.locator("thead th")).toHaveCount(3);
+
+  const columnsButton = stage
+    .locator(".query-bar .filter-toggle")
+    .filter({ hasText: "选择列" });
+  await columnsButton.click();
+  await stage
+    .locator(".column-popover label")
+    .filter({ hasText: "完成率" })
+    .locator("input")
+    .uncheck();
+  await columnsButton.click();
+
+  const freezeButton = stage
+    .locator(".query-bar .filter-toggle")
+    .filter({ hasText: "冻结列" });
+  await freezeButton.click();
+  await stage
+    .locator(".freeze-popover .freeze-option")
+    .filter({ hasText: "项目" })
+    .click();
+  await freezeButton.click();
+
+  const settingsButton = stage
+    .locator(".query-bar .filter-toggle")
+    .filter({ hasText: "设置" });
+  await settingsButton.click();
+  const settings = stage.locator(".display-settings-popover");
+  await settings.getByRole("radio", { name: "亿", exact: true }).click();
+  await settings
+    .getByRole("switch", { name: "负数颜色显示" })
+    .click();
+  await settingsButton.click();
+
+  const searchInput = stage.locator(".search-box input");
+  const searchRequest = page.waitForRequest(
+    (request) =>
+      request.method() === "POST" &&
+      request.url().endsWith("/datasets/metrics/query") &&
+      (request.postDataJSON() as { search?: string }).search === "超限",
+  );
+  await searchInput.fill("超限");
+  await searchRequest;
+
+  await expect(table.locator("thead th")).toHaveCount(2);
+  await expect(freezeButton).toContainText("1");
+  await expect(settingsButton).toContainText("2");
+
+  await page
+    .locator(".share-nav")
+    .getByRole("button", { name: "订单表", exact: true })
+    .click();
+  await expect(stage.locator(".table-frame table")).toContainText("ORD-001");
+  await expect(
+    stage.locator(".table-frame table thead th"),
+  ).toHaveCount(3);
+  await expect(
+    stage
+      .locator(".query-bar .filter-toggle")
+      .filter({ hasText: "冻结列" }),
+  ).not.toContainText(/\d/);
+  await expect(stage.locator(".search-box input")).toHaveValue("");
+
+  await page
+    .locator(".share-nav")
+    .getByRole("button", { name: "指标表", exact: true })
+    .click();
+  await expect(stage.locator(".table-frame table")).toContainText("超限项目");
+  await expect(
+    stage.locator(".table-frame table thead th"),
+  ).toHaveCount(2);
+  await expect(
+    stage
+      .locator(".query-bar .filter-toggle")
+      .filter({ hasText: "冻结列" }),
+  ).toContainText("1");
+  await expect(
+    stage.locator(".query-bar .filter-toggle").filter({ hasText: "设置" }),
+  ).toContainText("2");
+  await expect(stage.locator(".search-box input")).toHaveValue("超限");
+  await expect(stage.locator(".table-frame table tfoot")).toContainText(
+    "合计（亿）",
+  );
+});
+
+test("query tab switches preserve table selections and results", async ({
+  page,
+}) => {
+  await installTabStateShareMock(page);
+  await page.goto("http://127.0.0.1:4173/s/tab-state-share#query=query-a");
+  const panelA = page.locator(".shared-query-panel:visible");
+  await expect(panelA).toContainText("指标查询");
+  await panelA.getByRole("button", { name: "执行查询" }).click();
+  const shellA = panelA.locator(".shared-query-table-shell");
+  await expect(shellA).toBeVisible();
+  await expect(shellA.locator("table thead th")).toHaveCount(3);
+
+  const columnsButton = shellA
+    .locator(".query-bar .filter-toggle")
+    .filter({ hasText: "选择列" });
+  await columnsButton.click();
+  await shellA
+    .locator(".column-popover label")
+    .filter({ hasText: "完成率" })
+    .locator("input")
+    .uncheck();
+  await columnsButton.click();
+
+  const freezeButton = shellA
+    .locator(".query-bar .filter-toggle")
+    .filter({ hasText: "冻结列" });
+  await freezeButton.click();
+  await shellA
+    .locator(".freeze-popover .freeze-option")
+    .filter({ hasText: "项目" })
+    .click();
+  await freezeButton.click();
+
+  const settingsButton = shellA
+    .locator(".query-bar .filter-toggle")
+    .filter({ hasText: "设置" });
+  await settingsButton.click();
+  const settings = shellA.locator(".display-settings-popover");
+  await settings.getByRole("radio", { name: "亿", exact: true }).click();
+  await settings
+    .getByRole("switch", { name: "负数颜色显示" })
+    .click();
+  await settingsButton.click();
+
+  const searchRequest = page.waitForRequest(
+    (request) =>
+      request.method() === "POST" &&
+      request.url().endsWith("/query-results/qrs_query_a/query") &&
+      (request.postDataJSON() as { search?: string }).search === "超限",
+  );
+  await shellA.locator(".search-box input").fill("超限");
+  await searchRequest;
+
+  await expect(shellA.locator("table thead th")).toHaveCount(2);
+  await expect(freezeButton).toContainText("1");
+  await expect(settingsButton).toContainText("2");
+
+  await page
+    .locator(".share-nav")
+    .getByRole("button", { name: "订单查询", exact: true })
+    .click();
+  const panelB = page.locator(".shared-query-panel:visible");
+  await expect(panelB).toContainText("订单查询");
+  await panelB.getByRole("button", { name: "执行查询" }).click();
+  const shellB = panelB.locator(".shared-query-table-shell");
+  await expect(shellB).toBeVisible();
+  await expect(shellB.locator("table thead th")).toHaveCount(3);
+  await expect(
+    shellB
+      .locator(".query-bar .filter-toggle")
+      .filter({ hasText: "冻结列" }),
+  ).not.toContainText(/\d/);
+  await expect(shellB.locator(".search-box input")).toHaveValue("");
+
+  await page
+    .locator(".share-nav")
+    .getByRole("button", { name: "指标查询", exact: true })
+    .click();
+  const returnedA = page.locator(".shared-query-panel:visible");
+  const returnedShell = returnedA.locator(".shared-query-table-shell");
+  await expect(returnedShell).toBeVisible();
+  await expect(returnedShell.locator("table thead th")).toHaveCount(2);
+  await expect(
+    returnedShell
+      .locator(".query-bar .filter-toggle")
+      .filter({ hasText: "冻结列" }),
+  ).toContainText("1");
+  await expect(
+    returnedShell
+      .locator(".query-bar .filter-toggle")
+      .filter({ hasText: "设置" }),
+  ).toContainText("2");
+  await expect(returnedShell.locator(".search-box input")).toHaveValue("超限");
+  await expect(returnedShell.locator("table tfoot")).toContainText("合计（亿）");
 });
 
 test("parameter query column menu supports clear all and invert", async ({
