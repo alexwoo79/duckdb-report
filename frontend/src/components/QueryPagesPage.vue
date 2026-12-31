@@ -673,7 +673,7 @@ onBeforeUnmount(() => {
       <div>
         <span class="eyebrow">PARAMETERIZED QUERY</span>
         <h1>参数化查询</h1>
-        <p>保存单条只读 SQL，按 $参数 自动生成输入项，作为可重复使用的下钻查询页面。</p>
+        <p class="sr-only">保存单条只读 SQL，按 $参数 自动生成输入项，作为可重复使用的下钻查询页面。</p>
       </div>
       <div class="page-actions">
         <button type="button" class="ghost-button" @click="newPage">
@@ -1050,15 +1050,6 @@ onBeforeUnmount(() => {
 .query-pages-page.is-resizing-sql {
   cursor: row-resize;
   user-select: none;
-}
-
-.query-pages-head {
-  margin-bottom: 0;
-}
-
-.query-pages-head p {
-  margin-top: 3px;
-  line-height: 1.45;
 }
 
 .query-pages-layout {

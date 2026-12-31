@@ -854,7 +854,7 @@ onBeforeUnmount(() => {
       <div>
         <span class="eyebrow">LAN SHARE</span>
         <h1>局域网分享</h1>
-        <p>集中管理监听服务、分享内容和接收人访问链接。</p>
+        <p class="sr-only">集中管理监听服务、分享内容和接收人访问链接。</p>
       </div>
       <div class="page-actions">
         <span
@@ -1450,16 +1450,6 @@ onBeforeUnmount(() => {
 .share-page {
   width: 100%;
   min-width: 0;
-}
-
-.share-page-head {
-  margin-bottom: 16px;
-}
-
-.share-page-head p {
-  margin: 5px 0 0;
-  color: var(--muted);
-  font-size: calc(11px * var(--ui-font-scale));
 }
 
 .share-page-body {

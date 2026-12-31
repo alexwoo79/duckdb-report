@@ -3145,29 +3145,56 @@ onBeforeUnmount(() => {
                 :value="selectedTemplate"
                 class="select-control wide"
                 aria-label="选择报告模板"
+                :title="selectedTemplate || '临时报告（未保存）'"
                 @change="selectTemplateFile"
               >
                 <option value="">临时报告（未保存）</option>
                 <option v-for="file in templates" :key="file.path" :value="file.path">{{ file.path }}</option>
               </select>
-              <button class="ghost-button" @click="newQMDFile">
-                <AppIcon name="plus" :size="15" /> 新建 QMD
+              <button
+                class="ghost-button"
+                aria-label="新建 QMD"
+                title="新建 QMD"
+                @click="newQMDFile"
+              >
+                <AppIcon name="plus" :size="15" />
               </button>
-              <button class="ghost-button" @click="saveTemplate()">
-                <AppIcon name="save" :size="15" /> 保存
+              <button
+                class="ghost-button"
+                aria-label="保存"
+                title="保存"
+                @click="saveTemplate()"
+              >
+                <AppIcon name="save" :size="15" />
               </button>
-              <button class="ghost-button" @click="saveQMDAs()">
-                <AppIcon name="file" :size="15" /> 另存为
+              <button
+                class="ghost-button"
+                aria-label="另存为"
+                title="另存为"
+                @click="saveQMDAs()"
+              >
+                <AppIcon name="file" :size="15" />
               </button>
-              <button class="ghost-button" @click="activeView = 'share'">
-                <AppIcon name="share" :size="15" /> 局域网分享
+              <button
+                class="ghost-button"
+                aria-label="局域网分享"
+                title="局域网分享"
+                @click="activeView = 'share'"
+              >
+                <AppIcon name="share" :size="15" />
               </button>
               <button class="secondary-button" :disabled="reportBusy || !!qmdDependencyError" :title="qmdSupportsPDF ? qmdDependencyError : '当前 QMD 不是 PDF 模板；点击可查看说明'" @click="renderReport('pdf')">
                 PDF
               </button>
-              <button class="primary-button" :disabled="reportBusy || !!qmdDependencyError" :title="qmdDependencyError" @click="renderReport('html')">
+              <button
+                class="primary-button"
+                :disabled="reportBusy || !!qmdDependencyError"
+                :title="qmdDependencyError || '渲染 HTML 报告'"
+                :aria-label="reportBusy && reportFormat === 'html' ? '正在渲染 HTML 报告' : '渲染 HTML 报告'"
+                @click="renderReport('html')"
+              >
                 <AppIcon name="play" :size="15" />
-                {{ reportBusy && reportFormat === "html" ? "生成中…" : "渲染 HTML" }}
+                {{ reportBusy && reportFormat === "html" ? "渲染中…" : "渲染" }}
               </button>
             </div>
           </div>

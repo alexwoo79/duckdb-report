@@ -77,6 +77,77 @@ test.describe("workspace visual system", () => {
     await expect(page.getByRole("heading", { name: "报告生成" })).toBeVisible();
   });
 
+  test("workspace page headers stay compact and aligned with table data", async ({
+    page,
+  }) => {
+    const views = [
+      { nav: "数据", heading: "表数据工作台" },
+      { nav: "SQL", heading: "SQL 分析" },
+      { nav: "报告", heading: "报告生成" },
+      { nav: "查询", heading: "参数化查询" },
+      { nav: "分享", heading: "局域网分享" },
+    ];
+    const measureHeaders = async () => {
+      const results: Array<{
+        nav: string;
+        headHeight: number;
+        sameRow: boolean;
+        horizontalOverflow: boolean;
+      }> = [];
+      for (const view of views) {
+        await openPrimaryView(page, view.nav);
+        await expect(
+          page.getByRole("heading", { name: view.heading }),
+        ).toBeVisible();
+        const metrics = await page
+          .locator(".main-workspace .view-panel")
+          .evaluate((panel) => {
+            const head = panel.querySelector<HTMLElement>(".page-head");
+            const title = head?.querySelector<HTMLElement>("div:first-child");
+            const actions = head?.querySelector<HTMLElement>(".page-actions");
+            const headRect = head?.getBoundingClientRect();
+            const titleRect = title?.getBoundingClientRect();
+            const actionsRect = actions?.getBoundingClientRect();
+            return {
+              headHeight: headRect?.height ?? 999,
+              sameRow:
+                titleRect && actionsRect
+                  ? Math.abs(titleRect.top - actionsRect.top) < 32
+                  : false,
+              horizontalOverflow: panel.scrollWidth > panel.clientWidth + 1,
+            };
+          });
+        results.push({ nav: view.nav, ...metrics });
+      }
+      return results;
+    };
+
+    await openApp(page);
+    for (const metrics of await measureHeaders()) {
+      expect(
+        metrics.sameRow,
+        `${metrics.nav} header actions should align with the title`,
+      ).toBe(true);
+      expect(metrics.headHeight, `${metrics.nav} header height`).toBeLessThan(
+        60,
+      );
+    }
+
+    await page.setViewportSize({ width: 1200, height: 800 });
+    const narrow = await measureHeaders();
+    const dataHeight =
+      narrow.find((metrics) => metrics.nav === "数据")?.headHeight ?? 0;
+    expect(dataHeight).toBeGreaterThan(0);
+    for (const metrics of narrow) {
+      expect(metrics.headHeight, `${metrics.nav} header height`).toBeLessThanOrEqual(
+        dataHeight + 4,
+      );
+      expect(metrics.horizontalOverflow, `${metrics.nav} header overflow`).toBe(
+        false,
+      );
+    }
+  });
+
   test("SQL tabs keep separate documents and update results only when run", async ({
     page,
   }) => {

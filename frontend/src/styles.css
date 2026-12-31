@@ -1248,7 +1248,18 @@ p {
 
 .compact-head {
   align-items: center;
-  margin-bottom: 12px;
+  gap: 10px;
+  row-gap: 6px;
+  margin-bottom: 8px;
+}
+
+.compact-head > div:first-child {
+  flex: 0 1 auto;
+}
+
+.compact-head .page-actions {
+  flex-wrap: nowrap;
+  gap: 6px;
 }
 
 .page-head h1 {
@@ -1321,7 +1332,41 @@ p {
 }
 
 .compact-head h1 {
-  font-size: calc(25px * var(--ui-font-scale));
+  font-size: calc(22px * var(--ui-font-scale));
+  line-height: 1.15;
+}
+
+.sql-view,
+.report-view,
+.query-pages-page,
+.share-view {
+  padding-top: 12px;
+}
+
+.sql-view .page-actions .select-control {
+  flex: 1 1 140px;
+  width: min(200px, 24vw);
+  min-width: 120px;
+  max-width: 200px;
+}
+
+.sql-view .page-actions .ghost-button,
+.sql-view .page-actions .primary-button,
+.report-view .page-actions .secondary-button,
+.report-view .page-actions .primary-button {
+  padding: 0 10px;
+}
+
+.report-view .page-actions .ghost-button {
+  width: 32px;
+  padding: 0;
+}
+
+.report-view .page-actions .select-control.wide {
+  flex: 1 1 110px;
+  width: min(180px, 16vw);
+  min-width: 90px;
+  max-width: 180px;
 }
 
 .page-head p {
@@ -3468,14 +3513,14 @@ p {
 }
 
 .qmd-runtime-strip {
-  min-height: 39px;
+  min-height: 32px;
   display: flex;
   align-items: center;
   gap: 7px;
-  margin-bottom: 10px;
-  padding: 7px 10px;
+  margin-bottom: 7px;
+  padding: 6px 9px;
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: 7px;
   background: var(--panel);
 }
 
