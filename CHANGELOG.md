@@ -1,5 +1,18 @@
 # Changelog
 
+## v3.2.4 - 2026-12-31
+
+### Changed
+
+- Compact the top headers and toolbars of the SQL, report, parameterized
+  query, and share pages to align with the table data workbench.
+
+### Fixed
+
+- Preserve shared-table column selection, frozen columns, display settings,
+  column widths, search, sorting, filters, and pagination per dataset and
+  query tab while switching tabs in a share session.
+
 ## v3.2.3 - 2026-12-31
 
 ### Added
