@@ -71,6 +71,14 @@ func TestDatasetQuerySupportsFilterLogic(t *testing.T) {
 			wantTotal:     2,
 			wantCustomers: []string{"Alice", "Bob"},
 		},
+		{
+			name: "not contains",
+			filters: []queryFilter{
+				{Column: "customer", Operator: "not_contains", Value: "li"},
+			},
+			wantTotal:     2,
+			wantCustomers: []string{"Bob", "Carol"},
+		},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -203,5 +211,35 @@ func TestDatasetExportSupportsORFilterLogic(t *testing.T) {
 	}
 	if fmt.Sprint(customers) != "[Alice Bob]" {
 		t.Fatalf("mixed-connector exported customers = %v", customers)
+	}
+
+	customers = nil
+	err = fixture.manager.streamDatasetExport(
+		context.Background(),
+		saved.ID,
+		saved.Datasets[0].ID,
+		exportRequest{
+			Columns: []string{"customer"},
+			Sort:    []querySort{{Column: "id", Direction: "asc"}},
+			Filters: []queryFilter{
+				{Column: "customer", Operator: "not_contains", Value: "li"},
+			},
+		},
+		func(_ exportSelection, rows *sql.Rows) error {
+			for rows.Next() {
+				var customer string
+				if err := rows.Scan(&customer); err != nil {
+					return err
+				}
+				customers = append(customers, customer)
+			}
+			return rows.Err()
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(customers) != "[Bob Carol]" {
+		t.Fatalf("not-contains exported customers = %v", customers)
 	}
 }

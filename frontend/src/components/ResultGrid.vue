@@ -16,7 +16,6 @@ const props = defineProps<{
   result: QueryResult | null;
   emptyText?: string;
   editable?: boolean;
-  searchable?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -117,6 +116,9 @@ function matchesFilter(value: unknown, filter: FilterRow): boolean {
   const expectedLower = expected.toLocaleLowerCase();
   if (filter.operator === "contains") {
     return actualLower.includes(expectedLower);
+  }
+  if (filter.operator === "not_contains") {
+    return !actualLower.includes(expectedLower);
   }
   const leftNumber = numericValue(value);
   const rightNumber = numericValue(expected);
@@ -301,7 +303,7 @@ async function exportResult(format: "csv" | "parquet") {
       </div>
       <template v-else>
         <div class="result-meta">
-          <label v-if="searchable !== false" class="result-search">
+          <label class="result-search">
             <AppIcon name="search" :size="13" />
             <input v-model="searchQuery" type="search" placeholder="搜索当前结果" />
           </label>

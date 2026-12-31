@@ -896,6 +896,7 @@ test("column header filter sends the condition to the server query", async ({
     (bounds?.x ?? 0) + (bounds?.width ?? 9999),
   ).toBeLessThanOrEqual(393);
 
+  await popover.getByLabel("筛选方式").selectOption("not_contains");
   await popover.getByPlaceholder("输入筛选值").fill("正常推进");
   await popover.getByRole("button", { name: /添加条件/ }).click();
   const secondRow = popover.locator(".column-filter-row").nth(1);
@@ -908,7 +909,7 @@ test("column header filter sends the condition to the server query", async ({
   expect(filterRequests.at(-1)?.filters).toEqual([
     {
       column: "合同状态",
-      operator: "contains",
+      operator: "not_contains",
       value: "正常推进",
       connector: "and",
     },

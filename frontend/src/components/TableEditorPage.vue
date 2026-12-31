@@ -1574,7 +1574,6 @@ onMounted(restorePropertiesOverviewHeight);
           <ResultGrid
             :result="dataResult"
             :editable="editableRows"
-            :searchable="false"
             empty-text="这张表当前没有数据"
             @edit-row="openRowEditor"
           />

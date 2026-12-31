@@ -445,7 +445,14 @@ test.describe("workspace visual system", () => {
     await openPrimaryView(page, "数据");
     await expect(page.getByRole("heading", { name: "表数据工作台" })).toBeVisible();
     await expect(page.locator(".data-toolbar strong")).toHaveText("8 行 · 4 列");
-    await expect(page.locator(".data-panel .result-search")).toHaveCount(0);
+    await expect(page.locator(".data-panel .result-search")).toBeVisible();
+    await page.locator(".data-panel .result-search input").fill("10,482");
+    await expect(page.locator(".data-panel .result-meta")).toContainText(
+      "筛选 1 / 8 行",
+    );
+    await expect(page.locator(".data-panel .result-table tbody tr")).toHaveCount(1);
+    await page.locator(".data-panel .result-search input").fill("");
+    await expect(page.locator(".data-panel .result-table tbody tr")).toHaveCount(8);
     await expect(page.getByText("10,482", { exact: true })).toBeVisible();
     await expect(page).toHaveScreenshot("data-dark.png", {
       animations: "disabled",

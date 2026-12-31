@@ -447,7 +447,7 @@ func prepareQueryScopeWithDefaultOrder(
 		expression := tableAlias + "." + quoteIdentifier(column.Name)
 		operator := strings.ToLower(strings.TrimSpace(filter.Operator))
 		switch operator {
-		case "eq", "neq", "contains", "starts_with":
+		case "eq", "neq", "contains", "not_contains", "starts_with":
 			cast := "CAST(" + expression + " AS VARCHAR)"
 			switch operator {
 			case "eq":
@@ -456,6 +456,9 @@ func prepareQueryScopeWithDefaultOrder(
 				filterConditions = append(filterConditions, cast+" <> ?")
 			case "contains":
 				filterConditions = append(filterConditions, cast+" ILIKE ? ESCAPE '!'")
+				filter.Value = "%" + escapeLike(filter.Value) + "%"
+			case "not_contains":
+				filterConditions = append(filterConditions, cast+" NOT ILIKE ? ESCAPE '!'")
 				filter.Value = "%" + escapeLike(filter.Value) + "%"
 			case "starts_with":
 				filterConditions = append(filterConditions, cast+" ILIKE ? ESCAPE '!'")

@@ -32,4 +32,12 @@ test("internal result grid filters columns from the header", async ({
   await grid.getByRole("button", { name: /项列筛选 · 清除/ }).click();
   await expect(grid.locator(".result-table tbody tr")).toHaveCount(6);
   await expect(grid).toContainText("6 行");
+
+  await grid.getByRole("button", { name: "筛选列「地区」" }).click();
+  await expect(popover).toBeVisible();
+  await popover.getByLabel("筛选方式").selectOption("not_contains");
+  await popover.getByPlaceholder("输入筛选值").fill("华东");
+  await popover.getByRole("button", { name: "确定" }).click();
+  await expect(grid.locator(".result-table tbody tr")).toHaveCount(4);
+  await expect(grid).toContainText("筛选 4 / 6 行");
 });

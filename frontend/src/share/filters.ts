@@ -15,6 +15,7 @@ export type FilterLogic = "and" | "or";
 
 export const filterOperators = [
   { value: "contains", label: "包含" },
+  { value: "not_contains", label: "不包含" },
   { value: "eq", label: "等于" },
   { value: "neq", label: "不等于" },
   { value: "gt", label: "大于" },
