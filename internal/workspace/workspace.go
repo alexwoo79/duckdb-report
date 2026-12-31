@@ -392,7 +392,8 @@ func (s *Store) ReadText(path string) (model.FileContent, error) {
 
 // WriteText writes content to a relative path inside the workspace, creating
 // parent directories as needed. Absolute paths and paths that escape the
-// workspace are rejected.
+// workspace are rejected. Existing read-only files are temporarily made
+// writable and have their original mode restored after the write.
 func (s *Store) WriteText(path, content string) (model.FileContent, error) {
 	resolved, err := s.resolveWritable(path)
 	if err != nil {
@@ -401,10 +402,36 @@ func (s *Store) WriteText(path, content string) (model.FileContent, error) {
 	if err := os.MkdirAll(filepath.Dir(resolved), 0o755); err != nil {
 		return model.FileContent{}, fmt.Errorf("create file directory: %w", err)
 	}
-	if err := os.WriteFile(resolved, []byte(content), 0o644); err != nil {
+	if err := writeTextFile(resolved, []byte(content)); err != nil {
 		return model.FileContent{}, fmt.Errorf("write text file: %w", err)
 	}
 	return model.FileContent{Path: s.Relative(resolved), Content: content}, nil
+}
+
+func writeTextFile(path string, data []byte) error {
+	err := os.WriteFile(path, data, 0o644)
+	if err == nil || !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	info, statErr := os.Stat(path)
+	if statErr != nil || !info.Mode().IsRegular() {
+		return err
+	}
+	originalMode := info.Mode().Perm()
+	if originalMode&0o200 != 0 {
+		return err
+	}
+	if chmodErr := os.Chmod(path, originalMode|0o200); chmodErr != nil {
+		return errors.Join(err, fmt.Errorf("make file writable: %w", chmodErr))
+	}
+	writeErr := os.WriteFile(path, data, 0o644)
+	restoreErr := os.Chmod(path, originalMode)
+	if writeErr != nil {
+		return errors.Join(writeErr, restoreErr)
+	}
+	// The content is already saved; a failed mode restore should not turn the
+	// save into an error and leave the editor showing unsaved changes.
+	return nil
 }
 
 // ListSQL returns workspace SQL files and, when IncludeExamples is enabled,

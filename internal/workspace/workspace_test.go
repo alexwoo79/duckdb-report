@@ -398,6 +398,43 @@ func TestWriteTextRejectsTraversal(t *testing.T) {
 	}
 }
 
+func TestWriteTextSavesReadOnlyFilePreservingMode(t *testing.T) {
+	t.Parallel()
+	store, err := New(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(store.SQL, "Boss.sql")
+	if err := os.WriteFile(path, []byte("SELECT 1;\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o444); err != nil {
+		t.Fatal(err)
+	}
+
+	saved, err := store.WriteText("sql/Boss.sql", "SELECT 2;\n")
+	if err != nil {
+		t.Fatalf("WriteText() read-only file error = %v", err)
+	}
+	if saved.Path != "sql/Boss.sql" || saved.Content != "SELECT 2;\n" {
+		t.Fatalf("WriteText() = %#v", saved)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "SELECT 2;\n" {
+		t.Fatalf("saved content = %q", content)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o444 {
+		t.Fatalf("saved file mode = %o, want 444", info.Mode().Perm())
+	}
+}
+
 func TestClearSourcesReturnsEmptySlice(t *testing.T) {
 	t.Parallel()
 	store, err := New(t.TempDir(), nil)
