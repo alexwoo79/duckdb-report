@@ -1,5 +1,18 @@
 # Changelog
 
+## v3.2.3 - 2026-12-31
+
+### Added
+
+- Add "不包含" (`not_contains`) filtering to internal result grids, shared
+  data tables, parameterized query results, and shared exports.
+
+### Fixed
+
+- Restore the search bar in the table data workbench result toolbar.
+- Allow saving edited read-only SQL and text files inside a workspace while
+  preserving their original file permissions.
+
 ## v3.2.2 - 2026-12-31
 
 ### Fixed

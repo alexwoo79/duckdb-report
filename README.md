@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <strong>v3.2.2 · 2027 New Year（2027 元旦特别版）</strong><br>
-  Windows 工作库快照占用紧急修复 · 2026-12-31
+  <strong>v3.2.3 · 2027 New Year（2027 元旦特别版）</strong><br>
+  结果搜索恢复、不包含筛选与只读 SQL 保存修复 · 2026-12-31
 </p>
 
 DuckDB Report Studio 是一款本地优先的 DuckDB + SQL + Quarto 桌面分析工作台。它把数据接入、表结构维护、SQL 分析、参数化查询、报告生成和局域网只读分享放进同一套本地分析体验中。
